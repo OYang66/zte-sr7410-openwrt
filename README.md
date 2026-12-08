@@ -39,7 +39,7 @@
 
 > 🚀 **不想拆机、不想焊 TTL？** 只要先开启原厂系统 SSH（开启方法请参考 **[OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410)** 或其他开源教程），即可直接使用本仓库配套的 Windows 图形工具 **`SR7410-SSH-Flasher.exe`**，免拆机、自动备份关键分区、6 重硬件门禁保护、`Header-Last` 原子刷入 B 槽（原厂 A 槽永久只读不破坏）。
 
-- **📦 一站式下载（推荐）**：前往 **[GitHub Releases · v5r15-2258](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258)** 下载整合包 **[`SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-Public.zip`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-Public.zip)**（内含 `SR7410-SSH-Flasher.exe` + `V5R15` 公开脱敏固件三件套 + 校验清单 + 刷机说明），解压双击即可自动识别并完成校验。
+- **📦 一站式下载（推荐 · 6B3 + 7B4 双原厂版本一包通吃）**：前往 **[GitHub Releases · v5r15-2258-7b4](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258-7b4)** 下载双版本合一整合包 **[`SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-6B3-7B4-AllInOne.zip`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258-7b4/SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-6B3-7B4-AllInOne.zip)**（内含 `SR7410-SSH-Flasher.exe v1.2` + 6B3/7B4 两套内核与校验头 + 共享 `V5R15` 公开脱敏 RootFS + 说明文档），解压双击连接 SSH 后自动识别本机原厂版本并匹配对应固件。
 - **📖 图文并茂免拆刷机教程**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
 - **🧪 其他原厂版本一键只读采集与适配提交教程**：**[docs/STOCK-COLLECT-GUIDE.md](docs/STOCK-COLLECT-GUIDE.md)**（适用于 `V1.0.0.7B4.8000` 等非 6B3 原厂系统用户）
 - **🔧 刷机工具开源源码**：[`tools/sr7410-ssh-flasher/`](tools/sr7410-ssh-flasher/)（含静态 ARM64 MTD 刷写器 C 源码、Python/CustomTkinter 桌面客户端、原厂版本只读采集引擎与一键打包脚本）
