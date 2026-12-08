@@ -234,9 +234,20 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.2")
-        self.geometry("1280x840")
-        self.minsize(1140, 760)
+        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.2.1")
+        # Auto-fit window size to current screen & Windows DPI scaling so nothing is clipped
+        try:
+            scale = float(self._get_window_scaling())
+        except Exception:
+            scale = 1.0
+        scr_w = int(self.winfo_screenwidth() / max(scale, 0.5))
+        scr_h = int(self.winfo_screenheight() / max(scale, 0.5))
+        init_w = max(880, min(1260, scr_w - 60))
+        init_h = max(580, min(820, scr_h - 90))
+        pos_x = max(0, (scr_w - init_w) // 2)
+        pos_y = max(0, (scr_h - init_h) // 2)
+        self.geometry(f"{init_w}x{init_h}+{pos_x}+{pos_y}")
+        self.minsize(860, 540)
 
         ico = get_asset_path("app.ico")
         if ico:
@@ -361,11 +372,9 @@ class SR7410FlasherApp(ctk.CTk):
         )
         self.btn_theme.pack(side="left")
 
-        # Left sidebar
-        left = ctk.CTkFrame(self, width=356, fg_color="transparent")
-        left.grid(row=1, column=0, sticky="nsew", padx=(10, 6), pady=10)
-        left.grid_propagate(False)
-        left.pack_propagate(False)
+        # Left sidebar (scrollable so small screens / high DPI scaling never clip bottom controls)
+        left = ctk.CTkScrollableFrame(self, width=342, fg_color="transparent", corner_radius=0)
+        left.grid(row=1, column=0, sticky="nsew", padx=(8, 4), pady=8)
         self._build_sidebar(left)
 
         # Right main workspace (Tabs)
@@ -524,8 +533,8 @@ class SR7410FlasherApp(ctk.CTk):
         ).pack(fill="x", padx=14, pady=(0, 8))
 
     def _build_tab_flash(self, parent: ctk.CTkFrame) -> None:
-        scroll = ctk.CTkFrame(parent, fg_color="transparent")
-        scroll.pack(fill="both", expand=True, padx=4, pady=2)
+        scroll = ctk.CTkScrollableFrame(parent, fg_color="transparent", corner_radius=0)
+        scroll.pack(fill="both", expand=True, padx=2, pady=2)
 
         # Firmware Source Card
         f_card = ctk.CTkFrame(scroll, corner_radius=12)
@@ -713,8 +722,8 @@ class SR7410FlasherApp(ctk.CTk):
         self.btn_start_flash.pack(fill="x", padx=14, pady=(0, 10))
 
     def _build_tab_collect(self, parent: ctk.CTkFrame) -> None:
-        wrap = ctk.CTkFrame(parent, fg_color="transparent")
-        wrap.pack(fill="both", expand=True, padx=4, pady=2)
+        wrap = ctk.CTkScrollableFrame(parent, fg_color="transparent", corner_radius=0)
+        wrap.pack(fill="both", expand=True, padx=2, pady=2)
 
         # Card 1: Purpose & Privacy Guard
         info_card = ctk.CTkFrame(wrap, corner_radius=12, border_width=1, border_color="#334155")
@@ -848,7 +857,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.CTkLabel(rep_card, text="3. 采集报告预览（REPORT.md）", font=(FONT_FAMILY, 13, "bold")).pack(
             anchor="w", padx=14, pady=(8, 4)
         )
-        self.txt_collect_report = ctk.CTkTextbox(rep_card, font=(FONT_MONO, 11), wrap="word")
+        self.txt_collect_report = ctk.CTkTextbox(rep_card, height=260, font=(FONT_MONO, 11), wrap="word")
         self.txt_collect_report.pack(fill="both", expand=True, padx=12, pady=(0, 10))
         self.txt_collect_report.insert(
             "1.0",
@@ -858,8 +867,8 @@ class SR7410FlasherApp(ctk.CTk):
         self.txt_collect_report.configure(state="disabled")
 
     def _build_tab_nand(self, parent: ctk.CTkFrame) -> None:
-        scroll = ctk.CTkFrame(parent, fg_color="transparent")
-        scroll.pack(fill="both", expand=True, padx=4, pady=2)
+        scroll = ctk.CTkScrollableFrame(parent, fg_color="transparent", corner_radius=0)
+        scroll.pack(fill="both", expand=True, padx=2, pady=2)
 
         ctk.CTkLabel(
             scroll,

@@ -94,8 +94,57 @@ KNOWN_PREFIX_SHA256 = {
 }
 
 KERNEL_MAGIC = bytes.fromhex("33333333cccccccc88888888dddddddd")
+ZTE_KERNEL_AES_KEY = b"SR741082bcba1b49"
 SQUASHFS_MAGIC = b"hsqs"
 BOARD_MAGIC = b"ZXSLC SR7410"
+
+
+def _verify_encrypted_fit_hashes(enc_payload: bytes) -> list[str]:
+    """Decrypt ZTE AES-128-ECB FIT payload and verify internal kernel-1/fdt-1 SHA256 hashes."""
+    errs: list[str] = []
+    if len(enc_payload) < 64 or (len(enc_payload) % 16) != 0:
+        return [f"加密 FIT 载荷长度非法 ({len(enc_payload)} 字节，非 16 字节对齐)"]
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except Exception:
+        return []
+    dec = Cipher(algorithms.AES(ZTE_KERNEL_AES_KEY), modes.ECB()).decryptor()
+    fit = dec.update(enc_payload) + dec.finalize()
+    magic, tot, off_struct, off_str, _, _, _, _, size_str, size_struct = struct.unpack_from(">10I", fit, 0)
+    if magic != 0xD00DFEED or tot > len(fit) or off_struct + size_struct > tot or off_str + size_str > tot:
+        return ["内核载荷 AES 解密后不是合法 FIT 镜像 (魔数非 0xd00dfeed)"]
+    strs = fit[off_str : off_str + size_str]
+    o = off_struct
+    stack: list[str] = []
+    props: dict[str, bytes] = {}
+    while o < off_struct + size_struct:
+        tok = struct.unpack_from(">I", fit, o)[0]
+        o += 4
+        if tok == 1:
+            e = fit.find(b"\x00", o)
+            stack.append(fit[o:e].decode("ascii", errors="replace"))
+            o = (e + 4) & ~3
+        elif tok == 2:
+            if stack:
+                stack.pop()
+        elif tok == 3:
+            ln, no = struct.unpack_from(">II", fit, o)
+            o += 8
+            ne = strs.find(b"\x00", no)
+            pname = strs[no:ne].decode("ascii", errors="replace")
+            props["/".join(stack) + ":" + pname] = fit[o : o + ln]
+            o = (o + ln + 3) & ~3
+        elif tok == 9:
+            break
+    for img_node in ("/images/kernel-1", "/images/fdt-1"):
+        data = props.get(f"{img_node}:data")
+        algo = props.get(f"{img_node}/hash-1:algo", b"").rstrip(b"\x00")
+        stored = props.get(f"{img_node}/hash-1:value")
+        if data is not None and algo == b"sha256" and stored is not None:
+            calc = hashlib.sha256(data).digest()
+            if calc != stored:
+                errs.append(f"FIT 内部 {img_node}/hash-1 SHA256 不匹配 (calc={calc.hex()[:12]} stored={stored.hex()[:12]})")
+    return errs
 
 
 def find_profile_by_prefix_crc(crc: int) -> Optional[SlotProfile]:
@@ -264,6 +313,8 @@ def _validate_kernel_bytes(kdata: bytes, hinfo: HeaderInfo) -> tuple[bool, int, 
         errs.append(
             f"Kernel 载荷 CRC32 与校验头不匹配: 文件={payload_crc:08x}, 校验头={hinfo.kernel_crc32:08x}"
         )
+    else:
+        errs.extend(_verify_encrypted_fit_hashes(kdata[0x20 : 0x20 + hinfo.kernel_len]))
     return len(errs) == 0, full_crc, payload_crc, full_sha, errs
 
 
