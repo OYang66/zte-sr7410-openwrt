@@ -343,6 +343,7 @@ def collect_stock_profile(
         ssh_client.log("INFO", "开始只读采集原厂系统版本信息（零写入 / 不占用路由器 /tmp）...")
 
         rc, out, _ = ssh_client.exec_cmd(
+            "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
             "echo '===UNAME==='; uname -a 2>/dev/null; "
             "echo '===ARCH==='; uname -m 2>/dev/null; "
             "echo '===UID==='; id -u 2>/dev/null; "

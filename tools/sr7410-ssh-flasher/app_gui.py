@@ -234,7 +234,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.1")
+        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.1.1")
         self.geometry("1280x840")
         self.minsize(1140, 760)
 

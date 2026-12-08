@@ -252,6 +252,7 @@ class SR7410SSHClient:
         local_md5 = h_md5.hexdigest()
 
         rc, out, _ = self.exec_cmd(
+            "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
             f"if command -v sha256sum >/dev/null 2>&1; then echo SHA256 $(sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'); "
             f"elif command -v md5sum >/dev/null 2>&1; then echo MD5 $(md5sum {shlex.quote(remote_path)} | awk '{{print $1}}'); "
             f"else echo SIZE $(wc -c < {shlex.quote(remote_path)}); fi",
@@ -275,24 +276,20 @@ class SR7410SSHClient:
 
         return local_sha
 
-    def download_dd_stream(
-        self,
-        dev_path: str,
-        local_out: Path,
-        bs: int = EB_SIZE,
-        count: Optional[int] = None,
-        skip: int = 0,
-    ) -> tuple[int, str, int]:
-        """Stream a read-only MTD partition/slice directly to local PC without touching router RAM."""
+    def ensure_remote_flasher(self) -> str:
+        """Ensure the bundled 49KiB static ARM64 sr7410_flash_b binary is present & executable on router."""
+        rc, _, _ = self.exec_cmd(f"[ -x {shlex.quote(REMOTE_BIN_PATH)} ]", timeout=10)
+        if rc == 0:
+            return REMOTE_BIN_PATH
+        flasher_bin = get_embedded_flasher_path()
+        self.upload_file_stream(flasher_bin, REMOTE_BIN_PATH)
+        self.exec_cmd(f"chmod +x {shlex.quote(REMOTE_BIN_PATH)}", timeout=10)
+        return REMOTE_BIN_PATH
+
+    def _stream_cmd_to_file(self, cmd: str, local_out: Path) -> tuple[int, int, str, int, str]:
+        """Run a remote command whose stdout is raw binary and stream directly to local_out."""
         if not self.is_connected or not self.client:
             raise RuntimeError("SSH 未连接")
-        cmd = f"dd if={shlex.quote(dev_path)} bs={bs}"
-        if skip > 0:
-            cmd += f" skip={skip}"
-        if count is not None:
-            cmd += f" count={count}"
-        cmd += " 2>/dev/null"
-
         tr = self.client.get_transport()
         assert tr is not None
         chan = tr.open_session(timeout=30)
@@ -302,6 +299,7 @@ class SR7410SSHClient:
         h = hashlib.sha256()
         crc = 0
         total = 0
+        err_chunks: list[bytes] = []
         with local_out.open("wb") as f:
             while True:
                 data = chan.recv(65536)
@@ -311,11 +309,67 @@ class SR7410SSHClient:
                 h.update(data)
                 crc = zlib.crc32(data, crc)
                 total += len(data)
+                while chan.recv_stderr_ready():
+                    err_chunks.append(chan.recv_stderr(4096))
+        while chan.recv_stderr_ready():
+            err_chunks.append(chan.recv_stderr(4096))
         rc = chan.recv_exit_status()
         chan.close()
-        if rc != 0 or total == 0:
-            raise RuntimeError(f"读取 {dev_path} 失败 (rc={rc}, bytes={total})")
-        return total, h.hexdigest(), crc & 0xFFFFFFFF
+        err_txt = b"".join(err_chunks).decode("utf-8", errors="replace").strip()
+        return rc, total, h.hexdigest(), crc & 0xFFFFFFFF, err_txt
+
+    def download_dd_stream(
+        self,
+        dev_path: str,
+        local_out: Path,
+        bs: int = EB_SIZE,
+        count: Optional[int] = None,
+        skip: int = 0,
+    ) -> tuple[int, str, int]:
+        """
+        Stream a read-only MTD partition/slice directly to local PC.
+        Tries system `dd` / `busybox dd` first; if unavailable (e.g. rc=127 on stripped
+        stock firmware like V1.0.0.7B4.8000), automatically falls back to our bundled
+        static ARM64 `sr7410_flash_b dump` (direct read-only syscalls, zero BusyBox deps).
+        """
+        if not self.is_connected or not self.client:
+            raise RuntimeError("SSH 未连接")
+
+        dd_args = f"if={shlex.quote(dev_path)} bs={bs}"
+        if skip > 0:
+            dd_args += f" skip={skip}"
+        if count is not None:
+            dd_args += f" count={count}"
+
+        # Try dd (with full standard PATH) or busybox dd first
+        cmd_dd = (
+            "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
+            f"if command -v dd >/dev/null 2>&1; then dd {dd_args} 2>/dev/null; "
+            f"elif command -v busybox >/dev/null 2>&1; then busybox dd {dd_args} 2>/dev/null; "
+            "else exit 127; fi"
+        )
+        rc, total, sha, crc, err_txt = self._stream_cmd_to_file(cmd_dd, local_out)
+        if rc == 0 and total > 0:
+            return total, sha, crc
+
+        # Fallback: bundled static ARM64 sr7410_flash_b dump (zero dependency on router dd)
+        offset_bytes = int(skip) * int(bs)
+        length_bytes = (int(count) * int(bs)) if count is not None else 0
+        self.log(
+            "WARN",
+            f"路由器缺少 dd 或读取异常 (rc={rc}, bytes={total})，自动切换内置静态 ARM64 读取器流式提取 {dev_path}...",
+        )
+        rbin = self.ensure_remote_flasher()
+        cmd_dump = f"{shlex.quote(rbin)} dump {shlex.quote(dev_path)} {offset_bytes} {length_bytes}"
+        rc2, total2, sha2, crc2, err2 = self._stream_cmd_to_file(cmd_dump, local_out)
+        if rc2 != 0 or total2 == 0:
+            detail = err2 or err_txt
+            raise RuntimeError(
+                f"读取 {dev_path} 失败 (dd rc={rc}, dump rc={rc2}, bytes={total2}"
+                + (f", err={detail}" if detail else "")
+                + ")"
+            )
+        return total2, sha2, crc2
 
     def probe_device(self) -> DeviceProbeResult:
         res = DeviceProbeResult(connected=self.is_connected)
@@ -443,7 +497,8 @@ class SR7410SSHClient:
         res.b_serial = int(pdata.get("b_serial", 0))
 
         _, psha_out, _ = self.exec_cmd(
-            "dd if=/dev/mtd7 bs=131072 count=12 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}'",
+            "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
+            f"{shlex.quote(REMOTE_BIN_PATH)} dump /dev/mtd7 0 1572864 2>/dev/null | sha256sum 2>/dev/null | awk '{{print $1}}'",
             timeout=20,
         )
         res.b_prefix_sha256 = psha_out.strip()

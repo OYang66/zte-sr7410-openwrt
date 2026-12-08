@@ -783,13 +783,84 @@ static int cmd_activate_header(const char *hpath, int dry_run) {
     return 0;
 }
 
+static int write_all_stdout(const uint8_t *buf, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = write(STDOUT_FILENO, buf + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+/* 100% read-only raw byte stream dump (works even when router has no `dd` command) */
+static int cmd_dump(const char *path, uint64_t offset, uint64_t length) {
+    if (!path || !*path) {
+        fprintf(stderr, "Usage: sr7410_flash_b dump <path> [offset] [length]\n");
+        return 1;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        fprintf(stderr, "ERROR: open(%s) failed: %s\n", path, strerror(errno));
+        return 1;
+    }
+    if (offset > 0) {
+        if (lseek(fd, (off_t)offset, SEEK_SET) == (off_t)-1) {
+            fprintf(stderr, "ERROR: lseek(%s, %llu) failed: %s\n",
+                    path, (unsigned long long)offset, strerror(errno));
+            close(fd);
+            return 1;
+        }
+    }
+    const size_t chunk_cap = 65536;
+    uint8_t *buf = (uint8_t *)malloc(chunk_cap);
+    if (!buf) {
+        close(fd);
+        return 1;
+    }
+    uint64_t remaining = length;
+    int unlimited = (length == 0);
+    while (unlimited || remaining > 0) {
+        size_t want = chunk_cap;
+        if (!unlimited && remaining < (uint64_t)want) want = (size_t)remaining;
+        ssize_t n = read(fd, buf, want);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            fprintf(stderr, "ERROR: read(%s) failed: %s\n", path, strerror(errno));
+            free(buf);
+            close(fd);
+            return 1;
+        }
+        if (n == 0) break;
+        if (write_all_stdout(buf, (size_t)n) < 0) {
+            free(buf);
+            close(fd);
+            return 1;
+        }
+        if (!unlimited) remaining -= (uint64_t)n;
+    }
+    free(buf);
+    close(fd);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <probe|flash|activate-header> [options]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <probe|dump|flash|activate-header> [options]\n", argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "probe") == 0) {
         return cmd_probe();
+    }
+    if (strcmp(argv[1], "dump") == 0) {
+        const char *path = (argc >= 3) ? argv[2] : NULL;
+        uint64_t off = (argc >= 4) ? strtoull(argv[3], NULL, 0) : 0;
+        uint64_t len = (argc >= 5) ? strtoull(argv[4], NULL, 0) : 0;
+        return cmd_dump(path, off, len);
     }
     if (strcmp(argv[1], "flash") == 0) {
         const char *kpath = NULL, *rpath = NULL, *hpath = NULL;
