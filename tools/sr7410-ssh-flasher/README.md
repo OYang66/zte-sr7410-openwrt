@@ -18,14 +18,26 @@
 4. **双系统闭环支持**：
    - 连接 **原厂 A 槽** SSH：支持完整刷入 B 槽、仅更新 RootFS、仅写回 B 槽校验头（秒回已有 B 槽 ImmortalWrt）、干跑预演（Dry-Run）与只读关键分区流式备份；
    - 连接 **ImmortalWrt B 槽** SSH：自动识别并禁用原地覆盖 B 槽，提供一键 `sr7410-switch-stock --confirm` 安全切回原厂 A 槽及只读分区备份。
+5. **v1.1 新增「原厂版本采集」功能页面（适配多版本原厂固件）**：
+   - 100% 纯 SSH 只读流式采集，**绝不写入闪存、不占用路由器 `/tmp`**（20 MiB `/tmp` 亦可正常运行），且即使处于 6B3 门禁拦截状态也可直接采集；
+   - 自动脱敏，**绝不采集** `tags`、`wifi`、`usercfg`、`defcfg` 等包含 SN/MAC/校准/密码的隐私分区；
+   - 自动动态定位 A/B 槽校验头（如 `V1.0.0.7B4.8000` 的 `+0x03f20000`），提取前缀/校验头/内核头样本/FDT/Bootloader，一键生成 `SR7410_StockCollect_<版本>_<时间>.zip`（含 `REPORT.md` 与 `profile.json`）供提交适配。
+
+## 从源码直接运行
+
+```powershell
+pip install customtkinter paramiko
+python main.py
+```
 
 ## 目录结构
 
-- `dist/SR7410-SSH-Flasher.exe` — 独立 Windows 可执行文件（双击即用）
+- `dist/SR7410-SSH-Flasher.exe` — 独立 Windows 可执行文件（双击即用，执行 `build.ps1` 生成）
 - `native/sr7410_flash_b.c` — 原生 ARM64 SPI-NAND 原子刷写器源码
 - `assets/sr7410_flash_b` — 编译好的静态 ARM64 ELF 二进制
 - `firmware_engine.py` — 固件自动扫描、80MiB 切片与 CRC32/SHA256 交叉校验引擎
 - `ssh_flasher.py` — Paramiko SSH 管理器、无 SFTP 流式传输与刷写编排器
+- `stock_collector.py` — 多版本原厂固件 100% 只读脱敏采集与分析打包引擎
 - `app_gui.py` / `main.py` — CustomTkinter 桌面图形界面与入口
-- `tests/test_engine.py` — 自动化固件解析、切片与序号重算验证脚本
+- `tests/test_engine.py` — 自动化固件解析、切片、序号重算与 7B4 采集打包验证脚本
 - `build.ps1` — 一键重新编译与打包脚本

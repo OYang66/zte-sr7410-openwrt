@@ -23,6 +23,13 @@ from firmware_engine import (
     validate_bundle,
 )
 from ssh_flasher import get_embedded_flasher_path
+from stock_collector import (
+    CollectOptions,
+    collect_stock_profile,
+    parse_proc_mtd,
+    parse_versionstates,
+    resolve_header_offsets,
+)
 
 
 def main() -> None:
@@ -77,6 +84,91 @@ def main() -> None:
     elf = bin_path.read_bytes()
     assert elf[:4] == b"\x7fELF" and elf[4] == 2 and struct.unpack_from("<H", elf, 18)[0] == 183
     print(f"[TEST] Embedded static ARM64 flasher verified: {bin_path} ({len(elf):,} bytes)")
+
+    # Test stock_collector parsing on real V1.0.0.7B4.8000 versionstates & mock full collection
+    vs_7b4 = (
+        "curverBootStartPhyAddr: 0x00800000\n"
+        "currentverphyaddr:      0x00980000\n"
+        "curverheaderaddr:       0x04720000\n"
+        "curverSerialNumber:     0x00000004\n"
+        "backverphyaddr:         0x05980000\n"
+        "backverheaderaddr:      0x09720000\n"
+        "backverSerialNumber:    0x00000004\n"
+    )
+    vs_parsed = parse_versionstates(vs_7b4)
+    a_off, b_off, active_slot = resolve_header_offsets(vs_parsed)
+    assert active_slot == "A", f"Expected active_slot=A, got {active_slot}"
+    assert a_off == 0x03F20000 and b_off == 0x03F20000, f"Unexpected offsets: {hex(a_off)}, {hex(b_off)}"
+
+    mtd_txt = (
+        'dev:    size   erasesize  name\n'
+        'mtd0: 00100000 00020000 "bootloader"\n'
+        'mtd6: 05000000 00020000 "kernel1"\n'
+        'mtd7: 05000000 00020000 "kernel2"\n'
+    )
+    mtd_parts = parse_proc_mtd(mtd_txt)
+    assert len(mtd_parts) == 3 and mtd_parts[1]["dev"] == "/dev/mtd6"
+
+    import zipfile
+    import json
+
+    class _MockSSH:
+        is_connected = True
+
+        def log(self, level: str, msg: str) -> None:
+            pass
+
+        def exec_cmd(self, cmd: str, timeout: float = 30.0):
+            out = (
+                "===UNAME===\nLinux SR7410 5.4.196 #2 SMP Sat Feb 28 04:15:55 CST 2026 aarch64 GNU/Linux\n"
+                "===ARCH===\naarch64\n"
+                "===UID===\n0\n"
+                "===CMDLINE===\nconsole=ttyAMA0,115200 root=/dev/mtdblock8\n"
+                f"===MTD===\n{mtd_txt}"
+                "===SOFTVER===\nV1.0.0.7B4.8000\n"
+                "===HARDVER===\nV1.0.0\n"
+                "===BOOTVER===\nV1.1.1\n"
+                f"===VERSTATES===\n{vs_7b4}"
+                "===ETCVER===\nSoftwareVer=V1.0.0.7B4.8000\n"
+                "===MEMDF===\ntmpfs 20M 1M 19M 5% /tmp\n"
+                "===DFTMPK===\ntmpfs 20480 1024 19456 5% /tmp\n"
+                "===TOOLS===\ndd=/bin/dd\nsha256sum=/usr/bin/sha256sum\n"
+                "===FDTCHK===\n4096\n"
+            )
+            return 0, out, ""
+
+        def download_dd_stream(self, dev_path: str, local_out: Path, bs: int = 0x20000, count=None, skip: int = 0):
+            if dev_path == "/sys/firmware/fdt":
+                data = b"\xd0\x0d\xfe\xed" + b"\x00" * 4092
+            elif dev_path == "/dev/mtd0":
+                data = b"\xaa" * 0x20000
+            elif skip == 505 and count == 1:
+                data = orig_hdr
+            elif skip == 12 and count == 1:
+                data = bytes.fromhex("33333333cccccccc88888888dddddddd") + b"\x55" * (0x20000 - 16)
+            else:
+                data = b"\x11" * 0x100000 + b"\xff" * 0x80000
+            local_out.parent.mkdir(parents=True, exist_ok=True)
+            local_out.write_bytes(data)
+            return len(data), hashlib.sha256(data).hexdigest(), zlib.crc32(data) & 0xFFFFFFFF
+
+    with tempfile.TemporaryDirectory() as td:
+        cres = collect_stock_profile(_MockSSH(), Path(td), CollectOptions(note="unit-test-7B4"))
+        assert cres.success and cres.zip_path and cres.zip_path.is_file(), f"Collect failed: {cres.error}"
+        with zipfile.ZipFile(cres.zip_path, "r") as zf:
+            names = set(zf.namelist())
+            assert "REPORT.md" in names and "profile.json" in names
+            assert "headers/slotA_header_off_0x03f20000.bin" in names
+            assert "headers/slotB_header_off_0x03f20000.bin" in names
+            assert "samples/slotA_kernel_head_128k.bin" in names
+            assert "dtb/live_fdt.dtb" in names
+            assert "bootloader/bootloader.bin" in names
+            prof = json.loads(zf.read("profile.json").decode("utf-8"))
+            assert prof["system"]["soft_version"] == "V1.0.0.7B4.8000"
+            assert prof["system"]["boot_version"] == "V1.1.1"
+            assert prof["compatibility_vs_6b3"]["header_offset_matches_6b3"] is False
+            assert prof["compatibility_vs_6b3"]["tmp_ge_80mib"] is False
+        print(f"[TEST] Stock collector 7B4 mock archive verified: {cres.zip_path.name} ({len(names)} files): PASS")
 
     print("ALL ENGINE TESTS PASSED!")
 

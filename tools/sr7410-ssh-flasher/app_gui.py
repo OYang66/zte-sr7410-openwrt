@@ -31,6 +31,11 @@ from ssh_flasher import (
     FlashResult,
     SR7410SSHClient,
 )
+from stock_collector import (
+    CollectOptions,
+    CollectResult,
+    collect_stock_profile,
+)
 
 FONT_FAMILY = "Microsoft YaHei UI"
 FONT_MONO = "Consolas"
@@ -229,7 +234,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.0")
+        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.1")
         self.geometry("1280x840")
         self.minsize(1140, 760)
 
@@ -248,6 +253,9 @@ class SR7410FlasherApp(ctk.CTk):
         self.busy: bool = False
         self.backup_root: Path = get_app_base_dir() / "backups"
         self._last_backup_dir: Optional[Path] = None
+        self.collect_root: Path = get_app_base_dir() / "collections"
+        self._last_collect_zip: Optional[Path] = None
+        self._last_collect_report: str = ""
         self._ui_queue: "queue.Queue" = queue.Queue()
         self._closing: bool = False
 
@@ -272,6 +280,14 @@ class SR7410FlasherApp(ctk.CTk):
         self.var_backup = ctk.BooleanVar(value=True)
         self.var_erase_overlay = ctk.BooleanVar(value=True)
         self.var_dry_run = ctk.BooleanVar(value=False)
+
+        # Stock collector tab variables
+        self.var_collect_dir = ctk.StringVar(value=str(self.collect_root))
+        self.var_collect_note = ctk.StringVar(value="")
+        self.var_collect_prefixes = ctk.BooleanVar(value=True)
+        self.var_collect_khead = ctk.BooleanVar(value=True)
+        self.var_collect_fdt = ctk.BooleanVar(value=True)
+        self.var_collect_bl = ctk.BooleanVar(value=True)
 
         self._build_ui()
         self._init_default_firmware_dir()
@@ -356,10 +372,12 @@ class SR7410FlasherApp(ctk.CTk):
         self.tabs = ctk.CTkTabview(self, corner_radius=12)
         self.tabs.grid(row=1, column=1, sticky="nsew", padx=(6, 10), pady=10)
         tab_flash = self.tabs.add("固件选择与刷写")
+        tab_collect = self.tabs.add("原厂版本采集")
         tab_nand = self.tabs.add("SPI-NAND 分区图与安全护栏")
         tab_log = self.tabs.add("实时终端与详细日志")
 
         self._build_tab_flash(tab_flash)
+        self._build_tab_collect(tab_collect)
         self._build_tab_nand(tab_nand)
         self._build_tab_log(tab_log)
 
@@ -694,6 +712,151 @@ class SR7410FlasherApp(ctk.CTk):
         )
         self.btn_start_flash.pack(fill="x", padx=14, pady=(0, 10))
 
+    def _build_tab_collect(self, parent: ctk.CTkFrame) -> None:
+        wrap = ctk.CTkFrame(parent, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=4, pady=2)
+
+        # Card 1: Purpose & Privacy Guard
+        info_card = ctk.CTkFrame(wrap, corner_radius=12, border_width=1, border_color="#334155")
+        info_card.pack(fill="x", pady=(0, 7))
+        ctk.CTkLabel(
+            info_card,
+            text="1. 多版本原厂固件适配信息采集（100% 只读 / 自动脱敏）",
+            font=(FONT_FAMILY, 14, "bold"),
+        ).pack(anchor="w", padx=14, pady=(9, 4))
+        ctk.CTkLabel(
+            info_card,
+            text=(
+                "• 用途：自动采集不同原厂版本（如 V1.0.0.7B4.8000 等）的 MTD 分区表、versionstates、A/B 槽校验头、\n"
+                "  U-Boot 前缀 CRC32、内核封装头部与设备树，并打包为单个 .zip 文件发给开发者编译整合适配固件。\n"
+                "• 安全与隐私：全程纯 SSH 只读流式拉取，绝不写入闪存、不占用路由器 /tmp 空间；\n"
+                "  绝不采集 tags / wifi / usercfg 等含 SN、MAC、射频校准、宽带或 Wi-Fi 密码的隐私分区。\n"
+                "• 提示：即使左侧体检显示「门禁拦截」（如新版原厂固件不匹配 6B3），只要 SSH 已连接即可直接采集！"
+            ),
+            font=(FONT_FAMILY, 11),
+            text_color="#CBD5E1",
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", padx=14, pady=(0, 9))
+
+        # Card 2: Options & Output Directory
+        opt_card = ctk.CTkFrame(wrap, corner_radius=12)
+        opt_card.pack(fill="x", pady=(0, 7))
+        ctk.CTkLabel(opt_card, text="2. 采集内容与导出路径", font=(FONT_FAMILY, 14, "bold")).pack(
+            anchor="w", padx=14, pady=(9, 5)
+        )
+
+        r_out = ctk.CTkFrame(opt_card, fg_color="transparent")
+        r_out.pack(fill="x", padx=14, pady=3)
+        ctk.CTkLabel(r_out, text="导出目录", width=74, anchor="w", font=(FONT_FAMILY, 12)).pack(side="left")
+        ctk.CTkEntry(r_out, textvariable=self.var_collect_dir, font=(FONT_MONO, 11), height=30).pack(
+            side="left", fill="x", expand=True
+        )
+        ctk.CTkButton(
+            r_out, text="浏览", width=62, height=30, font=(FONT_FAMILY, 12), command=self._browse_collect_dir
+        ).pack(side="left", padx=(6, 0))
+
+        r_note = ctk.CTkFrame(opt_card, fg_color="transparent")
+        r_note.pack(fill="x", padx=14, pady=3)
+        ctk.CTkLabel(r_note, text="设备备注", width=74, anchor="w", font=(FONT_FAMILY, 12)).pack(side="left")
+        ctk.CTkEntry(
+            r_note,
+            textvariable=self.var_collect_note,
+            placeholder_text="可选：例如 V1.0.0.7B4.8000 / Boot V1.1.1 / 联系人称呼",
+            font=(FONT_FAMILY, 11),
+            height=30,
+        ).pack(side="left", fill="x", expand=True)
+
+        chk_grid = ctk.CTkFrame(opt_card, fg_color="transparent")
+        chk_grid.pack(fill="x", padx=14, pady=(4, 8))
+        chk_grid.grid_columnconfigure(0, weight=1)
+        chk_grid.grid_columnconfigure(1, weight=1)
+        ctk.CTkCheckBox(
+            chk_grid, text="包含 A/B 槽 U-Boot 前缀 (1.5 MiB，自动去重)",
+            variable=self.var_collect_prefixes, font=(FONT_FAMILY, 11),
+        ).grid(row=0, column=0, sticky="w", pady=2)
+        ctk.CTkCheckBox(
+            chk_grid, text="包含原厂内核头部样本 (128 KiB，核对加密魔数)",
+            variable=self.var_collect_khead, font=(FONT_FAMILY, 11),
+        ).grid(row=0, column=1, sticky="w", pady=2)
+        ctk.CTkCheckBox(
+            chk_grid, text="包含原厂设备树 /sys/firmware/fdt (约 40~64 KiB)",
+            variable=self.var_collect_fdt, font=(FONT_FAMILY, 11),
+        ).grid(row=1, column=0, sticky="w", pady=2)
+        ctk.CTkCheckBox(
+            chk_grid, text="包含 Bootloader 样本 (mtd0/mtd1，1 MiB，无隐私)",
+            variable=self.var_collect_bl, font=(FONT_FAMILY, 11),
+        ).grid(row=1, column=1, sticky="w", pady=2)
+
+        # Card 3: Action & Progress
+        act_card = ctk.CTkFrame(wrap, corner_radius=12)
+        act_card.pack(fill="x", pady=(0, 7))
+
+        self.collect_progress = ctk.CTkProgressBar(act_card, height=12, corner_radius=6)
+        self.collect_progress.set(0)
+        self.collect_progress.pack(fill="x", padx=14, pady=(10, 5))
+
+        self.lbl_collect_status = ctk.CTkLabel(
+            act_card,
+            text="就绪：请在左侧连接路由器 SSH（无需通过 6B3 刷机门禁），即可点击下方一键采集。",
+            font=(FONT_FAMILY, 11),
+            text_color=COLOR_MUTED,
+            anchor="w",
+        )
+        self.lbl_collect_status.pack(fill="x", padx=14, pady=(0, 7))
+
+        btn_row = ctk.CTkFrame(act_card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=14, pady=(0, 10))
+        self.btn_start_collect = ctk.CTkButton(
+            btn_row,
+            text="开始只读采集并导出适配 ZIP 包",
+            height=38,
+            fg_color=COLOR_PRIMARY,
+            hover_color=COLOR_PRIMARY_HOVER,
+            font=(FONT_FAMILY, 13, "bold"),
+            state="disabled",
+            command=self._on_start_collect_click,
+        )
+        self.btn_start_collect.pack(side="left", fill="x", expand=True)
+        self.btn_open_collect = ctk.CTkButton(
+            btn_row,
+            text="打开导出目录",
+            width=110,
+            height=38,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=(FONT_FAMILY, 12),
+            command=self._open_collect_dir,
+        )
+        self.btn_open_collect.pack(side="left", padx=(8, 0))
+        self.btn_copy_report = ctk.CTkButton(
+            btn_row,
+            text="复制报告摘要",
+            width=110,
+            height=38,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=(FONT_FAMILY, 12),
+            state="disabled",
+            command=self._copy_collect_report,
+        )
+        self.btn_copy_report.pack(side="left", padx=(8, 0))
+
+        # Card 4: Live Report Preview
+        rep_card = ctk.CTkFrame(wrap, corner_radius=12)
+        rep_card.pack(fill="both", expand=True)
+        ctk.CTkLabel(rep_card, text="3. 采集报告预览（REPORT.md）", font=(FONT_FAMILY, 13, "bold")).pack(
+            anchor="w", padx=14, pady=(8, 4)
+        )
+        self.txt_collect_report = ctk.CTkTextbox(rep_card, font=(FONT_MONO, 11), wrap="word")
+        self.txt_collect_report.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        self.txt_collect_report.insert(
+            "1.0",
+            "（采集完成后将在此显示完整的版本差异分析报告与校验头解析结果；\n"
+            "  请将生成的 SR7410_StockCollect_*.zip 文件直接发送给开发者即可用于新版本固件适配。）",
+        )
+        self.txt_collect_report.configure(state="disabled")
+
     def _build_tab_nand(self, parent: ctk.CTkFrame) -> None:
         scroll = ctk.CTkFrame(parent, fg_color="transparent")
         scroll.pack(fill="both", expand=True, padx=4, pady=2)
@@ -860,6 +1023,87 @@ class SR7410FlasherApp(ctk.CTk):
         target = self._last_backup_dir or self.backup_root
         target.mkdir(parents=True, exist_ok=True)
         os.startfile(str(target))
+
+    def _browse_collect_dir(self) -> None:
+        d = filedialog.askdirectory(title="选择原厂采集包导出目录")
+        if d:
+            self.var_collect_dir.set(d)
+
+    def _open_collect_dir(self) -> None:
+        if self._last_collect_zip and self._last_collect_zip.is_file():
+            try:
+                subprocess.Popen(["explorer", "/select,", str(self._last_collect_zip)])
+                return
+            except Exception:
+                pass
+        target = Path(self.var_collect_dir.get().strip() or str(self.collect_root))
+        target.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(target))
+
+    def _copy_collect_report(self) -> None:
+        if not self._last_collect_report:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._last_collect_report)
+        self._append_log("PASS", "采集报告摘要 (REPORT.md) 已复制到剪贴板")
+        self.lbl_collect_status.configure(text="✓ 已复制采集报告摘要到剪贴板，可直接粘贴发送！", text_color="#34D399")
+
+    def _on_start_collect_click(self) -> None:
+        if self.busy or not self.ssh.is_connected:
+            return
+        out_dir = Path(self.var_collect_dir.get().strip() or str(self.collect_root))
+        opts = CollectOptions(
+            include_prefixes=self.var_collect_prefixes.get(),
+            include_kernel_head=self.var_collect_khead.get(),
+            include_fdt=self.var_collect_fdt.get(),
+            include_bootloader=self.var_collect_bl.get(),
+            note=self.var_collect_note.get(),
+        )
+        self.collect_progress.set(0.02)
+        self.lbl_collect_status.configure(text="正在执行只读采集，请保持 SSH 连接...", text_color="#60A5FA")
+        self._set_busy(True, "正在采集原厂系统版本信息...")
+
+        def _on_prog(frac: float, msg: str) -> None:
+            self._ui_call(lambda f=frac, m=msg: self._on_collect_progress(f, m))
+
+        def _worker() -> None:
+            res = collect_stock_profile(self.ssh, out_dir, opts=opts, progress_cb=_on_prog)
+            self._ui_call(lambda r=res: self._on_collect_done(r))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_collect_progress(self, frac: float, msg: str) -> None:
+        self.collect_progress.set(max(0.0, min(1.0, frac)))
+        self.lbl_collect_status.configure(text=f"[{int(frac * 100)}%] {msg}", text_color="#E2E8F0")
+
+    def _on_collect_done(self, res: CollectResult) -> None:
+        self._set_busy(False)
+        if not res.success:
+            self.lbl_collect_status.configure(text=f"采集失败: {res.error}", text_color="#F87171")
+            messagebox.showerror("原厂信息采集失败", res.error)
+            return
+
+        self._last_collect_zip = res.zip_path
+        self._last_collect_report = res.report_md
+        self.collect_progress.set(1.0)
+        sz_kb = (res.zip_path.stat().st_size / 1024) if (res.zip_path and res.zip_path.is_file()) else 0.0
+        self.lbl_collect_status.configure(
+            text=f"✓ 采集成功！适配包已保存到: {res.zip_path} ({sz_kb:.1f} KiB)",
+            text_color="#34D399",
+        )
+        self.btn_copy_report.configure(state="normal")
+        self.txt_collect_report.configure(state="normal")
+        self.txt_collect_report.delete("1.0", "end")
+        self.txt_collect_report.insert("1.0", res.report_md)
+        self.txt_collect_report.configure(state="disabled")
+
+        messagebox.showinfo(
+            "原厂版本采集完成",
+            f"已成功生成原厂系统版本适配包（100% 只读、不含隐私分区）：\n\n"
+            f"{res.zip_path}\n"
+            f"大小：{sz_kb:.1f} KiB\n\n"
+            f"请将该 .zip 文件直接发送给开发者，即可用于编译整合对应原厂版本的刷机固件。",
+        )
 
     # ------------------------------------------------------------------
     # Firmware Discovery & Validation
@@ -1189,7 +1433,11 @@ class SR7410FlasherApp(ctk.CTk):
             self.probe_labels["bad"].configure(text=f"{p.mtd7_bad_blocks}" if p.mtd7_bad_blocks >= 0 else "—")
             self.probe_labels["serial"].configure(text=f"A={p.a_serial} | B={p.b_serial}")
             self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB")
-            self.lbl_gate_banner.configure(text=f"✗ {p.block_reason}", fg_color="#7F1D1D", text_color="#FECACA")
+            self.lbl_gate_banner.configure(
+                text=f"✗ {p.block_reason}\n→ 若为新版原厂固件，请切到「原厂版本采集」页一键导出适配包。",
+                fg_color="#7F1D1D",
+                text_color="#FECACA",
+            )
             self.btn_switch_slot.configure(state="disabled", text="切回原厂 A 槽 (不可用)")
 
         # Update live MTD viewer in Tab 2
@@ -1430,6 +1678,12 @@ class SR7410FlasherApp(ctk.CTk):
         self.btn_start_flash.configure(
             text=txt, fg_color=fg, hover_color=hv, text_color=tc,
             state="normal" if ready else "disabled"
+        )
+        can_collect = (not self.busy) and self.ssh.is_connected
+        self.btn_start_collect.configure(
+            state="normal" if can_collect else "disabled",
+            fg_color=COLOR_PRIMARY if can_collect else "#334155",
+            hover_color=COLOR_PRIMARY_HOVER if can_collect else "#334155",
         )
 
     def _on_close(self) -> None:
