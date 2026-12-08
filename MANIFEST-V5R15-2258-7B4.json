@@ -1,5 +1,5 @@
 {
-  "status": "B_FINAL_2258_V5R15_7B4_PUBLIC_CLEAN_PACKAGED_AND_VERIFIED",
+  "status": "B_FINAL_2258_V5R15_7B4_REV2_FDT_HASH_FIXED_VERIFIED",
   "release_type": "public-clean-sanitized",
   "source_git_commit": "cf69b7f",
   "build_date": "2026-12-08",
@@ -42,7 +42,7 @@
   },
   "Image_sha256": "363767d084e119babbad0b4e4d2974929102aaffa829db4bf8c6c081f7020859",
   "DTB_sha256": "061cea153856fc9c1631c443de762c77dfa3276159bd87ddd8e44f559924e23f",
-  "FIT_sha256": "358380e6c0d97bd5500420b61c451a950db232266bb61c33c25128dcd7e0b398",
+  "FIT_sha256": "7a72d0ca5fbea21e26012d0a9a0ac24ff4ac5011b7cb9a62ca1a2f1c4917e06a",
   "FIT_bytes": 5364772,
   "ath12k_sha256": "8d132d9d9b26b4b421359d82908f0b9f92cf08d5e30e21d5367ea7d0c0e9ad84",
   "root_squashfs_sha256": "3533978b31004e73b07691fde902b12c27c7ddaaa7f4e0b6b90033cc2d3b1863",
@@ -60,9 +60,9 @@
       "physical": 93847552,
       "erase_len": 5636096,
       "write_len": 5636096,
-      "sha256": "2f2999fef869030c22ec6b18597053ec0e47375483c764eeb810d2fbc25e775f",
-      "crc32": "d0079154",
-      "payload_crc32": "1e714f9b"
+      "sha256": "41117e2906f75b070fbcf32fa7fa554b487f829deeb1b13ab0c553b1a7f05b01",
+      "crc32": "d3e0323f",
+      "payload_crc32": "501bebea"
     },
     "root": {
       "file": "B-root-2258-V5R15.bin",
@@ -77,9 +77,9 @@
       "file": "B-header-LAST-2258-V5R15-7B4.bin",
       "physical": 158466048,
       "write_len": 131072,
-      "sha256": "66a700cedf099fee6289a56b25271c4f457e0fff2f66179e0a2ded6d77babdc4",
+      "sha256": "6da97d0691fcbccbdc1cc13c619958a7e3ab5c769d43e1523ae9db44714720ab",
       "crc32": "5c856470",
-      "inner_crc32": "d29a55b7",
+      "inner_crc32": "cbb1de5f",
       "outer_crc32": "6b0cea4d"
     }
   },
