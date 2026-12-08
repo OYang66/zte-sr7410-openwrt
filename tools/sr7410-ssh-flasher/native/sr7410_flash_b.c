@@ -1,19 +1,23 @@
 /*
- * sr7410_flash_b.c - Atomic Header-Last SPI-NAND B-Slot Flasher for ZTE SR7410
+ * sr7410_flash_b.c - Multi-Profile Atomic Header-Last SPI-NAND B-Slot Flasher for ZTE SR7410
+ *
+ * Supported Stock Profiles (auto-detected & cross-verified against firmware header):
+ *   - 6B3 (V1.0.0.6B3.8000): prefix=0xc605f32e, k=0x520000, r=+0x6a0000(0x3540000), hdr=+0x3be0000, ov=+0x3c00000(0x1400000)
+ *   - 7B4 (V1.0.0.7B4.8000): prefix=0xa8c44231, k=0x560000, r=+0x6e0000(0x3840000), hdr=+0x3f20000, ov=+0x3f40000(0x10c0000)
  *
  * SAFETY INVARIANTS:
  *   - NEVER opens /dev/mtd0../dev/mtd6 for writing. Stock A-slot (mtd6) is READ-ONLY.
  *   - NEVER touches B-slot U-Boot prefix [0x0000000, 0x0180000) of /dev/mtd7.
- *   - Hard gates: mtd7 geometry (80MiB / 128KiB), active slot != B (0x05800000),
- *     B-prefix CRC32 == 0xc605f32e, zero bad blocks in target extents.
+ *   - Hard gates: mtd7 geometry (80MiB / 128KiB), active slot == A, device profile == firmware header profile,
+ *     B-prefix CRC32 matches profile, zero bad blocks in /dev/mtd7.
  *   - Strict Header-Last transaction:
- *       1) Erase old B header (+0x3be0000) -> power loss safely falls back to Stock A.
- *       2) Erase + Write + Read-back CRC32 verify Kernel (+0x180000, 0x520000).
- *       3) Erase (0x3540000) + Write + Read-back CRC32 verify RootFS (+0x6a0000).
- *       4) Optional Overlay erase (+0x3c00000, 0x1400000).
- *       5) Re-verify B U-Boot prefix CRC32 == 0xc605f32e (zero drift).
+ *       1) Erase old B header (+off_header) -> power loss safely falls back to Stock A.
+ *       2) Erase + Write + Read-back CRC32 verify Kernel (+0x180000, len_kernel).
+ *       3) Erase (len_rootfs_max) + Write + Read-back CRC32 verify RootFS (+off_rootfs).
+ *       4) Optional Overlay erase (+off_overlay, len_overlay).
+ *       5) Re-verify B U-Boot prefix CRC32 (zero drift).
  *       6) Adapt dwVersionSerialNumber (> A-slot serial), update CRC32 @0x1fc,
- *          write B header (+0x3be0000) & read-back verify (erase header on failure!).
+ *          write B header (+off_header) & read-back verify (erase header on failure!).
  */
 
 #define _GNU_SOURCE
@@ -25,6 +29,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 /* Linux MTD UAPI definitions (identical across aarch64 kernels) */
@@ -47,21 +52,77 @@ struct mtd_info_user {
 #define MEMERASE        _IOW('M', 2, struct erase_info_user)
 #define MEMGETBADBLOCK  _IOW('M', 11, int64_t)
 
-/* ZTE SR7410 V1.0.0.6B3.8000 B-slot geometry inside /dev/mtd7 ("kernel2") */
-#define MTD_SLOT_SIZE           0x05000000u  /* 80 MiB */
-#define EB_SIZE                 0x00020000u  /* 128 KiB */
-#define OFF_PREFIX              0x00000000u
-#define LEN_PREFIX              0x00180000u  /* 1.5 MiB */
-#define OFF_KERNEL              0x00180000u
-#define LEN_KERNEL              0x00520000u  /* 5.125 MiB (41 blocks) */
-#define OFF_ROOTFS              0x006a0000u
-#define LEN_ROOTFS_MAX          0x03540000u  /* 53.25 MiB (426 blocks) */
-#define OFF_HEADER              0x03be0000u
-#define LEN_HEADER              0x00020000u  /* 128 KiB (1 block) */
-#define OFF_OVERLAY             0x03c00000u
-#define LEN_OVERLAY             0x01400000u  /* 20 MiB (160 blocks) */
+#define MTD_SLOT_SIZE   0x05000000u  /* 80 MiB */
+#define EB_SIZE         0x00020000u  /* 128 KiB */
+#define OFF_PREFIX      0x00000000u
+#define LEN_PREFIX      0x00180000u  /* 1.5 MiB */
+#define LEN_HEADER      0x00020000u  /* 128 KiB */
 
-#define EXPECTED_PREFIX_CRC32   0xc605f32eu
+typedef struct {
+    const char *id;
+    const char *label;
+    uint32_t expected_prefix_crc32;
+    uint32_t off_kernel;
+    uint32_t len_kernel;
+    uint32_t off_rootfs;
+    uint32_t len_rootfs_max;
+    uint32_t hdr_rootfs_off;
+    uint32_t off_header;
+    uint32_t off_overlay;
+    uint32_t len_overlay;
+    uint32_t a_hdr_phy;
+    uint32_t b_hdr_phy;
+} SlotProfile;
+
+static const SlotProfile PROFILES[] = {
+    {
+        .id = "6B3",
+        .label = "V1.0.0.6B3.8000",
+        .expected_prefix_crc32 = 0xc605f32eu,
+        .off_kernel = 0x00180000u,
+        .len_kernel = 0x00520000u,
+        .off_rootfs = 0x006a0000u,
+        .len_rootfs_max = 0x03540000u,
+        .hdr_rootfs_off = 0x006a0314u,
+        .off_header = 0x03be0000u,
+        .off_overlay = 0x03c00000u,
+        .len_overlay = 0x01400000u,
+        .a_hdr_phy = 0x043e0000u,
+        .b_hdr_phy = 0x093e0000u,
+    },
+    {
+        .id = "7B4",
+        .label = "V1.0.0.7B4.8000",
+        .expected_prefix_crc32 = 0xa8c44231u,
+        .off_kernel = 0x00180000u,
+        .len_kernel = 0x00560000u,
+        .off_rootfs = 0x006e0000u,
+        .len_rootfs_max = 0x03840000u,
+        .hdr_rootfs_off = 0x006e0314u,
+        .off_header = 0x03f20000u,
+        .off_overlay = 0x03f40000u,
+        .len_overlay = 0x010c0000u,
+        .a_hdr_phy = 0x04720000u,
+        .b_hdr_phy = 0x09720000u,
+    },
+};
+#define NUM_PROFILES (sizeof(PROFILES) / sizeof(PROFILES[0]))
+
+static const SlotProfile *find_profile_by_prefix_crc(uint32_t crc) {
+    for (size_t i = 0; i < NUM_PROFILES; i++) {
+        if (PROFILES[i].expected_prefix_crc32 == crc) return &PROFILES[i];
+    }
+    return NULL;
+}
+
+static const SlotProfile *find_profile_by_hdr_phy(uint32_t hdr_phy) {
+    for (size_t i = 0; i < NUM_PROFILES; i++) {
+        if (PROFILES[i].a_hdr_phy == hdr_phy || PROFILES[i].b_hdr_phy == hdr_phy) {
+            return &PROFILES[i];
+        }
+    }
+    return NULL;
+}
 
 static uint32_t crc_table[256];
 static int crc_ready = 0;
@@ -154,6 +215,13 @@ static int parse_hex_field(const char *text, const char *key, uint32_t *out) {
     return 0;
 }
 
+static int get_dir_free_mib(const char *path) {
+    struct statvfs st;
+    if (statvfs(path, &st) != 0) return 0;
+    uint64_t avail = (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
+    return (int)(avail / (1024ull * 1024ull));
+}
+
 static int verify_proc_mtd_stock(int *has_mtd6, int *has_mtd7) {
     char buf[4096];
     *has_mtd6 = 0;
@@ -198,17 +266,13 @@ static int read_mtd_crc(int fd, uint32_t off, uint32_t len, uint32_t *crc_out, c
     return 0;
 }
 
-static int read_mtd_rootfs_full_crc(int fd, uint32_t *crc_out) {
-    return read_mtd_crc(fd, OFF_ROOTFS, LEN_ROOTFS_MAX, crc_out, NULL);
-}
-
-static int read_mtd_kernel_payload_crc(int fd, uint32_t klen, uint32_t *crc_out) {
-    if (klen == 0 || klen + 0x20u > LEN_KERNEL) return -1;
+static int read_mtd_kernel_payload_crc(int fd, const SlotProfile *prof, uint32_t klen, uint32_t *crc_out) {
+    if (klen == 0 || klen + 0x20u > prof->len_kernel) return -1;
     uint8_t *buf = (uint8_t *)malloc(EB_SIZE);
     if (!buf) return -1;
     uint32_t crc = 0;
     uint32_t rem = klen;
-    uint32_t cur = OFF_KERNEL + 0x20u;
+    uint32_t cur = prof->off_kernel + 0x20u;
     while (rem > 0) {
         size_t chunk = rem > EB_SIZE ? EB_SIZE : rem;
         if (pread_full(fd, buf, chunk, (off_t)cur) < 0) {
@@ -243,8 +307,8 @@ static int erase_region(int fd, uint32_t start, uint32_t len, const char *stage)
     return 0;
 }
 
-static int validate_header_buf(const uint8_t *h, uint32_t *out_serial,
-                               uint32_t *out_klen, uint32_t *out_kcrc,
+static int validate_header_buf(const uint8_t *h, const SlotProfile **out_prof,
+                               uint32_t *out_serial, uint32_t *out_klen, uint32_t *out_kcrc,
                                uint32_t *out_rlen, uint32_t *out_rcrc) {
     if (memcmp(h + 0x6c, "ZXSLC SR7410", 12) != 0) {
         fprintf(stderr, "ERROR: Header board magic mismatch (expected ZXSLC SR7410)\n");
@@ -263,22 +327,32 @@ static int validate_header_buf(const uint8_t *h, uint32_t *out_serial,
         return -1;
     }
     uint32_t uboot_crc = rd_le32(h + 0x98);
-    if (uboot_crc != EXPECTED_PREFIX_CRC32) {
-        fprintf(stderr, "ERROR: Header prefix CRC32 @0x98=%08x != %08x\n", uboot_crc, EXPECTED_PREFIX_CRC32);
+    const SlotProfile *prof = find_profile_by_prefix_crc(uboot_crc);
+    if (!prof) {
+        fprintf(stderr, "ERROR: Unsupported header prefix CRC32 @0x98=%08x\n", uboot_crc);
         return -1;
     }
+    uint32_t rlen = rd_le32(h + 0x40);
+    uint32_t roff = rd_le32(h + 0x44);
+    if (rlen != prof->len_rootfs_max || roff != prof->hdr_rootfs_off) {
+        fprintf(stderr, "ERROR: Header rootfs layout (off=0x%x len=0x%x) mismatches profile %s (want off=0x%x len=0x%x)\n",
+                roff, rlen, prof->id, prof->hdr_rootfs_off, prof->len_rootfs_max);
+        return -1;
+    }
+    if (out_prof) *out_prof = prof;
     if (out_serial) *out_serial = rd_le32(h + 0x1f4);
     if (out_klen) *out_klen = rd_le32(h + 0x34);
     if (out_kcrc) *out_kcrc = rd_le32(h + 0x3c);
-    if (out_rlen) *out_rlen = rd_le32(h + 0x40);
+    if (out_rlen) *out_rlen = rlen;
     if (out_rcrc) *out_rcrc = rd_le32(h + 0x48);
     return 0;
 }
 
-static int verify_local_kernel_file(const char *path, uint32_t expect_klen, uint32_t expect_kcrc, uint32_t *full_crc_out) {
+static int verify_local_kernel_file(const char *path, const SlotProfile *prof,
+                                    uint32_t expect_klen, uint32_t expect_kcrc, uint32_t *full_crc_out) {
     struct stat st;
-    if (stat(path, &st) < 0 || (uint64_t)st.st_size != LEN_KERNEL) {
-        fprintf(stderr, "ERROR: Kernel file size must be 0x%x (5373952) bytes\n", LEN_KERNEL);
+    if (stat(path, &st) < 0 || (uint64_t)st.st_size != prof->len_kernel) {
+        fprintf(stderr, "ERROR: Kernel file size must be 0x%x bytes for profile %s\n", prof->len_kernel, prof->id);
         return -1;
     }
     int fd = open(path, O_RDONLY);
@@ -289,7 +363,7 @@ static int verify_local_kernel_file(const char *path, uint32_t expect_klen, uint
     uint32_t full_crc = 0;
     uint32_t payload_crc = 0;
     uint32_t offset = 0;
-    while (offset < LEN_KERNEL) {
+    while (offset < prof->len_kernel) {
         if (pread_full(fd, buf, EB_SIZE, (off_t)offset) < 0) {
             free(buf); close(fd); return -1;
         }
@@ -315,18 +389,19 @@ static int verify_local_kernel_file(const char *path, uint32_t expect_klen, uint
     return 0;
 }
 
-static int verify_local_rootfs_file(const char *path, uint32_t expect_rlen, uint32_t expect_rcrc,
+static int verify_local_rootfs_file(const char *path, const SlotProfile *prof,
+                                    uint32_t expect_rlen, uint32_t expect_rcrc,
                                     uint32_t *file_len_out, uint32_t *file_crc_out) {
     struct stat st;
     if (stat(path, &st) < 0) { perror("stat rootfs"); return -1; }
     uint64_t sz = (uint64_t)st.st_size;
-    if (sz == 0 || sz > LEN_ROOTFS_MAX || (sz % EB_SIZE) != 0) {
+    if (sz == 0 || sz > prof->len_rootfs_max || (sz % EB_SIZE) != 0) {
         fprintf(stderr, "ERROR: RootFS size 0x%llx invalid (must be 128KiB aligned and <= 0x%x)\n",
-                (unsigned long long)sz, LEN_ROOTFS_MAX);
+                (unsigned long long)sz, prof->len_rootfs_max);
         return -1;
     }
-    if (expect_rlen != LEN_ROOTFS_MAX) {
-        fprintf(stderr, "ERROR: Header rootfs len 0x%x != 0x%x\n", expect_rlen, LEN_ROOTFS_MAX);
+    if (expect_rlen != prof->len_rootfs_max) {
+        fprintf(stderr, "ERROR: Header rootfs len 0x%x != 0x%x\n", expect_rlen, prof->len_rootfs_max);
         return -1;
     }
     int fd = open(path, O_RDONLY);
@@ -349,7 +424,7 @@ static int verify_local_rootfs_file(const char *path, uint32_t expect_rlen, uint
 
     uint32_t padded_crc = file_crc;
     memset(buf, 0xff, EB_SIZE);
-    for (uint32_t off = (uint32_t)sz; off < LEN_ROOTFS_MAX; off += EB_SIZE) {
+    for (uint32_t off = (uint32_t)sz; off < prof->len_rootfs_max; off += EB_SIZE) {
         padded_crc = crc32_update(padded_crc, buf, EB_SIZE);
     }
     free(buf);
@@ -411,10 +486,10 @@ static int write_file_to_mtd(int fd_mtd, const char *path, uint32_t mtd_off,
     return 0;
 }
 
-static int commit_adapted_header(int fd_mtd7, int fd_mtd6, const uint8_t *orig_hdr) {
+static int commit_adapted_header(int fd_mtd7, int fd_mtd6, const SlotProfile *prof, const uint8_t *orig_hdr) {
     uint8_t a_hdr[0x200];
-    if (pread_full(fd_mtd6, a_hdr, sizeof(a_hdr), (off_t)OFF_HEADER) < 0) {
-        fprintf(stderr, "ERROR: failed to read Stock A-slot header from /dev/mtd6\n");
+    if (pread_full(fd_mtd6, a_hdr, sizeof(a_hdr), (off_t)prof->off_header) < 0) {
+        fprintf(stderr, "ERROR: failed to read Stock A-slot header from /dev/mtd6 +0x%x\n", prof->off_header);
         return -1;
     }
     uint32_t a_serial = rd_le32(a_hdr + 0x1f4);
@@ -438,25 +513,51 @@ static int commit_adapted_header(int fd_mtd7, int fd_mtd6, const uint8_t *orig_h
 
     uint32_t want_crc = crc32_update(0, b_hdr, LEN_HEADER);
     emit_progress("commit_header", 0, 1, "writing");
-    if (pwrite_full(fd_mtd7, b_hdr, LEN_HEADER, (off_t)OFF_HEADER) < 0) {
+    if (pwrite_full(fd_mtd7, b_hdr, LEN_HEADER, (off_t)prof->off_header) < 0) {
         fprintf(stderr, "ERROR: header write failed, rolling back header erase!\n");
-        erase_region(fd_mtd7, OFF_HEADER, LEN_HEADER, NULL);
+        erase_region(fd_mtd7, prof->off_header, LEN_HEADER, NULL);
         free(b_hdr);
         return -1;
     }
     free(b_hdr);
 
     uint32_t rd_crc = 0;
-    if (read_mtd_crc(fd_mtd7, OFF_HEADER, LEN_HEADER, &rd_crc, NULL) < 0 || rd_crc != want_crc) {
+    if (read_mtd_crc(fd_mtd7, prof->off_header, LEN_HEADER, &rd_crc, NULL) < 0 || rd_crc != want_crc) {
         fprintf(stderr, "ERROR: header read-back mismatch (want=%08x got=%08x), rolling back header erase!\n",
                 want_crc, rd_crc);
-        erase_region(fd_mtd7, OFF_HEADER, LEN_HEADER, NULL);
+        erase_region(fd_mtd7, prof->off_header, LEN_HEADER, NULL);
         return -1;
     }
     emit_progress("commit_header", 1, 1, "verified");
-    printf("PASS: header committed at 0x%07x crc32=%08x serial=%u\n", OFF_HEADER, rd_crc, b_serial);
+    printf("PASS: header committed at 0x%07x crc32=%08x serial=%u (profile=%s)\n",
+           prof->off_header, rd_crc, b_serial, prof->id);
     fflush(stdout);
     return 0;
+}
+
+static void detect_active_slot(const char *vs, const char **slot_out, int *is_b_out,
+                               uint32_t *cur_phy_out, uint32_t *cur_hdr_out) {
+    uint32_t cur_boot = 0, cur_phy = 0, cur_hdr = 0;
+    int got_boot = (parse_hex_field(vs, "curverBootStartPhyAddr", &cur_boot) == 0);
+    int got_phy  = (parse_hex_field(vs, "currentverphyaddr", &cur_phy) == 0);
+    int got_hdr  = (parse_hex_field(vs, "curverheaderaddr", &cur_hdr) == 0);
+    *cur_phy_out = cur_phy;
+    *cur_hdr_out = cur_hdr;
+    *slot_out = "unknown";
+    *is_b_out = 0;
+
+    if (got_boot) {
+        if (cur_boot == 0x00800000u) { *slot_out = "A"; return; }
+        if (cur_boot == 0x05800000u) { *slot_out = "B"; *is_b_out = 1; return; }
+    }
+    if (got_phy) {
+        if (cur_phy == 0x00800000u || cur_phy == 0x00980000u) { *slot_out = "A"; return; }
+        if (cur_phy == 0x05800000u || cur_phy == 0x05980000u) { *slot_out = "B"; *is_b_out = 1; return; }
+    }
+    if (got_hdr) {
+        if (cur_hdr >= 0x00800000u && cur_hdr < 0x05800000u) { *slot_out = "A"; return; }
+        if (cur_hdr >= 0x05800000u && cur_hdr < 0x0a800000u) { *slot_out = "B"; *is_b_out = 1; return; }
+    }
 }
 
 static int cmd_probe(void) {
@@ -465,10 +566,12 @@ static int cmd_probe(void) {
 
     char vs[2048] = {0};
     int has_vs = (read_text_file("/proc/zte/verinfo/versionstates", vs, sizeof(vs)) > 0);
-    uint32_t cur_phy = 0, cur_hdr = 0, back_phy = 0;
-    int got_cur_phy = has_vs && (parse_hex_field(vs, "currentverphyaddr", &cur_phy) == 0);
-    int got_cur_hdr = has_vs && (parse_hex_field(vs, "curverheaderaddr", &cur_hdr) == 0);
-    if (has_vs) parse_hex_field(vs, "backverphyaddr", &back_phy);
+    const char *active_slot = "unknown";
+    int active_slot_b = 0;
+    uint32_t cur_phy = 0, cur_hdr = 0;
+    if (has_vs) {
+        detect_active_slot(vs, &active_slot, &active_slot_b, &cur_phy, &cur_hdr);
+    }
 
     char softver[128] = {0}, hardver[128] = {0};
     if (read_text_file("/proc/zte/verinfo/softVersion", softver, sizeof(softver)) > 0) {
@@ -478,15 +581,13 @@ static int cmd_probe(void) {
         hardver[strcspn(hardver, "\r\n")] = '\0';
     }
 
-    int active_slot_b = 0;
-    const char *active_slot = "unknown";
-    if (got_cur_phy) {
-        if (cur_phy == 0x00800000u) active_slot = "A";
-        else if (cur_phy == 0x05800000u) { active_slot = "B"; active_slot_b = 1; }
-    } else if (got_cur_hdr) {
-        if (cur_hdr == 0x043e0000u) active_slot = "A";
-        else if (cur_hdr == 0x093e0000u) { active_slot = "B"; active_slot_b = 1; }
-    }
+    int tmp_free = get_dir_free_mib("/tmp");
+    int var_free = get_dir_free_mib("/var");
+    int dpi_free = get_dir_free_mib("/DPITMP");
+    const char *best_dir = "/tmp";
+    int best_free = tmp_free;
+    if (var_free > best_free) { best_dir = "/var"; best_free = var_free; }
+    if (dpi_free > best_free && best_free < 60) { best_dir = "/DPITMP"; best_free = dpi_free; }
 
     struct mtd_info_user mi;
     memset(&mi, 0, sizeof(mi));
@@ -500,15 +601,25 @@ static int cmd_probe(void) {
     uint32_t a_serial = 0, b_serial = 0;
     int a_hdr_valid = 0, b_hdr_valid = 0;
 
+    const SlotProfile *prof_hdr = find_profile_by_hdr_phy(cur_hdr);
+    const SlotProfile *prof_pfx = NULL;
+    const SlotProfile *prof_matched = NULL;
+
     if (fd7 >= 0 && ioctl(fd7, MEMGETINFO, &mi) == 0) {
         if (mi.size == MTD_SLOT_SIZE && mi.erasesize == EB_SIZE) {
             mtd7_ok = 1;
             if (read_mtd_crc(fd7, OFF_PREFIX, LEN_PREFIX, &prefix_crc, NULL) == 0) {
-                prefix_ok = (prefix_crc == EXPECTED_PREFIX_CRC32);
+                prof_pfx = find_profile_by_prefix_crc(prefix_crc);
+                if (prof_pfx && (!prof_hdr || prof_hdr == prof_pfx)) {
+                    prefix_ok = 1;
+                    prof_matched = prof_pfx;
+                }
             }
             bad_blocks = scan_bad_blocks(fd7, 0, MTD_SLOT_SIZE, &first_bad);
+            uint32_t hdr_off = prof_matched ? prof_matched->off_header :
+                               (prof_hdr ? prof_hdr->off_header : PROFILES[0].off_header);
             uint8_t bh[0x200];
-            if (pread_full(fd7, bh, sizeof(bh), (off_t)OFF_HEADER) == 0) {
+            if (pread_full(fd7, bh, sizeof(bh), (off_t)hdr_off) == 0) {
                 if (crc32_update(0, bh, 0x1fc) == rd_le32(bh + 0x1fc)) {
                     b_hdr_valid = 1;
                     b_serial = rd_le32(bh + 0x1f4);
@@ -517,8 +628,10 @@ static int cmd_probe(void) {
         }
     }
     if (fd6 >= 0) {
+        uint32_t hdr_off = prof_matched ? prof_matched->off_header :
+                           (prof_hdr ? prof_hdr->off_header : PROFILES[0].off_header);
         uint8_t ah[0x200];
-        if (pread_full(fd6, ah, sizeof(ah), (off_t)OFF_HEADER) == 0) {
+        if (pread_full(fd6, ah, sizeof(ah), (off_t)hdr_off) == 0) {
             if (crc32_update(0, ah, 0x1fc) == rd_le32(ah + 0x1fc)) {
                 a_hdr_valid = 1;
                 a_serial = rd_le32(ah + 0x1f4);
@@ -530,30 +643,39 @@ static int cmd_probe(void) {
 
     printf("{\"has_mtd6_kernel1\":%s,\"has_mtd7_kernel2\":%s,"
            "\"soft_version\":\"%s\",\"hard_version\":\"%s\","
+           "\"profile_id\":\"%s\",\"profile_label\":\"%s\","
+           "\"off_header\":\"0x%08x\","
            "\"active_slot\":\"%s\",\"active_slot_b\":%s,"
            "\"cur_phy\":\"0x%08x\",\"cur_hdr\":\"0x%08x\","
            "\"mtd7_size\":\"0x%08x\",\"mtd7_erasesize\":\"0x%08x\",\"mtd7_geometry_ok\":%s,"
            "\"b_prefix_crc32\":\"%08x\",\"b_prefix_ok\":%s,"
            "\"mtd7_bad_blocks\":%d,\"first_bad_off\":\"0x%08x\","
            "\"a_header_valid\":%s,\"a_serial\":%u,"
-           "\"b_header_valid\":%s,\"b_serial\":%u}\n",
+           "\"b_header_valid\":%s,\"b_serial\":%u,"
+           "\"tmp_free_mib\":%d,\"var_free_mib\":%d,"
+           "\"best_work_dir\":\"%s\",\"best_work_free_mib\":%d}\n",
            has_mtd6 ? "true" : "false",
            has_mtd7 ? "true" : "false",
            softver, hardver,
+           prof_matched ? prof_matched->id : "unknown",
+           prof_matched ? prof_matched->label : "",
+           prof_matched ? prof_matched->off_header : 0u,
            active_slot, active_slot_b ? "true" : "false",
            cur_phy, cur_hdr,
            mi.size, mi.erasesize, mtd7_ok ? "true" : "false",
            prefix_crc, prefix_ok ? "true" : "false",
            bad_blocks, first_bad,
            a_hdr_valid ? "true" : "false", a_serial,
-           b_hdr_valid ? "true" : "false", b_serial);
+           b_hdr_valid ? "true" : "false", b_serial,
+           tmp_free, var_free,
+           best_dir, best_free);
     return 0;
 }
 
-static int open_and_gate_stock_b(int *fd6_out, int *fd7_out, int writable) {
+static int open_and_gate_stock_b(const SlotProfile *want_prof, int *fd6_out, int *fd7_out, int writable) {
     int has_mtd6 = 0, has_mtd7 = 0;
     if (verify_proc_mtd_stock(&has_mtd6, &has_mtd7) < 0 || !has_mtd6 || !has_mtd7) {
-        fprintf(stderr, "ABORT: /proc/mtd does not match stock V1.0.0.6B3.8000 (mtd6=kernel1, mtd7=kernel2 80MiB)\n");
+        fprintf(stderr, "ABORT: /proc/mtd does not match stock SR7410 (mtd6=kernel1, mtd7=kernel2 80MiB)\n");
         return -1;
     }
 
@@ -562,16 +684,18 @@ static int open_and_gate_stock_b(int *fd6_out, int *fd7_out, int writable) {
         fprintf(stderr, "ABORT: cannot read /proc/zte/verinfo/versionstates\n");
         return -1;
     }
+    const char *active_slot = "unknown";
+    int is_b = 0;
     uint32_t cur_phy = 0, cur_hdr = 0;
-    int got_phy = (parse_hex_field(vs, "currentverphyaddr", &cur_phy) == 0);
-    int got_hdr = (parse_hex_field(vs, "curverheaderaddr", &cur_hdr) == 0);
-    if (!got_phy && !got_hdr) {
-        fprintf(stderr, "ABORT: cannot parse currentverphyaddr/curverheaderaddr from versionstates\n");
+    detect_active_slot(vs, &active_slot, &is_b, &cur_phy, &cur_hdr);
+    if (strcmp(active_slot, "A") != 0 || is_b) {
+        fprintf(stderr, "ABORT: Router is NOT running on Stock A-slot (slot=%s cur_phy=0x%08x cur_hdr=0x%08x)!\n",
+                active_slot, cur_phy, cur_hdr);
         return -1;
     }
-    if ((got_phy && cur_phy != 0x00800000u) || (got_hdr && cur_hdr != 0x043e0000u)) {
-        fprintf(stderr, "ABORT: Router is NOT running on Stock A-slot (cur_phy=0x%08x cur_hdr=0x%08x)! Refusing to write B-slot in-place.\n",
-                cur_phy, cur_hdr);
+    if (cur_hdr != want_prof->a_hdr_phy) {
+        fprintf(stderr, "ABORT: Device A-header 0x%08x != firmware profile %s expected 0x%08x! Refusing cross-version flash.\n",
+                cur_hdr, want_prof->id, want_prof->a_hdr_phy);
         return -1;
     }
 
@@ -592,9 +716,10 @@ static int open_and_gate_stock_b(int *fd6_out, int *fd7_out, int writable) {
     }
 
     uint32_t prefix_crc = 0;
-    if (read_mtd_crc(fd7, OFF_PREFIX, LEN_PREFIX, &prefix_crc, NULL) < 0 || prefix_crc != EXPECTED_PREFIX_CRC32) {
-        fprintf(stderr, "ABORT: B-slot U-Boot prefix CRC32=%08x != expected %08x\n",
-                prefix_crc, EXPECTED_PREFIX_CRC32);
+    if (read_mtd_crc(fd7, OFF_PREFIX, LEN_PREFIX, &prefix_crc, NULL) < 0 ||
+        prefix_crc != want_prof->expected_prefix_crc32) {
+        fprintf(stderr, "ABORT: B-slot U-Boot prefix CRC32=%08x != profile %s expected %08x\n",
+                prefix_crc, want_prof->id, want_prof->expected_prefix_crc32);
         close(fd6); close(fd7);
         return -1;
     }
@@ -632,34 +757,35 @@ static int cmd_flash(const char *kpath, const char *rpath, const char *hpath,
     }
     close(hfd);
 
+    const SlotProfile *prof = NULL;
     uint32_t h_serial = 0, klen = 0, kcrc = 0, rlen = 0, rcrc = 0;
-    if (validate_header_buf(hdr_buf, &h_serial, &klen, &kcrc, &rlen, &rcrc) < 0) {
+    if (validate_header_buf(hdr_buf, &prof, &h_serial, &klen, &kcrc, &rlen, &rcrc) < 0) {
         free(hdr_buf);
         return 1;
     }
 
     uint32_t k_full_crc = 0;
     if (!skip_kernel) {
-        if (verify_local_kernel_file(kpath, klen, kcrc, &k_full_crc) < 0) {
+        if (verify_local_kernel_file(kpath, prof, klen, kcrc, &k_full_crc) < 0) {
             free(hdr_buf);
             return 1;
         }
     }
     uint32_t r_file_len = 0, r_file_crc = 0;
-    if (verify_local_rootfs_file(rpath, rlen, rcrc, &r_file_len, &r_file_crc) < 0) {
+    if (verify_local_rootfs_file(rpath, prof, rlen, rcrc, &r_file_len, &r_file_crc) < 0) {
         free(hdr_buf);
         return 1;
     }
 
     int fd6 = -1, fd7 = -1;
-    if (open_and_gate_stock_b(&fd6, &fd7, !dry_run) < 0) {
+    if (open_and_gate_stock_b(prof, &fd6, &fd7, !dry_run) < 0) {
         free(hdr_buf);
         return 1;
     }
 
     if (skip_kernel) {
         uint32_t flash_kcrc = 0;
-        if (read_mtd_kernel_payload_crc(fd7, klen, &flash_kcrc) < 0 || flash_kcrc != kcrc) {
+        if (read_mtd_kernel_payload_crc(fd7, prof, klen, &flash_kcrc) < 0 || flash_kcrc != kcrc) {
             fprintf(stderr, "ABORT: --skip-kernel requested, but on-flash kernel CRC32=%08x != header %08x! Use full flash.\n",
                     flash_kcrc, kcrc);
             close(fd6); close(fd7); free(hdr_buf);
@@ -669,47 +795,49 @@ static int cmd_flash(const char *kpath, const char *rpath, const char *hpath,
     }
 
     emit_progress("gate", 1, 1, "all safety gates passed");
-    printf("GATE_PASS: active=A mtd7=80MiB prefix=%08x bad_blocks=0\n", EXPECTED_PREFIX_CRC32);
+    printf("GATE_PASS: profile=%s (%s) active=A mtd7=80MiB prefix=%08x hdr_off=0x%07x bad_blocks=0\n",
+           prof->id, prof->label, prof->expected_prefix_crc32, prof->off_header);
     fflush(stdout);
 
     if (dry_run) {
-        printf("DRYRUN_OK: all files and NAND safety gates verified; zero flash bytes modified.\n");
+        printf("DRYRUN_OK: all files and NAND safety gates verified for profile %s; zero flash bytes modified.\n", prof->id);
         close(fd6); close(fd7); free(hdr_buf);
         return 0;
     }
 
     emit_progress("invalidate_header", 0, 1, "erasing old B header");
-    if (erase_region(fd7, OFF_HEADER, LEN_HEADER, NULL) < 0) goto fail;
+    if (erase_region(fd7, prof->off_header, LEN_HEADER, NULL) < 0) goto fail;
     emit_progress("invalidate_header", 1, 1, "old B header invalidated");
-    printf("PASS: old B header invalidated at 0x%07x\n", OFF_HEADER);
+    printf("PASS: old B header invalidated at 0x%07x\n", prof->off_header);
 
     if (!skip_kernel) {
-        if (write_file_to_mtd(fd7, kpath, OFF_KERNEL, LEN_KERNEL, k_full_crc,
+        if (write_file_to_mtd(fd7, kpath, prof->off_kernel, prof->len_kernel, k_full_crc,
                               "kernel_erase", "kernel_write", "kernel_verify") < 0) goto fail;
     }
 
-    if (write_file_to_mtd(fd7, rpath, OFF_ROOTFS, LEN_ROOTFS_MAX, r_file_crc,
+    if (write_file_to_mtd(fd7, rpath, prof->off_rootfs, prof->len_rootfs_max, r_file_crc,
                           "rootfs_erase", "rootfs_write", "rootfs_verify") < 0) goto fail;
 
     if (!keep_overlay) {
-        if (erase_region(fd7, OFF_OVERLAY, LEN_OVERLAY, "overlay_erase") < 0) goto fail;
-        printf("PASS: overlay erased at 0x%07x len=0x%07x\n", OFF_OVERLAY, LEN_OVERLAY);
+        if (erase_region(fd7, prof->off_overlay, prof->len_overlay, "overlay_erase") < 0) goto fail;
+        printf("PASS: overlay erased at 0x%07x len=0x%07x\n", prof->off_overlay, prof->len_overlay);
     } else {
-        printf("INFO: keeping existing B-slot overlay at 0x%07x\n", OFF_OVERLAY);
+        printf("INFO: keeping existing B-slot overlay at 0x%07x\n", prof->off_overlay);
     }
 
     uint32_t prefix_chk = 0;
-    if (read_mtd_crc(fd7, OFF_PREFIX, LEN_PREFIX, &prefix_chk, NULL) < 0 || prefix_chk != EXPECTED_PREFIX_CRC32) {
+    if (read_mtd_crc(fd7, OFF_PREFIX, LEN_PREFIX, &prefix_chk, NULL) < 0 ||
+        prefix_chk != prof->expected_prefix_crc32) {
         fprintf(stderr, "ABORT: B-slot U-Boot prefix drifted (%08x != %08x)! Header NOT committed.\n",
-                prefix_chk, EXPECTED_PREFIX_CRC32);
+                prefix_chk, prof->expected_prefix_crc32);
         goto fail;
     }
     printf("PASS: B U-Boot prefix integrity re-verified (%08x)\n", prefix_chk);
 
-    if (commit_adapted_header(fd7, fd6, hdr_buf) < 0) goto fail;
+    if (commit_adapted_header(fd7, fd6, prof, hdr_buf) < 0) goto fail;
 
     sync();
-    printf("FLASH_COMPLETE: All steps verified! Unplug power for 8-10s for cold boot.\n");
+    printf("FLASH_COMPLETE: All steps verified for profile %s! Unplug power for 8-10s for cold boot.\n", prof->id);
     fflush(stdout);
     close(fd6); close(fd7); free(hdr_buf);
     return 0;
@@ -735,49 +863,51 @@ static int cmd_activate_header(const char *hpath, int dry_run) {
     }
     close(hfd);
 
+    const SlotProfile *prof = NULL;
     uint32_t h_serial = 0, klen = 0, kcrc = 0, rlen = 0, rcrc = 0;
-    if (validate_header_buf(hdr_buf, &h_serial, &klen, &kcrc, &rlen, &rcrc) < 0) {
+    if (validate_header_buf(hdr_buf, &prof, &h_serial, &klen, &kcrc, &rlen, &rcrc) < 0) {
         free(hdr_buf);
         return 1;
     }
 
     int fd6 = -1, fd7 = -1;
-    if (open_and_gate_stock_b(&fd6, &fd7, !dry_run) < 0) {
+    if (open_and_gate_stock_b(prof, &fd6, &fd7, !dry_run) < 0) {
         free(hdr_buf);
         return 1;
     }
 
     emit_progress("verify_existing", 0, 2, "checking on-flash kernel");
     uint32_t flash_kcrc = 0, flash_rcrc = 0;
-    if (read_mtd_kernel_payload_crc(fd7, klen, &flash_kcrc) < 0 || flash_kcrc != kcrc) {
+    if (read_mtd_kernel_payload_crc(fd7, prof, klen, &flash_kcrc) < 0 || flash_kcrc != kcrc) {
         fprintf(stderr, "ABORT: on-flash B kernel CRC32=%08x != header %08x. Cannot quick-activate; run full flash.\n",
                 flash_kcrc, kcrc);
         close(fd6); close(fd7); free(hdr_buf);
         return 1;
     }
     emit_progress("verify_existing", 1, 2, "checking on-flash rootfs");
-    if (read_mtd_rootfs_full_crc(fd7, &flash_rcrc) < 0 || flash_rcrc != rcrc) {
+    if (read_mtd_crc(fd7, prof->off_rootfs, prof->len_rootfs_max, &flash_rcrc, NULL) < 0 || flash_rcrc != rcrc) {
         fprintf(stderr, "ABORT: on-flash B rootfs CRC32=%08x != header %08x. Cannot quick-activate; run full flash.\n",
                 flash_rcrc, rcrc);
         close(fd6); close(fd7); free(hdr_buf);
         return 1;
     }
     emit_progress("verify_existing", 2, 2, "existing B-slot intact");
-    printf("PASS: existing B-slot kernel (%08x) and rootfs (%08x) intact on flash!\n", flash_kcrc, flash_rcrc);
+    printf("PASS: existing B-slot kernel (%08x) and rootfs (%08x) intact on flash (profile=%s)!\n",
+           flash_kcrc, flash_rcrc, prof->id);
 
     if (dry_run) {
-        printf("DRYRUN_OK: header matches existing B-slot flash.\n");
+        printf("DRYRUN_OK: header matches existing B-slot flash (profile=%s).\n", prof->id);
         close(fd6); close(fd7); free(hdr_buf);
         return 0;
     }
 
-    if (erase_region(fd7, OFF_HEADER, LEN_HEADER, NULL) < 0 ||
-        commit_adapted_header(fd7, fd6, hdr_buf) < 0) {
+    if (erase_region(fd7, prof->off_header, LEN_HEADER, NULL) < 0 ||
+        commit_adapted_header(fd7, fd6, prof, hdr_buf) < 0) {
         close(fd6); close(fd7); free(hdr_buf);
         return 1;
     }
     sync();
-    printf("FLASH_COMPLETE: B-slot header restored! Unplug power for 8-10s for cold boot.\n");
+    printf("FLASH_COMPLETE: B-slot header restored (%s)! Unplug power for 8-10s for cold boot.\n", prof->id);
     fflush(stdout);
     close(fd6); close(fd7); free(hdr_buf);
     return 0;

@@ -1,13 +1,11 @@
 """
-SR7410 Firmware Discovery, Slicing & Mathematical Integrity Engine.
+SR7410 Multi-Profile Firmware Discovery, Slicing & Mathematical Integrity Engine.
 
 Supports:
-  1. Auto-discovering compiled B-slot bundles in a project folder (e.g. final-release/)
-  2. Loading a single 80 MiB full-slot raw image (B-FINAL-*.raw) and slicing into 3 parts
-  3. Loading a manual triplet (B-kernel-*.bin, B-root-*.bin, B-header-LAST-*.bin)
+  - Stock Profile 6B3 (V1.0.0.6B3.8000): prefix=c605f32e, kernel=0x520000, rootfs=+0x6a0000(0x3540000), hdr=+0x3be0000
+  - Stock Profile 7B4 (V1.0.0.7B4.8000): prefix=a8c44231, kernel=0x560000, rootfs=+0x6e0000(0x3840000), hdr=+0x3f20000
 
-Performs full cryptographic & CRC32 cross-verification against the ZTE SR7410
-V1.0.0.6B3.8000 B-slot header before a single byte is uploaded to the router.
+Performs full cryptographic & CRC32 cross-verification before a single byte is uploaded.
 """
 
 from __future__ import annotations
@@ -15,11 +13,10 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
 import re
 import struct
-import tempfile
 import zlib
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -28,22 +25,84 @@ MTD_SLOT_SIZE = 0x05000000      # 80 MiB (mtd7 kernel2)
 OFF_PREFIX = 0x00000000
 LEN_PREFIX = 0x00180000         # 1.5 MiB U-Boot B prefix
 OFF_KERNEL = 0x00180000
-LEN_KERNEL = 0x00520000         # 5.125 MiB (41 blocks)
-OFF_ROOTFS = 0x006A0000
-LEN_ROOTFS_MAX = 0x03540000     # 53.25 MiB (426 blocks)
-OFF_HEADER = 0x03BE0000
 LEN_HEADER = 0x00020000         # 128 KiB (1 block)
-OFF_OVERLAY = 0x03C00000
-LEN_OVERLAY = 0x01400000        # 20 MiB (160 blocks)
 
+# Backward-compatible 6B3 default constants
+LEN_KERNEL = 0x00520000
+OFF_ROOTFS = 0x006A0000
+LEN_ROOTFS_MAX = 0x03540000
+OFF_HEADER = 0x03BE0000
+OFF_OVERLAY = 0x03C00000
+LEN_OVERLAY = 0x01400000
 EXPECTED_PREFIX_CRC32 = 0xC605F32E
+
+
+@dataclasses.dataclass(frozen=True)
+class SlotProfile:
+    id: str
+    label: str
+    expected_prefix_crc32: int
+    off_kernel: int
+    len_kernel: int
+    off_rootfs: int
+    len_rootfs_max: int
+    hdr_rootfs_off: int
+    off_header: int
+    off_overlay: int
+    len_overlay: int
+    a_hdr_phy: int
+    b_hdr_phy: int
+
+
+STOCK_PROFILES: dict[str, SlotProfile] = {
+    "6B3": SlotProfile(
+        id="6B3",
+        label="V1.0.0.6B3.8000",
+        expected_prefix_crc32=0xC605F32E,
+        off_kernel=0x00180000,
+        len_kernel=0x00520000,
+        off_rootfs=0x006A0000,
+        len_rootfs_max=0x03540000,
+        hdr_rootfs_off=0x006A0314,
+        off_header=0x03BE0000,
+        off_overlay=0x03C00000,
+        len_overlay=0x01400000,
+        a_hdr_phy=0x043E0000,
+        b_hdr_phy=0x093E0000,
+    ),
+    "7B4": SlotProfile(
+        id="7B4",
+        label="V1.0.0.7B4.8000",
+        expected_prefix_crc32=0xA8C44231,
+        off_kernel=0x00180000,
+        len_kernel=0x00560000,
+        off_rootfs=0x006E0000,
+        len_rootfs_max=0x03840000,
+        hdr_rootfs_off=0x006E0314,
+        off_header=0x03F20000,
+        off_overlay=0x03F40000,
+        len_overlay=0x010C0000,
+        a_hdr_phy=0x04720000,
+        b_hdr_phy=0x09720000,
+    ),
+}
+
 KNOWN_PREFIX_SHA256 = {
     "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133": "原厂 V1.0.0.6B3.8000 U-Boot 前缀",
-    "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69": "增强版 U-Boot 前缀 (支持 DHCP/TFTP RAM 救援)",
+    "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69": "6B3 增强版 U-Boot 前缀 (支持 DHCP/TFTP 救援)",
+    "078d622e4e24391e6358bf85e2957cbe74842b16e13a029b0e2f6df317f8fd9e": "原厂 V1.0.0.7B4.8000 U-Boot 前缀",
 }
+
 KERNEL_MAGIC = bytes.fromhex("33333333cccccccc88888888dddddddd")
 SQUASHFS_MAGIC = b"hsqs"
 BOARD_MAGIC = b"ZXSLC SR7410"
+
+
+def find_profile_by_prefix_crc(crc: int) -> Optional[SlotProfile]:
+    for prof in STOCK_PROFILES.values():
+        if prof.expected_prefix_crc32 == (crc & 0xFFFFFFFF):
+            return prof
+    return None
 
 
 @dataclasses.dataclass
@@ -65,15 +124,25 @@ class HeaderInfo:
     version_serial: int
     file_crc32: int
     file_sha256: str
+    profile_id: str = ""
+    profile_label: str = ""
+
+    @property
+    def profile(self) -> Optional[SlotProfile]:
+        return STOCK_PROFILES.get(self.profile_id)
 
     @property
     def is_valid(self) -> bool:
+        prof = self.profile
+        if not prof:
+            return False
         return (
             self.board_magic == "ZXSLC SR7410"
             and self.inner_crc32_stored == self.inner_crc32_calc
             and self.outer_crc32_stored == self.outer_crc32_calc
-            and self.uboot_prefix_crc32 == EXPECTED_PREFIX_CRC32
-            and self.rootfs_len == LEN_ROOTFS_MAX
+            and self.uboot_prefix_crc32 == prof.expected_prefix_crc32
+            and self.rootfs_len == prof.len_rootfs_max
+            and self.rootfs_offset == prof.hdr_rootfs_off
         )
 
 
@@ -104,6 +173,7 @@ class FirmwareBundle:
     name: str
     source_kind: str  # "directory" | "raw80" | "manual"
     version_tag: str
+    profile_id: str = ""
     kernel_path: Optional[Path] = None
     root_path: Optional[Path] = None
     header_path: Optional[Path] = None
@@ -113,24 +183,10 @@ class FirmwareBundle:
     mtime_str: str = ""
 
     def display_label(self) -> str:
+        pfx = f"[{self.profile_id}] " if self.profile_id else ""
         if self.source_kind == "raw80" and self.raw_path:
-            return f"{self.version_tag} [80MiB 整槽镜像 · {self.raw_path.name}]"
-        return f"{self.version_tag} ({self.name})"
-
-
-def _crc32_sha256_file(path: Path) -> tuple[int, str, int]:
-    h = hashlib.sha256()
-    crc = 0
-    total = 0
-    with path.open("rb") as f:
-        while True:
-            chunk = f.read(1024 * 1024)
-            if not chunk:
-                break
-            crc = zlib.crc32(chunk, crc)
-            h.update(chunk)
-            total += len(chunk)
-    return crc & 0xFFFFFFFF, h.hexdigest(), total
+            return f"{pfx}{self.version_tag} [80MiB 整槽镜像 · {self.raw_path.name}]"
+        return f"{pfx}{self.version_tag} ({self.name})"
 
 
 def parse_header_bytes(hdr: bytes) -> HeaderInfo:
@@ -151,6 +207,7 @@ def parse_header_bytes(hdr: bytes) -> HeaderInfo:
     ver_ser = struct.unpack_from("<I", hdr, 0x1F4)[0]
     c_1fc = struct.unpack_from("<I", hdr, 0x1FC)[0]
     calc_1fc = zlib.crc32(hdr[:0x1FC]) & 0xFFFFFFFF
+    prof = find_profile_by_prefix_crc(ub_crc)
     return HeaderInfo(
         soft_version=soft_ver,
         board_magic=board,
@@ -169,6 +226,8 @@ def parse_header_bytes(hdr: bytes) -> HeaderInfo:
         version_serial=ver_ser,
         file_crc32=zlib.crc32(hdr) & 0xFFFFFFFF,
         file_sha256=hashlib.sha256(hdr).hexdigest(),
+        profile_id=prof.id if prof else "",
+        profile_label=prof.label if prof else "",
     )
 
 
@@ -189,14 +248,15 @@ def adapt_header_serial(hdr: bytes, a_serial: int) -> tuple[bytes, int, bool]:
 
 def _validate_kernel_bytes(kdata: bytes, hinfo: HeaderInfo) -> tuple[bool, int, int, str, list[str]]:
     errs: list[str] = []
-    if len(kdata) != LEN_KERNEL:
-        errs.append(f"Kernel 长度错误: {len(kdata)} (期望 {LEN_KERNEL} / 0x520000)")
+    prof = hinfo.profile or STOCK_PROFILES["6B3"]
+    if len(kdata) != prof.len_kernel:
+        errs.append(f"Kernel 长度错误: {len(kdata)} (Profile {prof.id} 期望 {prof.len_kernel} / 0x{prof.len_kernel:x})")
         return False, 0, 0, "", errs
     if kdata[:16] != KERNEL_MAGIC:
         errs.append("Kernel 头部魔数不匹配 (非 ZTE SR7410 加密内核格式)")
     full_crc = zlib.crc32(kdata) & 0xFFFFFFFF
     full_sha = hashlib.sha256(kdata).hexdigest()
-    if 0x20 + hinfo.kernel_len > LEN_KERNEL:
+    if 0x20 + hinfo.kernel_len > prof.len_kernel:
         errs.append(f"Header 记录的 Kernel 载荷长度越界: 0x{hinfo.kernel_len:x}")
         return False, full_crc, 0, full_sha, errs
     payload_crc = zlib.crc32(kdata[0x20 : 0x20 + hinfo.kernel_len]) & 0xFFFFFFFF
@@ -207,18 +267,15 @@ def _validate_kernel_bytes(kdata: bytes, hinfo: HeaderInfo) -> tuple[bool, int, 
     return len(errs) == 0, full_crc, payload_crc, full_sha, errs
 
 
-def _validate_rootfs_file(rpath: Path, hinfo: HeaderInfo) -> tuple[bool, int, int, int, str, list[str]]:
-    errs: list[str] = []
+def _compute_rootfs_padded_crc(rpath: Path, target_len: int) -> tuple[int, int, int, str, bool]:
     sz = rpath.stat().st_size
-    if sz == 0 or sz > LEN_ROOTFS_MAX or (sz % EB_SIZE) != 0:
-        errs.append(f"RootFS 大小非法: {sz} 字节 (需 128KiB 对齐且 <= 0x{LEN_ROOTFS_MAX:x})")
-        return False, sz, 0, 0, "", errs
     h = hashlib.sha256()
     file_crc = 0
+    first_magic_ok = True
     with rpath.open("rb") as f:
         first = f.read(EB_SIZE)
         if first[:4] != SQUASHFS_MAGIC:
-            errs.append("RootFS 起始魔数不是 SquashFS ('hsqs')")
+            first_magic_ok = False
         file_crc = zlib.crc32(first, file_crc)
         h.update(first)
         while True:
@@ -228,19 +285,30 @@ def _validate_rootfs_file(rpath: Path, hinfo: HeaderInfo) -> tuple[bool, int, in
             file_crc = zlib.crc32(chunk, file_crc)
             h.update(chunk)
     padded_crc = file_crc
-    rem = LEN_ROOTFS_MAX - sz
+    rem = target_len - sz
     ff_block = b"\xff" * EB_SIZE
     while rem > 0:
         step = min(rem, EB_SIZE)
         padded_crc = zlib.crc32(ff_block[:step], padded_crc)
         rem -= step
-    file_crc &= 0xFFFFFFFF
-    padded_crc &= 0xFFFFFFFF
+    return sz, file_crc & 0xFFFFFFFF, padded_crc & 0xFFFFFFFF, h.hexdigest(), first_magic_ok
+
+
+def _validate_rootfs_file(rpath: Path, hinfo: HeaderInfo) -> tuple[bool, int, int, int, str, list[str]]:
+    errs: list[str] = []
+    prof = hinfo.profile or STOCK_PROFILES["6B3"]
+    sz = rpath.stat().st_size
+    if sz == 0 or sz > prof.len_rootfs_max or (sz % EB_SIZE) != 0:
+        errs.append(f"RootFS 大小非法: {sz} 字节 (Profile {prof.id} 需 128KiB 对齐且 <= 0x{prof.len_rootfs_max:x})")
+        return False, sz, 0, 0, "", errs
+    sz, file_crc, padded_crc, sha, magic_ok = _compute_rootfs_padded_crc(rpath, prof.len_rootfs_max)
+    if not magic_ok:
+        errs.append("RootFS 起始魔数不是 SquashFS ('hsqs')")
     if padded_crc != hinfo.rootfs_crc32:
         errs.append(
             f"RootFS 全区补 0xFF 后 CRC32 与校验头不匹配: 计算={padded_crc:08x}, 校验头={hinfo.rootfs_crc32:08x}"
         )
-    return len(errs) == 0, sz, file_crc, padded_crc, h.hexdigest(), errs
+    return len(errs) == 0, sz, file_crc, padded_crc, sha, errs
 
 
 def validate_bundle(
@@ -248,7 +316,7 @@ def validate_bundle(
     require_kernel: bool = True,
     require_rootfs: bool = True,
 ) -> ValidationReport:
-    """Validate a firmware bundle (either 80MiB raw or 3-piece triplet)."""
+    """Validate a firmware bundle (either 80MiB raw or 3-piece triplet) against its stock profile."""
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -260,12 +328,22 @@ def validate_bundle(
             return ValidationReport(False, [f"整槽镜像大小错误: {sz} 字节 (应为 83,886,080 字节 / 80MiB)"], [])
         with bundle.raw_path.open("rb") as f:
             prefix = f.read(LEN_PREFIX)
-            kdata = f.read(LEN_KERNEL)
-            # Stream RootFS region (0x3540000) to locate last non-0xFF erase block and compute padded CRC32
+            prefix_crc = zlib.crc32(prefix) & 0xFFFFFFFF
+            prefix_sha = hashlib.sha256(prefix).hexdigest()
+            prof = find_profile_by_prefix_crc(prefix_crc)
+            if not prof:
+                return ValidationReport(
+                    False,
+                    [f"整槽镜像 U-Boot 前缀 CRC32={prefix_crc:08x} 不属于已支持的原厂版本 (6B3/7B4)"],
+                    [],
+                    raw_prefix_crc32=prefix_crc,
+                    raw_prefix_sha256=prefix_sha,
+                )
+            kdata = f.read(prof.len_kernel)
             ff_eb = b"\xff" * EB_SIZE
             last_non_ff = -1
             padded_crc = 0
-            root_blocks = LEN_ROOTFS_MAX // EB_SIZE
+            root_blocks = prof.len_rootfs_max // EB_SIZE
             first_magic_ok = True
             for i in range(root_blocks):
                 blk = f.read(EB_SIZE)
@@ -275,27 +353,22 @@ def validate_bundle(
                 if blk != ff_eb:
                     last_non_ff = i
             hdr = f.read(LEN_HEADER)
-        prefix_crc = zlib.crc32(prefix) & 0xFFFFFFFF
-        prefix_sha = hashlib.sha256(prefix).hexdigest()
-        if prefix_crc != EXPECTED_PREFIX_CRC32:
-            errors.append(f"整槽镜像 U-Boot 前缀 CRC32={prefix_crc:08x} != {EXPECTED_PREFIX_CRC32:08x}")
         try:
             hinfo = parse_header_bytes(hdr)
         except Exception as e:
             return ValidationReport(False, [str(e)], [])
-        if not hinfo.is_valid:
-            errors.append("B 槽校验头结构或 CRC32 校验失败")
+        if not hinfo.is_valid or hinfo.profile_id != prof.id:
+            errors.append(f"B 槽校验头结构或 CRC32 与 Profile {prof.id} 不匹配")
         k_ok, k_crc, k_pcrc, k_sha, k_errs = _validate_kernel_bytes(kdata, hinfo)
         errors.extend(k_errs)
         if not first_magic_ok:
             errors.append("整槽镜像 RootFS 区起始魔数不是 SquashFS ('hsqs')")
         padded_crc &= 0xFFFFFFFF
         r_trim_len = (last_non_ff + 1) * EB_SIZE if last_non_ff >= 0 else 0
-        # Compute trimmed file CRC & SHA256
         r_file_crc = 0
         r_sha = hashlib.sha256()
         with bundle.raw_path.open("rb") as f:
-            f.seek(OFF_ROOTFS)
+            f.seek(prof.off_rootfs)
             rem = r_trim_len
             while rem > 0:
                 chunk = f.read(min(rem, 1024 * 1024))
@@ -311,7 +384,7 @@ def validate_bundle(
             errors=errors,
             warnings=warnings,
             header_info=hinfo,
-            kernel_size=LEN_KERNEL,
+            kernel_size=prof.len_kernel,
             kernel_crc32=k_crc,
             kernel_payload_crc32=k_pcrc,
             kernel_sha256=k_sha,
@@ -338,7 +411,8 @@ def validate_bundle(
 
     if not hinfo.is_valid:
         errors.append(
-            f"校验头异常: board={hinfo.board_magic!r}, inner_crc={hinfo.inner_crc32_stored:08x}/{hinfo.inner_crc32_calc:08x}, "
+            f"校验头异常: board={hinfo.board_magic!r}, profile={hinfo.profile_id or 'unknown'}, "
+            f"inner_crc={hinfo.inner_crc32_stored:08x}/{hinfo.inner_crc32_calc:08x}, "
             f"outer_crc={hinfo.outer_crc32_stored:08x}/{hinfo.outer_crc32_calc:08x}"
         )
 
@@ -369,7 +443,6 @@ def validate_bundle(
     elif require_rootfs:
         errors.append("缺少 RootFS 镜像文件 (B-root-*.bin)")
 
-    # Cross-check against manifest if attached
     if bundle.manifest_data:
         ext = bundle.manifest_data.get("flash_extents", {})
         if require_rootfs and "root" in ext and ext["root"].get("sha256"):
@@ -406,10 +479,7 @@ def materialize_bundle_parts(
     need_rootfs: bool = True,
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> tuple[Optional[Path], Optional[Path], Path]:
-    """
-    Return (kernel_path, root_path, header_path) ready for SSH upload.
-    If bundle is an 80MiB .raw image, slices clean parts into work_dir.
-    """
+    """Return (kernel_path, root_path, header_path) ready for SSH upload."""
     if bundle.source_kind != "raw80":
         assert bundle.header_path is not None
         return bundle.kernel_path if need_kernel else None, bundle.root_path if need_rootfs else None, bundle.header_path
@@ -423,13 +493,15 @@ def materialize_bundle_parts(
     if progress_cb:
         progress_cb("正在从 80MiB 整槽镜像切片提取 Kernel / RootFS / Header...")
     with bundle.raw_path.open("rb") as f:
+        prefix = f.read(LEN_PREFIX)
+        prof = find_profile_by_prefix_crc(zlib.crc32(prefix) & 0xFFFFFFFF) or STOCK_PROFILES["6B3"]
         if need_kernel:
-            f.seek(OFF_KERNEL)
-            k_out.write_bytes(f.read(LEN_KERNEL))
+            f.seek(prof.off_kernel)
+            k_out.write_bytes(f.read(prof.len_kernel))
         if need_rootfs:
-            f.seek(OFF_ROOTFS)
+            f.seek(prof.off_rootfs)
             ff_eb = b"\xff" * EB_SIZE
-            blocks = LEN_ROOTFS_MAX // EB_SIZE
+            blocks = prof.len_rootfs_max // EB_SIZE
             raw_root = bytearray()
             last_non_ff = -1
             for i in range(blocks):
@@ -439,7 +511,7 @@ def materialize_bundle_parts(
                     last_non_ff = i
             trim_len = (last_non_ff + 1) * EB_SIZE
             r_out.write_bytes(memoryview(raw_root)[:trim_len])
-        f.seek(OFF_HEADER)
+        f.seek(prof.off_header)
         h_out.write_bytes(f.read(LEN_HEADER))
 
     return (k_out if need_kernel else None), (r_out if need_rootfs else None), h_out
@@ -447,8 +519,8 @@ def materialize_bundle_parts(
 
 def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
     """
-    Auto-discover compiled SR7410 firmware releases inside a directory (e.g. final-release/).
-    Smartly pairs shared Kernel builds (e.g., B-kernel-2258-V5R13.bin shared by V5R14)
+    Auto-discover compiled SR7410 firmware releases (6B3 & 7B4) inside a directory.
+    Smartly pairs shared Kernel or RootFS builds (e.g. V5R15-7B4 reusing B-root-2258-V5R15.bin)
     using exact Header CRC32 matching!
     """
     if not folder.is_dir():
@@ -460,14 +532,24 @@ def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
     raws = sorted(folder.glob("B-FINAL-*.raw"), key=lambda p: p.stat().st_mtime, reverse=True)
     manifests = list(folder.glob("*MANIFEST*.json"))
 
-    # Pre-index kernels by their payload CRC for automatic cross-version pairing (e.g. V5R14 uses V5R13 kernel #2258)
+    valid_k_sizes = {p.len_kernel for p in STOCK_PROFILES.values()}
     kernel_cache: list[tuple[Path, bytes]] = []
     for kp in kernels:
         try:
-            if kp.stat().st_size == LEN_KERNEL:
+            if kp.stat().st_size in valid_k_sizes:
                 kernel_cache.append((kp, kp.read_bytes()))
         except OSError:
             pass
+
+    # Cache rootfs padded CRCs per profile target length for fast exact matching
+    root_crc_cache: dict[tuple[Path, int], int] = {}
+
+    def _get_root_padded_crc(rp: Path, target_len: int) -> int:
+        key = (rp, target_len)
+        if key not in root_crc_cache:
+            _, _, pcrc, _, _ = _compute_rootfs_padded_crc(rp, target_len)
+            root_crc_cache[key] = pcrc
+        return root_crc_cache[key]
 
     bundles: list[FirmwareBundle] = []
 
@@ -478,51 +560,70 @@ def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
             hinfo = parse_header_bytes(hp.read_bytes())
         except Exception:
             continue
+        prof = hinfo.profile
+        target_rlen = prof.len_rootfs_max if prof else LEN_ROOTFS_MAX
+        target_klen = prof.len_kernel if prof else LEN_KERNEL
 
-        # Match rootfs by exact tag first
-        rp_match = folder / f"B-root-{tag}.bin"
-        rp = rp_match if rp_match.is_file() else None
-        if rp is None:
+        # Match rootfs by exact tag first, then by exact padded CRC32 match!
+        rp: Optional[Path] = None
+        rp_exact = folder / f"B-root-{tag}.bin"
+        if rp_exact.is_file():
+            rp = rp_exact
+        else:
             for cand in roots:
-                if tag.lower() in cand.name.lower():
-                    rp = cand
-                    break
+                try:
+                    if cand.stat().st_size <= target_rlen and _get_root_padded_crc(cand, target_rlen) == hinfo.rootfs_crc32:
+                        rp = cand
+                        break
+                except OSError:
+                    pass
+            if rp is None:
+                base_tag = re.sub(r"-(6B3|7B4)$", "", tag, flags=re.I)
+                cand_base = folder / f"B-root-{base_tag}.bin"
+                if cand_base.is_file():
+                    rp = cand_base
 
-        # Match kernel by tag first, else by exact payload CRC32 match against header!
+        # Match kernel by exact tag first, else by exact payload CRC32 + profile kernel size!
         kp: Optional[Path] = None
         kp_exact = folder / f"B-kernel-{tag}.bin"
         if kp_exact.is_file():
             kp = kp_exact
         else:
             for cand_path, kdata in kernel_cache:
-                if 0x20 + hinfo.kernel_len <= len(kdata):
+                if len(kdata) == target_klen and 0x20 + hinfo.kernel_len <= len(kdata):
                     pcrc = zlib.crc32(kdata[0x20 : 0x20 + hinfo.kernel_len]) & 0xFFFFFFFF
                     if pcrc == hinfo.kernel_crc32:
                         kp = cand_path
                         break
 
-        # Find matching manifest
         mp: Optional[Path] = None
         mdata: Optional[dict] = None
-        # e.g. tag = "2258-V5R14" -> match "V5R14"
-        parts = tag.split("-")
-        ver_part = next((p for p in parts if p.upper().startswith("V")), tag)
         for cand_m in manifests:
-            if ver_part.lower() in cand_m.name.lower():
-                mp = cand_m
-                try:
-                    mdata = json.loads(cand_m.read_text(encoding="utf-8"))
-                except Exception:
-                    mdata = None
-                break
+            if hinfo.profile_id and hinfo.profile_id.lower() in cand_m.name.lower():
+                if any(p.lower() in cand_m.name.lower() for p in tag.split("-") if p.upper().startswith("V")):
+                    mp = cand_m
+                    break
+        if mp is None:
+            ver_part = next((p for p in tag.split("-") if p.upper().startswith("V")), tag)
+            for cand_m in manifests:
+                if ver_part.lower() in cand_m.name.lower() and (
+                    not hinfo.profile_id or hinfo.profile_id == "6B3"
+                ) and "7b4" not in cand_m.name.lower():
+                    mp = cand_m
+                    break
+        if mp is not None:
+            try:
+                mdata = json.loads(mp.read_text(encoding="utf-8"))
+            except Exception:
+                mdata = None
 
-        from datetime import datetime
         mtime_str = datetime.fromtimestamp(hp.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
         bundles.append(
             FirmwareBundle(
                 name=f"三件套 · {mtime_str}",
                 source_kind="directory",
                 version_tag=tag,
+                profile_id=hinfo.profile_id,
                 kernel_path=kp,
                 root_path=rp,
                 header_path=hp,
@@ -532,18 +633,26 @@ def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
             )
         )
 
-    # Also list 80MiB .raw images
     for rawp in raws:
         if rawp.stat().st_size == MTD_SLOT_SIZE:
             m = re.match(r"B-FINAL-(.+).raw$", rawp.name, re.I)
             tag = m.group(1) if m else rawp.stem
-            from datetime import datetime
+            pid = ""
+            try:
+                with rawp.open("rb") as f:
+                    pfx = f.read(LEN_PREFIX)
+                prof = find_profile_by_prefix_crc(zlib.crc32(pfx) & 0xFFFFFFFF)
+                if prof:
+                    pid = prof.id
+            except OSError:
+                pass
             mtime_str = datetime.fromtimestamp(rawp.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
             bundles.append(
                 FirmwareBundle(
                     name=f"80MiB 整槽镜像 · {mtime_str}",
                     source_kind="raw80",
                     version_tag=tag,
+                    profile_id=pid,
                     raw_path=rawp,
                     mtime_str=mtime_str,
                 )

@@ -234,7 +234,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.1.1")
+        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.2")
         self.geometry("1280x840")
         self.minsize(1140, 760)
 
@@ -316,7 +316,7 @@ class SR7410FlasherApp(ctk.CTk):
         ).pack(anchor="w")
         ctk.CTkLabel(
             title_wrap,
-            text="BE7200 Pro+ · A 槽原厂只读保护 · B 槽 Header-Last 原子刷写 · 零 TTL / 零 SFTP 依赖",
+            text="BE7200 Pro+ · 支持原厂 6B3 / 7B4 双架构自动适配 · A 槽只读保护 · B 槽 Header-Last 原子刷写",
             font=(FONT_FAMILY, 11),
             text_color=COLOR_MUTED,
         ).pack(anchor="w")
@@ -1265,8 +1265,9 @@ class SR7410FlasherApp(ctk.CTk):
 
         if rep.header_info:
             hi = rep.header_info
+            ptag = f"Profile={hi.profile_id}" if hi.profile_id else "Profile=未知"
             self.val_rows["header"].configure(
-                text=f"{hi.board_magic} | {hi.soft_version} | Serial={hi.version_serial} | PrefixCRC={hi.uboot_prefix_crc32:08x} | SHA256={hi.file_sha256[:16]}...",
+                text=f"[{ptag}] {hi.board_magic} | {hi.soft_version} | Serial={hi.version_serial} | PrefixCRC={hi.uboot_prefix_crc32:08x}",
                 text_color="#34D399" if hi.is_valid else "#F87171",
             )
         else:
@@ -1368,6 +1369,15 @@ class SR7410FlasherApp(ctk.CTk):
             return
         self.probe_res = probe
         self._render_probe(probe)
+        # Auto-select matching profile bundle (6B3 / 7B4) if available in directory mode
+        if probe and probe.profile_id and self.var_fw_source.get() == "自动识别目录" and self.discovered_bundles:
+            if not self.current_bundle or self.current_bundle.profile_id != probe.profile_id:
+                match = next((b for b in self.discovered_bundles if b.profile_id == probe.profile_id), None)
+                if match:
+                    lbl = match.display_label()
+                    self.var_selected_bundle.set(lbl)
+                    self._on_bundle_selected(lbl)
+                    self._append_log("INFO", f"已自动匹配并切换至 {probe.profile_id} 专属固件: {lbl}")
         self._refresh_action_button()
 
     def _render_probe(self, p: Optional[DeviceProbeResult]) -> None:
@@ -1414,15 +1424,19 @@ class SR7410FlasherApp(ctk.CTk):
             self.lbl_gate_banner.configure(text=p.block_reason, fg_color="#78350F", text_color="#FDE68A")
             self.btn_switch_slot.configure(state="normal", text="原厂切回 A 槽 (fw_flashing switch)", fg_color=COLOR_WARN, hover_color=COLOR_WARN_HOVER, text_color="#0F172A")
         elif p.os_mode == "stock_a" and p.can_flash_b:
-            self.lbl_conn_pill.configure(text="● 原厂 A 槽 · 可安全刷 B 槽", fg_color=COLOR_SUCCESS, text_color="white")
+            self.lbl_conn_pill.configure(text=f"● 原厂 A 槽 ({p.profile_id}) · 可安全刷 B 槽", fg_color=COLOR_SUCCESS, text_color="white")
             self.probe_labels["mtd7"].configure(text="PASS (80MiB / 128KiB)", text_color="#34D399")
-            p_desc = "增强版" if p.b_prefix_sha256.startswith("10335973") else ("原厂版" if p.b_prefix_sha256.startswith("a6292edd") else "匹配")
+            p_desc = (
+                "6B3 增强版" if p.b_prefix_sha256.startswith("10335973")
+                else ("6B3 原厂版" if p.b_prefix_sha256.startswith("a6292edd")
+                      else ("7B4 原厂版" if p.b_prefix_sha256.startswith("078d622e") else f"{p.profile_id} 匹配"))
+            )
             self.probe_labels["prefix"].configure(text=f"PASS ({p.b_prefix_crc32} · {p_desc})", text_color="#34D399")
             self.probe_labels["bad"].configure(text="PASS (0 坏块)", text_color="#34D399")
             self.probe_labels["serial"].configure(text=f"A={p.a_serial} | B={p.b_serial} (自动递增)", text_color="#34D399")
-            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB 可用", text_color="#34D399")
+            self.probe_labels["tmp"].configure(text=f"{p.best_work_dir}: {p.best_work_free_mib} MiB 可用", text_color="#34D399")
             self.lbl_gate_banner.configure(
-                text="✓ 全部 6 项硬件门禁通过！原厂 A 槽全程只读，可以安全刷入 B 槽固件。",
+                text=f"✓ 全部 6 项硬件门禁通过（已锁定 {p.profile_id} 架构）！原厂 A 槽全程只读，可安全刷入 {p.profile_id} 固件。",
                 fg_color="#064E3B", text_color="#A7F3D0"
             )
             self.btn_switch_slot.configure(state="disabled", text="当前已在原厂 A 槽")
@@ -1656,6 +1670,14 @@ class SR7410FlasherApp(ctk.CTk):
 
     def _refresh_action_button(self) -> None:
         dry = self.var_dry_run.get()
+        prof_mismatch = (
+            self.probe_res is not None
+            and bool(self.probe_res.profile_id)
+            and self.current_validation is not None
+            and self.current_validation.header_info is not None
+            and bool(self.current_validation.header_info.profile_id)
+            and self.probe_res.profile_id != self.current_validation.header_info.profile_id
+        )
         ready = (
             not self.busy
             and self.ssh.is_connected
@@ -1664,14 +1686,24 @@ class SR7410FlasherApp(ctk.CTk):
             and self.current_bundle is not None
             and self.current_validation is not None
             and self.current_validation.ok
+            and not prof_mismatch
         )
-        if dry:
+        if prof_mismatch and self.probe_res and self.current_validation and self.current_validation.header_info:
+            txt = (
+                f"禁止跨版本刷写：路由器为 {self.probe_res.profile_id}，"
+                f"当前所选固件为 {self.current_validation.header_info.profile_id}（请切换对应版本固件）"
+            )
+            fg = "#7F1D1D"
+            hv = "#7F1D1D"
+            tc = "#FECACA"
+        elif dry:
             txt = "执行干跑预演（仅上传与全门禁检测，不写闪存）"
             fg = COLOR_WARN if ready else "#475569"
             hv = COLOR_WARN_HOVER if ready else "#475569"
             tc = "#0F172A" if ready else "#94A3B8"
         else:
-            txt = "开始安全刷入 B 槽（Header-Last 原子事务）"
+            ptag = f" [{self.probe_res.profile_id}]" if (ready and self.probe_res and self.probe_res.profile_id) else ""
+            txt = f"开始安全刷入 B 槽{ptag}（Header-Last 原子事务）"
             fg = COLOR_SUCCESS if ready else "#334155"
             hv = COLOR_SUCCESS_HOVER if ready else "#334155"
             tc = "white" if ready else "#94A3B8"

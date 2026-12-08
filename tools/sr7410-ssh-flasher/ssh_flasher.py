@@ -25,6 +25,8 @@ from firmware_engine import (
     EB_SIZE,
     EXPECTED_PREFIX_CRC32,
     KNOWN_PREFIX_SHA256,
+    OFF_HEADER,
+    STOCK_PROFILES,
     FirmwareBundle,
     ValidationReport,
     materialize_bundle_parts,
@@ -48,8 +50,13 @@ class DeviceProbeResult:
     uid: int = -1
     proc_mtd: str = ""
     tmp_free_mib: int = 0
+    best_work_dir: str = "/tmp"
+    best_work_free_mib: int = 0
     soft_version: str = ""
     hard_version: str = ""
+    profile_id: str = ""          # "6B3" | "7B4" | ""
+    profile_label: str = ""
+    off_header: int = OFF_HEADER
     active_slot: str = "unknown"
     cur_phy: str = ""
     cur_hdr: str = ""
@@ -483,6 +490,15 @@ class SR7410SSHClient:
 
         res.soft_version = pdata.get("soft_version", "") or res.soft_version
         res.hard_version = pdata.get("hard_version", "") or res.hard_version
+        pid = pdata.get("profile_id", "")
+        res.profile_id = pid if pid in STOCK_PROFILES else ""
+        res.profile_label = pdata.get("profile_label", "") or (STOCK_PROFILES[res.profile_id].label if res.profile_id else "")
+        try:
+            oh = int(pdata.get("off_header", "0"), 0)
+            if oh > 0:
+                res.off_header = oh
+        except Exception:
+            pass
         res.active_slot = pdata.get("active_slot", "unknown")
         res.cur_phy = pdata.get("cur_phy", "")
         res.cur_hdr = pdata.get("cur_hdr", "")
@@ -495,6 +511,10 @@ class SR7410SSHClient:
         res.a_serial = int(pdata.get("a_serial", 0))
         res.b_header_valid = bool(pdata.get("b_header_valid", False))
         res.b_serial = int(pdata.get("b_serial", 0))
+        if "tmp_free_mib" in pdata:
+            res.tmp_free_mib = int(pdata.get("tmp_free_mib", 0))
+        res.best_work_dir = pdata.get("best_work_dir", "/tmp") or "/tmp"
+        res.best_work_free_mib = int(pdata.get("best_work_free_mib", res.tmp_free_mib))
 
         _, psha_out, _ = self.exec_cmd(
             "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
@@ -520,22 +540,29 @@ class SR7410SSHClient:
             return res
 
         res.os_mode = "stock_a"
-        res.os_summary = f"原厂系统 {res.soft_version or 'V1.0.0.6B3.8000'} · A 槽运行中"
+        res.os_summary = f"原厂系统 {res.soft_version or res.profile_label or 'SR7410'} · A 槽运行中"
 
         if not res.mtd7_geometry_ok:
             res.block_reason = "mtd7 几何参数异常 (期望 80MiB / 128KiB 擦除块)"
-        elif not res.b_prefix_ok:
-            res.block_reason = f"B 槽 U-Boot 前缀 CRC32={res.b_prefix_crc32} != {EXPECTED_PREFIX_CRC32:08x}，与已验证原厂版本不符！"
+        elif not res.b_prefix_ok or not res.profile_id:
+            res.block_reason = (
+                f"B 槽 U-Boot 前缀 CRC32={res.b_prefix_crc32} 或校验头地址 ({res.cur_hdr}) "
+                f"不在已适配列表 (6B3: c605f32e / 7B4: a8c44231) 中！"
+            )
         elif res.mtd7_bad_blocks != 0:
             res.block_reason = f"/dev/mtd7 检测到 {res.mtd7_bad_blocks} 个坏块 (首个 {res.first_bad_off})，保守安全中止！"
-        elif res.tmp_free_mib < 80:
-            res.block_reason = f"/tmp 剩余内存空间不足 ({res.tmp_free_mib} MiB < 80 MiB)"
+        elif res.best_work_free_mib < 55:
+            res.block_reason = f"可用临时内存空间不足 ({res.best_work_dir}: {res.best_work_free_mib} MiB < 55 MiB)"
         else:
             res.can_flash_b = True
 
         if res.can_flash_b:
             prefix_label = KNOWN_PREFIX_SHA256.get(res.b_prefix_sha256, f"CRC32={res.b_prefix_crc32}")
-            self.log("PASS", f"安全体检全部通过！{res.os_summary} | B 前缀: {prefix_label} | 坏块: 0 | A 序号: {res.a_serial}")
+            self.log(
+                "PASS",
+                f"安全体检全部通过！{res.os_summary} | Profile: {res.profile_id} | B 前缀: {prefix_label} | "
+                f"坏块: 0 | A 序号: {res.a_serial} | 暂存区: {res.best_work_dir} ({res.best_work_free_mib} MiB)",
+            )
         else:
             self.log("ERROR", f"安全门禁拦截: {res.block_reason}")
         return res
@@ -560,11 +587,12 @@ class SR7410SSHClient:
                 ("orig-b-header.bin", "/dev/mtd6", 1, 0),
             ]
         else:
+            hdr_block = max(0, (probe.off_header or OFF_HEADER) // EB_SIZE)
             items = [
                 ("mtd2-tags.bin", "/dev/mtd2", None, 0),
                 ("mtd3-wifi.bin", "/dev/mtd3", None, 0),
                 ("orig-b-prefix.bin", "/dev/mtd7", 12, 0),
-                ("orig-b-header.bin", "/dev/mtd7", 1, 479),
+                ("orig-b-header.bin", "/dev/mtd7", 1, hdr_block),
             ]
 
         manifest = {
@@ -638,7 +666,14 @@ class SR7410SSHClient:
             msg = "本地固件校验失败: " + "; ".join(report.errors)
             self.log("ERROR", msg)
             return FlashResult(False, opts.dry_run, msg)
-        self.log("PASS", f"本地固件交叉校验通过 ({bundle.version_tag})")
+        if report.header_info and probe.profile_id and report.header_info.profile_id != probe.profile_id:
+            msg = (
+                f"固件与路由器原厂版本不匹配！路由器为 {probe.profile_id} ({probe.profile_label})，"
+                f"但所选固件为 {report.header_info.profile_id or '未知'} ({report.header_info.profile_label})，严禁交叉刷写！"
+            )
+            self.log("ERROR", msg)
+            return FlashResult(False, opts.dry_run, msg)
+        self.log("PASS", f"本地固件交叉校验通过 ({bundle.version_tag} · Profile={probe.profile_id})")
         if progress_cb:
             progress_cb("verify_local", 1.0, "本地固件校验通过")
 
@@ -661,14 +696,16 @@ class SR7410SSHClient:
                 progress_cb=lambda m: self.log("INFO", m),
             )
 
+            stage_dir = f"{(probe.best_work_dir or '/tmp').rstrip('/')}/sr7410_flash"
+            stage_bin = f"{stage_dir}/sr7410_flash_b"
             upload_plan: list[tuple[str, Path, str]] = [
-                ("sr7410_flash_b", get_embedded_flasher_path(), REMOTE_BIN_PATH),
-                ("B-header-LAST.bin", h_local, f"{REMOTE_WORK_DIR}/B-header-LAST.bin"),
+                ("sr7410_flash_b", get_embedded_flasher_path(), stage_bin),
+                ("B-header-LAST.bin", h_local, f"{stage_dir}/B-header-LAST.bin"),
             ]
             if need_kernel and k_local:
-                upload_plan.append(("B-kernel.bin", k_local, f"{REMOTE_WORK_DIR}/B-kernel.bin"))
+                upload_plan.append(("B-kernel.bin", k_local, f"{stage_dir}/B-kernel.bin"))
             if need_rootfs and r_local:
-                upload_plan.append(("B-root.bin", r_local, f"{REMOTE_WORK_DIR}/B-root.bin"))
+                upload_plan.append(("B-root.bin", r_local, f"{stage_dir}/B-root.bin"))
 
             total_upload = sum(p.stat().st_size for _, p, _ in upload_plan)
             uploaded_so_far = 0
@@ -687,25 +724,25 @@ class SR7410SSHClient:
                     uploaded_so_far += fsize
                     self.log("PASS", f"{label} 上传并校验通过 (SHA256={sha[:16]}...)")
 
-                self.exec_cmd(f"chmod +x {shlex.quote(REMOTE_BIN_PATH)}", timeout=10)
+                self.exec_cmd(f"chmod +x {shlex.quote(stage_bin)}", timeout=10)
             except Exception as e:
                 msg = f"上传阶段失败 (未触碰闪存): {e}"
                 self.log("ERROR", msg)
                 return FlashResult(False, opts.dry_run, msg, backup_dir=backup_dir)
 
         if opts.mode == "header_only":
-            cmd_parts = [REMOTE_BIN_PATH, "activate-header", "--header", f"{REMOTE_WORK_DIR}/B-header-LAST.bin"]
+            cmd_parts = [stage_bin, "activate-header", "--header", f"{stage_dir}/B-header-LAST.bin"]
         else:
             cmd_parts = [
-                REMOTE_BIN_PATH,
+                stage_bin,
                 "flash",
                 "--header",
-                f"{REMOTE_WORK_DIR}/B-header-LAST.bin",
+                f"{stage_dir}/B-header-LAST.bin",
                 "--root",
-                f"{REMOTE_WORK_DIR}/B-root.bin",
+                f"{stage_dir}/B-root.bin",
             ]
             if need_kernel:
-                cmd_parts.extend(["--kernel", f"{REMOTE_WORK_DIR}/B-kernel.bin"])
+                cmd_parts.extend(["--kernel", f"{stage_dir}/B-kernel.bin"])
             else:
                 cmd_parts.append("--skip-kernel")
             if not opts.erase_overlay:
@@ -782,7 +819,7 @@ class SR7410SSHClient:
             chan.close()
 
         try:
-            self.exec_cmd(f"rm -rf {shlex.quote(REMOTE_WORK_DIR)}", timeout=15)
+            self.exec_cmd(f"rm -rf {shlex.quote(stage_dir)}", timeout=15)
         except Exception:
             pass
 
