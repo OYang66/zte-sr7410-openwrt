@@ -234,7 +234,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.2.2")
+        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.3.0")
         # Auto-fit window size to current screen & Windows DPI scaling so nothing is clipped
         try:
             scale = float(self._get_window_scaling())
@@ -535,6 +535,52 @@ class SR7410FlasherApp(ctk.CTk):
     def _build_tab_flash(self, parent: ctk.CTkFrame) -> None:
         scroll = ctk.CTkScrollableFrame(parent, fg_color="transparent", corner_radius=0)
         scroll.pack(fill="both", expand=True, padx=2, pady=2)
+
+        # Priority Card 0: One-Click Unbrickable Web U-Boot (Recommended!)
+        ub_card = ctk.CTkFrame(scroll, corner_radius=12, border_width=1, border_color="#0284C7")
+        ub_card.pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(
+            ub_card,
+            text="⭐ 首选推荐：一键刷入不死 Web U-Boot（6B3 / 7B4 自动适配 · 3 秒完成）",
+            font=(FONT_FAMILY, 14, "bold"),
+            text_color="#38BDF8",
+        ).pack(anchor="w", padx=14, pady=(10, 4))
+        ctk.CTkLabel(
+            ub_card,
+            text=(
+                "• 仅原子写入 B 槽前缀的 3 个 128 KiB 块（384 KiB），全程绝不碰 mtd0 与原厂 A 槽，中途断电/失败重启 100% 自动回退原厂。\n"
+                "• 刷入后：路由器断电 → 按住 Reset 键上电 → 亮白灯/红白交替闪烁后松手 → 浏览器打开 http://192.168.5.1/ 上传 .bin 固件或无损切换 A/B 双系统！"
+            ),
+            font=(FONT_FAMILY, 11),
+            text_color="#CBD5E1",
+            justify="left",
+            wraplength=760,
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+        ub_btn_row = ctk.CTkFrame(ub_card, fg_color="transparent")
+        ub_btn_row.pack(fill="x", padx=14, pady=(0, 10))
+        self.btn_install_web_uboot = ctk.CTkButton(
+            ub_btn_row,
+            text="一键刷入不死 Web U-Boot（需先连接并通过体检）",
+            height=36,
+            fg_color="#0284C7",
+            hover_color="#0369A1",
+            font=(FONT_FAMILY, 13, "bold"),
+            state="disabled",
+            command=lambda: self._on_install_web_uboot_click(dry_run=False),
+        )
+        self.btn_install_web_uboot.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.btn_dryrun_web_uboot = ctk.CTkButton(
+            ub_btn_row,
+            text="模拟校验 (Dry-Run)",
+            width=145,
+            height=36,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=(FONT_FAMILY, 12),
+            state="disabled",
+            command=lambda: self._on_install_web_uboot_click(dry_run=True),
+        )
+        self.btn_dryrun_web_uboot.pack(side="left")
 
         # Firmware Source Card
         f_card = ctk.CTkFrame(scroll, corner_radius=12)
@@ -1720,12 +1766,73 @@ class SR7410FlasherApp(ctk.CTk):
             text=txt, fg_color=fg, hover_color=hv, text_color=tc,
             state="normal" if ready else "disabled"
         )
+        can_web_uboot = (
+            not self.busy
+            and self.ssh.is_connected
+            and self.probe_res is not None
+            and self.probe_res.can_flash_b
+            and self.probe_res.profile_id in ("6B3", "7B4")
+        )
+        if can_web_uboot and self.probe_res:
+            ub_txt = f"⭐ 一键刷入不死 Web U-Boot [{self.probe_res.profile_id}]（Header-Last 原子写入）"
+        else:
+            ub_txt = "一键刷入不死 Web U-Boot（需先连接原厂 A 槽并通过体检）"
+        self.btn_install_web_uboot.configure(
+            text=ub_txt,
+            state="normal" if can_web_uboot else "disabled",
+            fg_color="#0284C7" if can_web_uboot else "#334155",
+            hover_color="#0369A1" if can_web_uboot else "#334155",
+        )
+        self.btn_dryrun_web_uboot.configure(state="normal" if can_web_uboot else "disabled")
+
         can_collect = (not self.busy) and self.ssh.is_connected
         self.btn_start_collect.configure(
             state="normal" if can_collect else "disabled",
             fg_color=COLOR_PRIMARY if can_collect else "#334155",
             hover_color=COLOR_PRIMARY_HOVER if can_collect else "#334155",
         )
+
+    def _on_install_web_uboot_click(self, dry_run: bool = False) -> None:
+        if self.busy or not self.ssh.is_connected or not self.probe_res or not self.probe_res.can_flash_b:
+            return
+        prof_id = self.probe_res.profile_id
+        if not dry_run:
+            ok = messagebox.askyesno(
+                f"确认刷入不死 Web U-Boot [{prof_id}]",
+                f"即将向路由器 B 槽前缀刷入 {prof_id} 专属不死 Web U-Boot：\n\n"
+                "• 仅擦写 B 槽前 1.5 MiB 中变更的 3 个 128 KiB 块（384 KiB）；\n"
+                "• 全程绝不触碰一级引导 mtd0 与原厂 A 槽（mtd6）；\n"
+                "• 严格执行 Header-Last 原子顺序：中途任何异常或断电重启 100% 自动回退原厂 A 槽；\n"
+                "• 刷前自动备份 tags / wifi / B 槽前缀与校验头到本地 backups 目录。\n\n"
+                "刷入完成后，断电按住 Reset 键上电即可打开 http://192.168.5.1/ 恢复页面。\n确定开始吗？",
+            )
+            if not ok:
+                return
+        self._set_busy(True, f"正在{'模拟校验' if dry_run else '原子刷入'}不死 Web U-Boot [{prof_id}]...")
+        self.progress_bar.set(0.02)
+
+        def _worker() -> None:
+            res = self.ssh.install_web_uboot(
+                self.probe_res,
+                dry_run=dry_run,
+                backup_root_dir=None if dry_run else self.backup_root,
+                progress_cb=self._threadsafe_progress,
+            )
+            self._ui_call(lambda r=res: self._on_web_uboot_done(r))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_web_uboot_done(self, res: FlashResult) -> None:
+        self._set_busy(False)
+        if res.backup_dir:
+            self._last_backup_dir = res.backup_dir
+        if res.success:
+            self.progress_bar.set(1.0)
+            self.lbl_progress_text.configure(text="✓ 不死 Web U-Boot 操作完成！", text_color="#34D399")
+            messagebox.showinfo("不死 Web U-Boot 完成", res.message)
+        else:
+            self.lbl_progress_text.configure(text=f"✗ {res.message}", text_color="#F87171")
+            messagebox.showerror("不死 Web U-Boot 失败", res.message)
 
     def _on_close(self) -> None:
         if self.busy:

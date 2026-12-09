@@ -1,33 +1,34 @@
 # 中兴 SR7410（BE7200 Pro+）ImmortalWrt 25.12.1 最终优化修复版
 
 [![Target](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#硬件规格与实测支持状态)
-[![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#最新最终版核心优化与修复v5r13--kernel-2258)
-[![Release](https://img.shields.io/badge/Release-V5R15%20%2B%20SSH%20Flasher-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258)
+[![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#最新最终版核心优化与修复v5r15-rev4--kernel-2258)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R15%20Rev4-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
-面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **ImmortalWrt 25.12.1 / Linux 6.18.38+** 最终优化修复版源码与板级集成仓库（最新公开最终版：**Kernel `#2258` + RootFS `V5R15`**（集成全部最新防断流/自愈/低延迟优化，配套免拆机 Windows SSH 刷机工具））。
+面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R15 Rev4`）** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
 
-本仓库完整收录最新最终版的内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**，方便社区用户直接参考、构建与部署。
+本仓库完整收录最新最终版的 **不死 Web 恢复 U-Boot（Reset 按键触发 + 内置 DHCP + 中文 Web 刷机/双系统无损切换）**、内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**。
 
-> ⚠️ **原厂版本支持范围声明 & 多版本适配征集**
-> - 本项目现已支持以下两个原厂系统版本（`SR7410-SSH-Flasher v1.2+` 自动识别并严禁跨版本错刷）：
->   - **`V1.0.0.6B3.8000`**（Header `0x093e0000`，前缀 CRC32 `c605f32e`）：已实机长期稳定验证 → **[Releases · v5r15-2258](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258)**
->   - **`V1.0.0.7B4.8000`**（Boot `V1.1.1`，Header `0x09720000`，前缀 CRC32 `a8c44231`，自动使用 `/var` 85 MiB 暂存区）：已基于社区采集包完成专属 DTB/内核/校验头适配（欢迎先 Dry-Run 测试反馈）→ **[Releases · v5r15-2258-7b4](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258-7b4)**
-> - **其他未列出的原厂版本请勿强刷！**请使用 `SR7410-SSH-Flasher v1.2+` 内置的 **「原厂版本采集」** 页面（100% 只读、零 `/tmp` 占用、绝不采集个人隐私分区）一键导出 `.zip` 适配包提交，详见 **[docs/STOCK-COLLECT-GUIDE.md](docs/STOCK-COLLECT-GUIDE.md)**。
+> ⭐ **原厂版本支持范围声明（6B3 & 7B4 双版本全面适配）**
+> - 本项目现已全面支持以下两个原厂系统版本（`SR7410-SSH-Flasher v1.3.0` 与不死 Web U-Boot 均自动识别并**硬件级严禁跨版本错刷**）：
+>   - **`V1.0.0.6B3.8000`**（Header `0x093e0000`，前缀 CRC32 `c605f32e`）
+>   - **`V1.0.0.7B4.8000`**（Boot `V1.1.1`，Header `0x09720000`，前缀 CRC32 `a8c44231`，自动使用 `/var` 85 MiB 暂存区）
+> - **强烈建议优先刷入不死 Web U-Boot**：安装过程只写 B 槽且采用 Header-Last 原子提交，**即使中途断电或失败，重启也能 100% 自动回退原厂 A 槽**；装好后无论以后刷坏任何固件，只需按住 Reset 键上电访问 `http://192.168.5.1/` 即可秒救！
+> - **其他未列出的原厂版本请勿强刷！** 请使用 `SR7410-SSH-Flasher v1.3.0` 内置的 **「原厂版本采集」** 页面（100% 只读、零 `/tmp` 占用、绝不采集个人隐私分区）一键导出 `.zip` 适配包提交，详见 **[docs/STOCK-COLLECT-GUIDE.md](docs/STOCK-COLLECT-GUIDE.md)**。
 
 ---
 
 ## 目录
 
-- [免拆机 SSH 一键刷机与固件下载（推荐 · V5R15 / Kernel #2258）](#免拆机-ssh-一键刷机与固件下载推荐--v5r15--kernel-2258)
+- [⭐ 首选推荐：一键刷入不死 Web U-Boot → 浏览器刷写固件（6B3 / 7B4 通用）](#-首选推荐一键刷入不死-web-u-boot--浏览器刷写固件6b3--7b4-通用)
 - [实机运行截图](#实机运行截图)
 - [无线测速对比（ImmortalWrt vs 原厂系统）](#无线测速对比immortalwrt-vs-原厂系统)
 - [默认访问地址与密码（刷机后必看）](#默认访问地址与密码刷机后必看)
 - [硬件规格与实测支持状态](#硬件规格与实测支持状态)
 - [物理网口与系统接口映射](#物理网口与系统接口映射)
-- [最新最终版核心优化与修复（V5R13 / Kernel #2258）](#最新最终版核心优化与修复v5r13--kernel-2258)
-- [刷机到路由器的快速步骤](#刷机到路由器的快速步骤)
-- [增强版原厂 U-Boot（新增 DHCP / ARP / TFTP RAM 救援功能）](#增强版原厂-u-boot新增-dhcp--arp--tftp-ram-救援功能)
+- [最新最终版核心优化与修复（V5R15 Rev4 / Kernel #2258）](#最新最终版核心优化与修复v5r15-rev4--kernel-2258)
+- [传统拆机串口 / U-Boot 刷机步骤](#刷机到路由器的快速步骤)
+- [增强版原厂 U-Boot（不死 Web 恢复 + TFTP RAM 救援）](#增强版原厂-u-boot新增-dhcp--arp--tftp-ram-救援功能)
 - [自行编译与打包说明](#自行编译与打包说明)
 - [仓库目录结构](#仓库目录结构)
 - [校验清单与版本历史](#校验清单与版本历史)
@@ -35,17 +36,31 @@
 
 ---
 
-## 免拆机 SSH 一键刷机与固件下载（推荐 · V5R15 / Kernel #2258）
+## ⭐ 首选推荐：一键刷入不死 Web U-Boot → 浏览器刷写固件（6B3 / 7B4 通用）
 
-> 🚀 **不想拆机、不想焊 TTL？** 只要先开启原厂系统 SSH（开启方法请参考 **[OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410)** 或其他开源教程），即可直接使用本仓库配套的 Windows 图形工具 **`SR7410-SSH-Flasher.exe`**，免拆机、自动备份关键分区、6 重硬件门禁保护、`Header-Last` 原子刷入 B 槽（原厂 A 槽永久只读不破坏）。
+> 🛡️ **免拆机、防变砖、永久兜底的最稳方案！** 只要先开启原厂系统 SSH（开启方法参考 **[OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410)** 等开源教程），即可用 **`SR7410-SSH-Flasher.exe v1.3.0`** 5 秒一键刷入不死 Web U-Boot；之后只需 **断电 → 按住 Reset 键上电看到红白灯交替闪烁松开 → 浏览器访问 `http://192.168.5.1/`**，即可直接上传单文件 `.bin` 刷写 ImmortalWrt 或无损切换原厂 A 槽！
 
-- **📦 一站式下载（推荐 · 6B3 + 7B4 双原厂版本一包通吃）**：前往 **[GitHub Releases · v5r15-2258-7b4](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258-7b4)** 下载双版本合一整合包 **[`SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-6B3-7B4-AllInOne.zip`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258-7b4/SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-6B3-7B4-AllInOne.zip)**（内含 `SR7410-SSH-Flasher.exe v1.2` + 6B3/7B4 两套内核与校验头 + 共享 `V5R15` 公开脱敏 RootFS + 说明文档），解压双击连接 SSH 后自动识别本机原厂版本并匹配对应固件。
-- **📖 图文并茂免拆刷机教程**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
-- **🧪 其他原厂版本一键只读采集与适配提交教程**：**[docs/STOCK-COLLECT-GUIDE.md](docs/STOCK-COLLECT-GUIDE.md)**（适用于 `V1.0.0.7B4.8000` 等非 6B3 原厂系统用户）
-- **🔧 刷机工具开源源码**：[`tools/sr7410-ssh-flasher/`](tools/sr7410-ssh-flasher/)（含静态 ARM64 MTD 刷写器 C 源码、Python/CustomTkinter 桌面客户端、原厂版本只读采集引擎与一键打包脚本）
+### 不死 Web U-Boot 后台界面预览
+
+![SR7410 不死 Web U-Boot 恢复后台界面](docs/images/10-web-uboot-recovery.png)
+
+- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R15-Rev4.bin` 或 `SR7410-WEB-7B4-V5R15-Rev4.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
+- **② 切换启动原厂 A 槽（保留不死 Web U-Boot）**：方案一无损双系统切换，重启直接进原厂系统，但**按住 Reset 上电依然可以随时呼出不死 Web U-Boot**。
+- **③ 彻底卸载恢复纯原厂**：随时一键清除 B 槽校验头，完全还原出厂状态。
+
+### 下载地址与配套教程
+
+- **📦 一站式下载（推荐 · 6B3 + 7B4 全版本整合包）**：前往 **[GitHub Releases · v5r15-rev4-webuboot](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)** 下载 **[`SR7410-WebUBoot-ImmortalWrt-V5R15-Rev4-6B3-7B4-AllInOne.zip`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-rev4-webuboot/SR7410-WebUBoot-ImmortalWrt-V5R15-Rev4-6B3-7B4-AllInOne.zip)**（内含 `SR7410-SSH-Flasher.exe v1.3.0` + 6B3/7B4 两套 Web 单文件固件包 + 传统 SSH 三件套 + 说明文档）。
+- **📖 不死 Web U-Boot 图文完整教程（必读）**：**[docs/WEB-UBOOT-GUIDE.md](docs/WEB-UBOOT-GUIDE.md)**
+- **📖 免拆机 SSH 图形刷机工具详细说明**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
+- **🧪 其他原厂版本一键只读采集与适配提交教程**：**[docs/STOCK-COLLECT-GUIDE.md](docs/STOCK-COLLECT-GUIDE.md)**
+- **🔧 刷机工具与不死 Web U-Boot 开源源码**：[`tools/sr7410-ssh-flasher/`](tools/sr7410-ssh-flasher/) ｜ [`uboot/src/web_recovery/`](uboot/src/web_recovery/)
 - **🔌 传统拆机 TTL 串口 / U-Boot 救砖教程**：[docs/FLASHING-GUIDE.md](docs/FLASHING-GUIDE.md)
 
-![SR7410 免拆机 SSH 刷机全流程](docs/images/13-ssh-flasher-flow.png)
+### 极简两步刷机流程
+
+1. **第一步（原厂 SSH 一键刷入不死 Web U-Boot）**：电脑网线接路由器 LAN 口，双击 **`SR7410-SSH-Flasher.exe v1.3.0`** 连接原厂 SSH 完成自动体检，点击顶部 **「一键刷入不死 Web U-Boot」**（5~10 秒完成，全程只操作 B 槽，失败自动回退原厂 A 槽）。
+2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2` → 浏览器打开 **`http://192.168.5.1/`** → 上传对应的 `SR7410-WEB-6B3-V5R15-Rev4.bin` 或 `SR7410-WEB-7B4-V5R15-Rev4.bin` → 刷完重启后拔电冷启 8~10 秒即大功告成！
 
 ![SR7410 SSH 图形刷机工具主界面](docs/images/10-ssh-flasher-main.png)
 
@@ -146,7 +161,7 @@
 
 | 硬件模块 | 规格参数 | 本版支持与实测状态 |
 | --- | --- | --- |
-| **处理器 (SoC)** | ZTE ZX279133，双核 ARM Cortex-A53 | ✅ 已解锁 `1.0 ~ 1.4 GHz`（`performance` 调度），内置 PVT 温度传感器 |
+| **处理器 (SoC)** | ZTE ZX279133，双核 ARM Cortex-A53 | ✅ 原厂默认稳频 `1.0 GHz`（Rev4 消除体质挑片导致的 42s 超频重启），内置 PVT 温度传感器 |
 | **运行内存 (RAM)** | 1024 MiB DDR4 (2133 Mbps) | ✅ 启用 `ath12k` 512M 内存档位，节省 ~80–110 MiB 无线内存 |
 | **闪存 (Flash)** | 256 MiB SPI-NAND（擦除块 128 KiB） | ✅ **双系统 A 槽只读保护 + B 槽 ImmortalWrt 持久化**（20 MiB `rootfs_data` + 128 KiB `b_header` 一键切回原厂） |
 | **2.5G 网口 ×2** | 双 `RTL8221B-VB-CG` 2.5G PHY（XMAC0 / XMAC1） | ✅ 2.5Gbps 满速协商 + 原生动态 PPU5/PPU6 NPU 硬件卸载 |
@@ -172,7 +187,7 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 
 ---
 
-## 最新最终版核心优化与修复（V5R13 / Kernel #2258）
+## 最新最终版核心优化与修复（V5R15 Rev4 / Kernel #2258）
 
 ### 1. 原生 ZX279133 NPU 硬件流表卸载（支持单/双 WAN 与 PPPoE）
 - 深度改造 `zx279133-np.c`、`zx279133-idm.c`、`zx279133-offload.c`、`zx279133-main.c`：
@@ -187,7 +202,7 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 - **消除卡顿与刷屏日志**（`ath12k/mac.c`、`wmi.c`、`pci.c`、`hal.h`）：修复 DFS 上下文误报 `WARN_ON`；为 `bss_survey` 超时加入熔断锁存（消除 3 秒 wiphy 锁死与周期性刷屏）；双频 IRQ 默认拆绑至不同 CPU 核心（5GHz → CPU1，2.4GHz → CPU0）并调优 DP 中断聚合定时器。
 
 ### 3. 系统调度、网络栈与双核负载均衡
-- **1.4 GHz 满血频率**：`sr7410-cpufreq` 解锁 `1.0 ~ 1.4 GHz` `performance` 策略。
+- **原厂默认稳频 1.0 GHz（Rev4 关键修复）**：全系 6B3 / 7B4 设备树与 `sr7410-cpufreq` 恢复与原厂完全一致的 `1.0 GHz` 稳定主频，彻底消除部分芯片体质在 1.4 GHz 下约 42~46 秒触发内核崩溃重启的问题；同时修复 7B4 的 `preinit` 挂载门禁（原生兼容 16.75 MiB `rootfs_data` 与 `mtdblock9`）。
 - **双核中断与软中断分流**：`sr7410-irq-balance` 将 5G/IDM 绑 CPU1、2.4G/ETH 绑 CPU0；`95-sr7410-pppoe-rps` 在接口 UP 时自动对 `pppoe-wan`、`lan1`、`eth0`、`phy0-ap0`、`phy1-ap0` 启用双核 RPS/RFS；`99-sr7410-opt.conf` 优化 4MB socket 缓冲、`nf_conntrack_max=32768`、TCP FastOpen 及 MTU 探测。
 
 ### 4. 多线多拨（SyncDial + MWAN3）无损修复
@@ -351,9 +366,13 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 │   ├── usr/                           # sr7410-switch-stock、wan_ports、LuCI 硬件/双系统切换 RPC、uci.uc 修复、SyncDial/TurboACC/Mesh
 │   └── www/                           # LuCI 首页硬件监控卡片、网口状态视图与切回原厂系统页面
 ├── uboot/
-│   ├── UBOOT-B-PREFIX-QUALIFIED.bin   # 增强版原厂 U-Boot B 槽前缀 (1.5 MiB，含 DHCP/ARP/TFTP 救援)
-│   ├── DIFF.json                      # 原厂 U-Boot B 前缀到增强版的逐字节差异清单
-│   └── src/                           # DHCP/ARP/TFTP 救援模块与冷启加载器 C 源码
+│   ├── UBOOT-B-PREFIX-WEB-6B3.bin     # 6B3 不死 Web 恢复 U-Boot 前缀 (1.5 MiB, CRC32=c605f32e)
+│   ├── UBOOT-B-PREFIX-WEB-7B4.bin     # 7B4 不死 Web 恢复 U-Boot 前缀 (1.5 MiB, CRC32=a8c44231)
+│   ├── UBOOT-B-PREFIX-QUALIFIED.bin   # 早期 TFTP RAM 救援 U-Boot 前缀 (6B3)
+│   ├── DIFF.json                      # 原厂 U-Boot B 前缀差异清单
+│   └── src/                           # 不死 Web 恢复 U-Boot (`web_recovery/`) 与 TFTP 救援 C 源码
+├── tools/
+│   └── sr7410-ssh-flasher/            # Windows 图形化刷机工具 v1.3.0（一键刷入不死 Web U-Boot + SSH 刷写 + 版本采集）
 ├── src/
 │   └── ledgpio/ledgpio.c              # SR7410 双色 LED GPIO-v2 守护源码
 ├── scripts/
@@ -362,17 +381,20 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 │   ├── mkfit_lzma.py                  # 纯 Python FIT 镜像构建器
 │   └── validate_fit.py                # 严格只读 FIT/FDT 校验门禁
 └── docs/
-    ├── FLASHING-GUIDE.md              # 详细刷机、首次配置、升级与救砖回滚手册
-    ├── UBOOT-TFTP-GUIDE.md            # 增强版原厂 U-Boot (DHCP/ARP/TFTP) 刷写与救援使用教程
-    ├── CHANGELOG.md                   # V5 → V5R13 (#2256 → #2258) 完整变更记录
-    └── images/                        # 实机 LuCI 运行截图、无线测速对比图与 TTL 接线图
+    ├── WEB-UBOOT-GUIDE.md             # ⭐ 不死 Web U-Boot 刷机、Reset 救砖与双系统切换完整图文教程
+    ├── SSH-FLASHER-GUIDE.md           # 免拆机 SSH 图形刷机工具教程
+    ├── STOCK-COLLECT-GUIDE.md         # 多版本原厂固件只读适配采集教程
+    ├── FLASHING-GUIDE.md              # 传统 TTL 串口刷机、首次配置与救砖手册
+    ├── UBOOT-TFTP-GUIDE.md            # 串口 TFTP RAM 救援使用教程
+    ├── CHANGELOG.md                   # V5 → V5R15 Rev4 完整变更记录
+    └── images/                        # 不死 Web U-Boot 界面截图、LuCI 截图、测速对比图与 TTL 接线图
 ```
 
 ---
 
 ## 校验清单与版本历史
 
-- 当前最新公开最终版构建清单见 [`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json)（Kernel `#2258` / RootFS `V5R15`，公开脱敏版，已在 [Releases · v5r15-2258](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258) 提供下载）；历史构建清单保留于 [`MANIFEST-V5R13-2258.json`](MANIFEST-V5R13-2258.json)（Kernel `#2258` / RootFS `V5R13`，`Module_symvers_unchanged: true`，`zte_warnings: 0`，`A_readonly_in_B_FDT: true`）；历史基线清单保留于 [`MANIFEST-V5R10-2258.json`](MANIFEST-V5R10-2258.json)。
+- 当前最新公开最终版发布页见 **[GitHub Releases · v5r15-rev4-webuboot](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)**（含不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0` + ImmortalWrt 25.12.1 `V5R15 Rev4`）；历史构建清单保留于 [`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json)、[`MANIFEST-V5R13-2258.json`](MANIFEST-V5R13-2258.json) 与 [`MANIFEST-V5R10-2258.json`](MANIFEST-V5R10-2258.json)。
 - 详细演进与修复说明见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
 ---

@@ -978,9 +978,191 @@ static int cmd_dump(const char *path, uint64_t offset, uint64_t length) {
     return 0;
 }
 
+/* Atomic Header-Last installation of Web Recovery U-Boot into B-slot prefix [0..0x180000).
+ * NEVER touches /dev/mtd0 (SPL) or /dev/mtd6 (Stock A-slot).
+ * Power loss at ANY point automatically falls back to Stock A-slot.
+ */
+static int cmd_install_web_uboot(const char *prefix_path, int dry_run) {
+    if (!prefix_path || !*prefix_path) {
+        fprintf(stderr, "ERROR: --prefix <UBOOT-B-PREFIX-WEB-*.bin> is required\n");
+        return 1;
+    }
+    int has_mtd6 = 0, has_mtd7 = 0;
+    verify_proc_mtd_stock(&has_mtd6, &has_mtd7);
+    if (!has_mtd6 || !has_mtd7) {
+        fprintf(stderr, "ERROR: Stock /proc/mtd layout (mtd6 kernel1 + mtd7 kernel2) not found\n");
+        return 1;
+    }
+
+    char vs[2048] = {0};
+    const char *active_slot = "unknown";
+    int active_b = 0;
+    uint32_t cur_phy = 0, cur_hdr = 0;
+    if (read_text_file("/proc/zte/verinfo/versionstates", vs, sizeof(vs)) > 0) {
+        detect_active_slot(vs, &active_slot, &active_b, &cur_phy, &cur_hdr);
+    }
+    if (active_b || strcmp(active_slot, "A") != 0) {
+        fprintf(stderr, "ERROR: Must run from Stock A-slot (current active_slot=%s)\n", active_slot);
+        return 1;
+    }
+
+    int fd6 = open("/dev/mtd6", O_RDONLY);
+    int fd7 = open("/dev/mtd7", dry_run ? O_RDONLY : O_RDWR);
+    if (fd6 < 0 || fd7 < 0) {
+        fprintf(stderr, "ERROR: failed to open /dev/mtd6 or /dev/mtd7: %s\n", strerror(errno));
+        if (fd6 >= 0) close(fd6);
+        if (fd7 >= 0) close(fd7);
+        return 1;
+    }
+
+    struct mtd_info_user mi;
+    memset(&mi, 0, sizeof(mi));
+    if (ioctl(fd7, MEMGETINFO, &mi) != 0 || mi.size != MTD_SLOT_SIZE || mi.erasesize != EB_SIZE) {
+        fprintf(stderr, "ERROR: /dev/mtd7 geometry invalid (size=0x%x erasesize=0x%x)\n", mi.size, mi.erasesize);
+        close(fd6); close(fd7);
+        return 1;
+    }
+
+    uint32_t first_bad = 0;
+    int bad = scan_bad_blocks(fd7, 0, LEN_PREFIX, &first_bad);
+    if (bad != 0) {
+        fprintf(stderr, "ERROR: bad block detected in B-slot prefix region (count=%d first=0x%x)\n", bad, first_bad);
+        close(fd6); close(fd7);
+        return 1;
+    }
+
+    uint8_t *old_pfx = (uint8_t *)malloc(LEN_PREFIX);
+    uint8_t *new_pfx = (uint8_t *)malloc(LEN_PREFIX);
+    uint8_t *b_hdr   = (uint8_t *)malloc(LEN_HEADER);
+    if (!old_pfx || !new_pfx || !b_hdr) {
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+
+    if (pread_full(fd7, old_pfx, LEN_PREFIX, 0) < 0) {
+        fprintf(stderr, "ERROR: failed to read current B-slot prefix\n");
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    uint32_t cur_crc = crc32_update(0, old_pfx, LEN_PREFIX);
+    const SlotProfile *prof = find_profile_by_prefix_crc(cur_crc);
+    if (!prof) {
+        fprintf(stderr, "ERROR: unsupported B-slot prefix CRC32=%08x\n", cur_crc);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+
+    int fd_in = open(prefix_path, O_RDONLY);
+    struct stat st;
+    if (fd_in < 0 || fstat(fd_in, &st) != 0 || (uint64_t)st.st_size != LEN_PREFIX ||
+        pread_full(fd_in, new_pfx, LEN_PREFIX, 0) < 0) {
+        fprintf(stderr, "ERROR: invalid Web U-Boot prefix file (%s)\n", prefix_path);
+        if (fd_in >= 0) close(fd_in);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    close(fd_in);
+
+    uint32_t new_crc = crc32_update(0, new_pfx, LEN_PREFIX);
+    if (new_crc != prof->expected_prefix_crc32) {
+        fprintf(stderr, "ERROR: Web U-Boot prefix CRC32 mismatch! router=%s(%08x) file=%08x\n",
+                prof->id, prof->expected_prefix_crc32, new_crc);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+
+    /* Read existing B-slot header; must be valid so B-slot boots cleanly after commit */
+    if (pread_full(fd7, b_hdr, LEN_HEADER, (off_t)prof->off_header) < 0) {
+        fprintf(stderr, "ERROR: failed to read B-slot header at +0x%x\n", prof->off_header);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    if (memcmp(b_hdr + 0x6c, "ZXSLC SR7410", 12) != 0 ||
+        crc32_update(0, b_hdr, 0xa4) != rd_le32(b_hdr + 0xa4) ||
+        crc32_update(0, b_hdr, 0x1fc) != rd_le32(b_hdr + 0x1fc)) {
+        fprintf(stderr, "ERROR: existing B-slot header at +0x%x is invalid; refusing to activate\n", prof->off_header);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+
+    int changed = 0;
+    for (uint32_t b = 0; b < LEN_PREFIX / EB_SIZE; b++) {
+        if (memcmp(old_pfx + b * EB_SIZE, new_pfx + b * EB_SIZE, EB_SIZE) != 0) changed++;
+    }
+    emit_progress("gate", 1, 1, "passed");
+    printf("PASS: Web U-Boot gate OK (profile=%s crc32=%08x changed_blocks=%d/12)\n",
+           prof->id, new_crc, changed);
+    fflush(stdout);
+
+    if (dry_run) {
+        printf("PASS: DRY-RUN complete (zero bytes written to NAND)\n");
+        fflush(stdout);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 0;
+    }
+
+    /* 1. Header-Last: invalidate B-slot header FIRST */
+    emit_progress("invalidate_header", 0, 1, "erasing");
+    if (erase_region(fd7, prof->off_header, LEN_HEADER, NULL) < 0) {
+        fprintf(stderr, "ERROR: failed to erase B-slot header\n");
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    emit_progress("invalidate_header", 1, 1, "done");
+
+    /* 2. Write ONLY changed 128KiB blocks + immediate readback CRC32 verify */
+    int done_blks = 0;
+    for (uint32_t b = 0; b < LEN_PREFIX / EB_SIZE; b++) {
+        uint32_t off = b * EB_SIZE;
+        if (memcmp(old_pfx + off, new_pfx + off, EB_SIZE) == 0) continue;
+        emit_progress("uboot_write", done_blks, changed > 0 ? changed : 1, "writing");
+        if (erase_region(fd7, off, EB_SIZE, NULL) < 0 ||
+            pwrite_full(fd7, new_pfx + off, EB_SIZE, (off_t)off) < 0) {
+            fprintf(stderr, "ERROR: write failed at block %u (0x%x); A-slot intact!\n", b, off);
+            free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+            return 1;
+        }
+        uint32_t want_bcrc = crc32_update(0, new_pfx + off, EB_SIZE);
+        uint32_t got_bcrc = 0;
+        if (read_mtd_crc(fd7, off, EB_SIZE, &got_bcrc, NULL) < 0 || got_bcrc != want_bcrc) {
+            fprintf(stderr, "ERROR: readback mismatch at block %u (want=%08x got=%08x); A-slot intact!\n",
+                    b, want_bcrc, got_bcrc);
+            free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+            return 1;
+        }
+        done_blks++;
+        printf("PASS: Web U-Boot block %u (0x%06x) written & verified (crc32=%08x)\n", b, off, got_bcrc);
+        fflush(stdout);
+    }
+    emit_progress("uboot_write", changed > 0 ? changed : 1, changed > 0 ? changed : 1, "done");
+
+    /* 3. Full 1.5 MiB readback verify */
+    uint32_t full_rd_crc = 0;
+    if (read_mtd_crc(fd7, 0, LEN_PREFIX, &full_rd_crc, "uboot_verify") < 0 ||
+        full_rd_crc != prof->expected_prefix_crc32) {
+        fprintf(stderr, "ERROR: full 1.5MiB verify failed (want=%08x got=%08x); B-header stays erased -> A-slot safe!\n",
+                prof->expected_prefix_crc32, full_rd_crc);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    printf("PASS: Full 1.5 MiB Web U-Boot prefix verified (crc32=%08x)\n", full_rd_crc);
+    fflush(stdout);
+
+    /* 4. Atomically commit B-header with serial_B > serial_A */
+    if (commit_adapted_header(fd7, fd6, prof, b_hdr) < 0) {
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+
+    printf("DONE: Web U-Boot installed! Power off, hold Reset, power on -> http://192.168.5.1/\n");
+    fflush(stdout);
+    free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <probe|dump|flash|activate-header> [options]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <probe|dump|flash|activate-header|install-web-uboot> [options]\n", argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "probe") == 0) {
@@ -1013,6 +1195,15 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--dry-run") == 0) dry_run = 1;
         }
         return cmd_activate_header(hpath, dry_run);
+    }
+    if (strcmp(argv[1], "install-web-uboot") == 0) {
+        const char *ppath = NULL;
+        int dry_run = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--prefix") == 0 && i + 1 < argc) ppath = argv[++i];
+            else if (strcmp(argv[i], "--dry-run") == 0) dry_run = 1;
+        }
+        return cmd_install_web_uboot(ppath, dry_run);
     }
     fprintf(stderr, "Unknown command: %s\n", argv[1]);
     return 1;

@@ -1,6 +1,8 @@
-# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（V5R15 / Kernel #2258）
+# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（v1.3.0 · 6B3 / 7B4 双版本通用）
 
-> 本教程面向 **已开启原厂系统 SSH** 的用户，使用本仓库提供的 Windows 图形化工具 **`SR7410-SSH-Flasher.exe`**，**无需拆机、无需焊 TTL 串口、无需路由器安装 SFTP/nandwrite**，即可安全将最新最终优化版 **ImmortalWrt 25.12.1（Kernel `#2258` / RootFS `V5R15`）** 原子化刷入路由器 B 槽，并永久保留原厂 A 槽作为防变砖底牌。
+> ⭐ **强烈建议优先刷入不死 Web U-Boot！** `SR7410-SSH-Flasher.exe v1.3.0` 顶部已新增 **「一键刷入不死 Web U-Boot（6B3 / 7B4 自动适配）」** 卡片（5~10 秒完成、只写 B 槽、失败自动回退原厂 A 槽）。装好不死 Web U-Boot 后，后续只需按住 Reset 键上电访问 `http://192.168.5.1/` 即可在浏览器上传 `.bin` 刷机或无损切换原厂系统，**详见 [docs/WEB-UBOOT-GUIDE.md](WEB-UBOOT-GUIDE.md)**。
+>
+> 本教程同时介绍 `SR7410-SSH-Flasher.exe` 通过原厂 SSH 直接刷写 B 槽固件（支持原厂 `V1.0.0.6B3.8000` 与 `V1.0.0.7B4.8000`）的完整操作方法。
 
 ![SR7410 免拆机 SSH 原子刷机全流程](images/13-ssh-flasher-flow.png)
 
@@ -8,7 +10,7 @@
 
 ## ⚠️ 刷机前必读安全红线
 
-1. **原厂版本适用范围**：本工具及分区偏移**仅基于原厂系统版本 `V1.0.0.6B3.8000`**（`hardVersion/bootVersion: V1.0.0`，原厂 U-Boot `2021.01`）实机验证通过。**其他原厂版本（如 `V1.0.0.7B4.8000` 等）未适配**，软件会在连接时自动核对分区表与 B 槽前缀 CRC32（`c605f32e`），若不匹配将**强制锁定并中止写入**，防止误刷变砖。若您使用其他原厂版本，请勿断开连接，直接切换到软件内置的 **「原厂版本采集」** 标签页一键导出只读脱敏适配包并提交（详见 **[docs/STOCK-COLLECT-GUIDE.md](STOCK-COLLECT-GUIDE.md)**）。
+1. **原厂版本适用范围**：本工具已完整适配原厂 **`V1.0.0.6B3.8000`**（前缀 CRC32 `c605f32e`）与 **`V1.0.0.7B4.8000`**（前缀 CRC32 `a8c44231`），软件会在连接时自动识别版本并**硬件级严禁跨版本错刷**。若您使用其他未适配的原厂版本，请勿强刷，请直接切换到软件内置的 **「原厂版本采集」** 标签页一键导出只读脱敏适配包并提交（详见 **[docs/STOCK-COLLECT-GUIDE.md](STOCK-COLLECT-GUIDE.md)**）。
 2. **A 槽永久只读保护**：内置静态 ARM64 刷写器代码级**严禁写入 `/dev/mtd0` ~ `/dev/mtd6`**（包含 `bootloader`、`tags`、`wifi` 射频校准与原厂 A 槽 `[0x800000, 0x5800000)`），全程只操作 B 槽 `/dev/mtd7`（`kernel2`）。
 3. **绝对禁止在原厂网页后台或普通 OpenWrt `sysupgrade` 中直接上传本固件！**
 4. **刷写完成后必须拔电源冷启动 8~10 秒**，确保双 PCIe Wi-Fi 7 芯片彻底掉电复位。
@@ -31,18 +33,7 @@
 
 ## 第二步：下载最新固件与免拆机刷机工具（GitHub Releases）
 
-前往本仓库 **[Releases · v5r15-2258](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-2258)** 下载：
-
-| 推荐度 | 文件名 | 大小 | 说明 |
-| :---: | --- | ---: | --- |
-| ⭐⭐⭐ **强烈推荐** | [`SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-Public.zip`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-Public.zip) | 69.6 MiB | **一站式懒人整合包**：含 `SR7410-SSH-Flasher.exe` + `V5R15` 固件三件套 + 校验清单 + 文本说明，解压即用 |
-| 按需单下 | [`SR7410-SSH-Flasher.exe`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/SR7410-SSH-Flasher.exe) | 23.7 MiB | 独立 Windows 图形化 SSH 刷机软件（无需安装 Python，内置 49 KiB 静态 ARM64 MTD 刷写器） |
-| 按需单下 | [`B-kernel-2258-V5R15.bin`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/B-kernel-2258-V5R15.bin) | 5.12 MiB | Kernel `#2258` + V5R13/V5R15 DTB（A 槽只读 + `b_header` 可写） |
-| 按需单下 | [`B-root-2258-V5R15.bin`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/B-root-2258-V5R15.bin) | 41.12 MiB | V5R15 公开脱敏版 SquashFS 只读根文件系统（128 KiB 对齐） |
-| 按需单下 | [`B-header-LAST-2258-V5R15.bin`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/B-header-LAST-2258-V5R15.bin) | 128 KiB | B 槽原子提交校验头（`Serial=4`，`PrefixCRC=c605f32e`） |
-| 进阶/TTL | [`B-FINAL-2258-V5R15.raw`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-2258/B-FINAL-2258-V5R15.raw) | 80.0 MiB | 完整 80 MiB 公开 B 槽镜像（含增强 U-Boot 前缀 + 全空 `0xFF` 20 MiB Overlay） |
-
-> 💡 **解压提示**：下载整合包 `SR7410-ImmortalWrt-25.12.1-Kernel2258-V5R15-Public.zip` 后，请**完整解压到纯英文/无特殊符号目录**（例如 `D:\SR7410-V5R15\`），保持 `SR7410-SSH-Flasher.exe` 与 `final-release\` 文件夹在同一级目录。
+前往本仓库 **[Releases · v5r15-rev4-webuboot](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)** 下载 **`SR7410-WebUBoot-ImmortalWrt-V5R15-Rev4-6B3-7B4-AllInOne.zip`**（含 `SR7410-SSH-Flasher.exe v1.3.0` + 6B3/7B4 Web 单文件固件 + 传统 SSH 固件三件套），解压到纯英文目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
 
 ---
 

@@ -1,0 +1,10 @@
+#ifndef WEB_BOOTSTRAP_BINDINGS_H
+#define WEB_BOOTSTRAP_BINDINGS_H
+#include <stdint.h>
+#define LOOP_OFFSET 0xc774u
+#define WEB_BLOB_SOURCE 0x840f0000ull
+#define WEB_BLOB_DEST   0x88000000ull
+#define WEB_BLOB_SIZE   21132u
+#define WEB_BLOB_CRC32  0x021b2d94u
+static const uint8_t original_loop[16] = {0xfd,0x7b,0xbf,0xa9,0xfd,0x03,0x00,0x91,0x45,0xfc,0xff,0x97,0xff,0xff,0xff,0x17};
+#endif

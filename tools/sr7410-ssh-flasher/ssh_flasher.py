@@ -111,6 +111,21 @@ def get_embedded_flasher_path() -> Path:
     raise FileNotFoundError("未找到内置 ARM64 静态刷写程序 assets/sr7410_flash_b")
 
 
+def get_embedded_web_uboot_path(profile_id: str) -> Path:
+    """Resolve bundled 1.5 MiB Web Recovery U-Boot prefix for 6B3 or 7B4."""
+    fname = f"UBOOT-B-PREFIX-WEB-{profile_id.upper()}.bin"
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "assets" / fname)
+    here = Path(__file__).resolve().parent
+    candidates.append(here / "assets" / fname)
+    candidates.append(Path.cwd() / "assets" / fname)
+    for p in candidates:
+        if p.is_file():
+            return p
+    raise FileNotFoundError(f"未找到内置 {profile_id} 不死 Web U-Boot 镜像: assets/{fname}")
+
+
 class SR7410SSHClient:
     def __init__(self, log_cb: Optional[LogCb] = None):
         self.client: Optional[paramiko.SSHClient] = None
@@ -916,3 +931,155 @@ class SR7410SSHClient:
 
         err_tail = next((x for x in reversed(lines) if x.startswith(("ABORT:", "ERROR:"))), f"刷写器返回错误码 {rc}")
         return FlashResult(False, opts.dry_run, err_tail, backup_dir=backup_dir, elapsed_sec=elapsed, lines=lines)
+
+    def install_web_uboot(
+        self,
+        probe: DeviceProbeResult,
+        dry_run: bool = False,
+        backup_root_dir: Optional[Path] = None,
+        progress_cb: Optional[ProgressCb] = None,
+    ) -> FlashResult:
+        """
+        Atomically install the 1.5 MiB Web Recovery U-Boot prefix into B-slot [0..0x180000).
+        Auto-selects 6B3 (c605f32e) or 7B4 (a8c44231) matching probe.profile_id.
+        Header-Last atomic: power loss at ANY millisecond falls back cleanly to Stock A-slot!
+        """
+        t_start = time.monotonic()
+        if not probe.can_flash_b or not probe.profile_id:
+            return FlashResult(False, dry_run, f"安全门禁拦截: {probe.block_reason}")
+
+        try:
+            prefix_local = get_embedded_web_uboot_path(probe.profile_id)
+            flasher_bin = get_embedded_flasher_path()
+        except Exception as e:
+            return FlashResult(False, dry_run, str(e))
+
+        prof = STOCK_PROFILES.get(probe.profile_id)
+        if not prof:
+            return FlashResult(False, dry_run, f"不支持的 Profile: {probe.profile_id}")
+
+        pdata = prefix_local.read_bytes()
+        pcrc = zlib.crc32(pdata) & 0xFFFFFFFF
+        if len(pdata) != LEN_PREFIX or pcrc != prof.expected_prefix_crc32:
+            return FlashResult(
+                False, dry_run,
+                f"内置 Web U-Boot 镜像 CRC32 异常 (got={pcrc:08x}, want={prof.expected_prefix_crc32:08x})"
+            )
+        self.log("PASS", f"内置 {probe.profile_id} 不死 Web U-Boot 校验通过 (CRC32={pcrc:08x}, 1.5 MiB)")
+
+        backup_dir: Optional[Path] = None
+        if backup_root_dir:
+            try:
+                backup_dir = self.backup_critical_partitions(probe, backup_root_dir, progress_cb=progress_cb)
+            except Exception as e:
+                msg = f"关键分区备份失败，已中止刷写: {e}"
+                self.log("ERROR", msg)
+                return FlashResult(False, dry_run, msg)
+
+        stage_root = probe.stage_dir or "/tmp"
+        stage_dir = f"{stage_root.rstrip('/')}/sr7410_webuboot"
+        stage_bin = f"{stage_dir}/sr7410_flash_b"
+        stage_pfx = f"{stage_dir}/UBOOT-B-PREFIX-WEB.bin"
+
+        try:
+            self.exec_cmd(f"rm -rf {shlex.quote(stage_dir)} && mkdir -p {shlex.quote(stage_dir)}", timeout=15)
+            self.log("INFO", f"正在上传静态刷写器 -> {stage_bin} ...")
+            self.upload_file_stream(flasher_bin, stage_bin)
+            self.exec_cmd(f"chmod +x {shlex.quote(stage_bin)}", timeout=10)
+            self.log("INFO", f"正在上传 {prefix_local.name} (1.50 MiB) -> {stage_pfx} ...")
+
+            def _on_chunk(sent: int, ftot: int, speed: float) -> None:
+                if progress_cb and ftot > 0:
+                    progress_cb("upload", min(1.0, sent / ftot), f"上传 Web U-Boot · {speed:.1f} MB/s")
+
+            sha = self.upload_file_stream(prefix_local, stage_pfx, progress_cb=_on_chunk)
+            self.log("PASS", f"{prefix_local.name} 上传并校验通过 (SHA256={sha[:16]}...)")
+        except Exception as e:
+            detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            msg = f"上传阶段失败 (未触碰闪存): {detail}"
+            self.log("ERROR", msg)
+            return FlashResult(False, dry_run, msg, backup_dir=backup_dir)
+
+        cmd_parts = [stage_bin, "install-web-uboot", "--prefix", stage_pfx]
+        if dry_run:
+            cmd_parts.append("--dry-run")
+        full_cmd = " ".join(shlex.quote(p) for p in cmd_parts) + " 2>&1"
+        self.log("CMD", f"执行原子刷入不死 Web U-Boot: {full_cmd}")
+
+        tr = self.client.get_transport() if self.client else None
+        if not tr:
+            return FlashResult(False, dry_run, "SSH 传输层异常断开", backup_dir=backup_dir)
+
+        chan = tr.open_session(timeout=30)
+        chan.exec_command(full_cmd)
+        stage_labels = {
+            "gate": ("flash", "安全门禁校验"),
+            "invalidate_header": ("flash", "擦除旧 B 槽校验头 (防砖起点)"),
+            "uboot_write": ("flash", "写入 Web U-Boot 变更块 (384 KiB)"),
+            "uboot_verify": ("flash", "整块回读校验 1.5 MiB CRC32"),
+            "commit_header": ("commit", "原子提交 B 槽校验头"),
+        }
+        lines: list[str] = []
+        buf = ""
+        try:
+            while True:
+                if chan.recv_ready():
+                    buf += chan.recv(4096).decode("utf-8", errors="replace")
+                    while "\n" in buf:
+                        line, buf = buf.split("\n", 1)
+                        line = line.strip()
+                        if not line:
+                            continue
+                        lines.append(line)
+                        if line.startswith("PROGRESS|"):
+                            parts = line.split("|", 4)
+                            if len(parts) >= 4:
+                                stg, d_s, t_s = parts[1], parts[2], parts[3]
+                                done_i, tot_i = int(d_s or 0), max(int(t_s or 1), 1)
+                                ui_stage, cn_label = stage_labels.get(stg, ("flash", stg))
+                                if progress_cb:
+                                    progress_cb(ui_stage, min(1.0, done_i / tot_i), f"{cn_label} ({done_i}/{tot_i})")
+                        elif line.startswith(("PASS:", "DONE:")):
+                            self.log("PASS", line)
+                        elif line.startswith(("ERROR:", "ABORT:")):
+                            self.log("ERROR", line)
+                        else:
+                            self.log("INFO", line)
+                elif chan.exit_status_ready():
+                    break
+                else:
+                    time.sleep(0.05)
+            while chan.recv_ready():
+                buf += chan.recv(4096).decode("utf-8", errors="replace")
+            for rem in buf.splitlines():
+                rem = rem.strip()
+                if rem and not rem.startswith("PROGRESS|"):
+                    lines.append(rem)
+                    self.log("ERROR" if rem.startswith(("ERROR:", "ABORT:")) else "INFO", rem)
+            rc = chan.recv_exit_status()
+        finally:
+            chan.close()
+
+        try:
+            self.exec_cmd(f"rm -rf {shlex.quote(stage_dir)}", timeout=15)
+        except Exception:
+            pass
+
+        elapsed = time.monotonic() - t_start
+        if rc == 0:
+            if progress_cb:
+                progress_cb("done", 1.0, "不死 Web U-Boot 安装完成")
+            msg = (
+                f"干跑预演全部通过（耗时 {elapsed:.1f}s，未写入闪存）"
+                if dry_run
+                else f"不死 Web U-Boot [{probe.profile_id}] 刷入成功（耗时 {elapsed:.1f}s）！\n"
+                     "请拔掉路由器电源 -> 按住 Reset 键不放再插电 -> 看到亮白灯并红白交替闪烁后松手 -> "
+                     "网线直连 LAN 口，浏览器打开 http://192.168.5.1/ 刷写固件或切换 A/B 双系统！"
+            )
+            self.log("PASS", msg)
+            return FlashResult(True, dry_run, msg, backup_dir=backup_dir, elapsed_sec=elapsed, lines=lines)
+
+        err_tail = next((ln for ln in reversed(lines) if ln.startswith(("ERROR:", "ABORT:"))), f"退出码 {rc}")
+        msg = f"刷入不死 Web U-Boot 失败: {err_tail}（原厂 A 槽完好无损，断电重启自动回退原厂）"
+        self.log("ERROR", msg)
+        return FlashResult(False, dry_run, msg, backup_dir=backup_dir, elapsed_sec=elapsed, lines=lines)
