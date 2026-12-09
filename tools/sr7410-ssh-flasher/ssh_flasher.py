@@ -118,6 +118,7 @@ class SR7410SSHClient:
         self.port: int = 22
         self.username: str = "root"
         self._log_cb = log_cb
+        self._last_connect_args: Optional[tuple] = None
 
     def log(self, level: str, msg: str) -> None:
         if self._log_cb:
@@ -174,9 +175,24 @@ class SR7410SSHClient:
                 raise
         tr = c.get_transport()
         if tr:
-            tr.set_keepalive(15)
+            tr.set_keepalive(10)
         self.client = c
+        self._last_connect_args = (self.host, self.port, self.username, password, key_filename, timeout)
         self.log("PASS", f"SSH 连接成功 ({self.username}@{self.host}:{self.port})")
+
+    def _reconnect_if_needed(self) -> bool:
+        if self.is_connected:
+            return True
+        if not self._last_connect_args:
+            return False
+        host, port, username, password, key_filename, timeout = self._last_connect_args
+        self.log("WARN", f"SSH 连接已断开，正在尝试自动重连 {username}@{host}:{port} ...")
+        try:
+            self.connect(host, port, username, password=password, key_filename=key_filename, timeout=timeout)
+            return True
+        except Exception as e:
+            self.log("ERROR", f"自动重连失败: {type(e).__name__}: {e}")
+            return False
 
     def disconnect(self) -> None:
         if self.client:
@@ -201,87 +217,150 @@ class SR7410SSHClient:
         local_path: Path,
         remote_path: str,
         progress_cb: Optional[Callable[[int, int, float], None]] = None,
+        max_retries: int = 3,
     ) -> str:
         """
         Stream a local binary file directly to router over SSH exec stdin ('cat > remote').
-        Works on 100% of Dropbear / OpenSSH servers even without sftp-server.
-        Verifies integrity via sha256sum (or md5sum fallback) on the router.
+        Uses 16KiB chunks for Dropbear compatibility, drains remote stderr on failure,
+        and automatically reconnects/retries on transient SSH channel EOF/reset.
         """
         if not self.is_connected or not self.client:
             raise RuntimeError("SSH 未连接")
         total = local_path.stat().st_size
         remote_dir = os.path.dirname(remote_path).replace("\\", "/")
-        rc, _, err = self.exec_cmd(f"mkdir -p {shlex.quote(remote_dir)}", timeout=15)
-        if rc != 0:
-            raise RuntimeError(f"创建远端目录失败: {err.strip()}")
 
-        tr = self.client.get_transport()
-        assert tr is not None
-        chan = tr.open_session(timeout=20)
-        chan.exec_command(f"cat > {shlex.quote(remote_path)}")
+        last_err: Optional[Exception] = None
+        for attempt in range(1, max_retries + 1):
+            if attempt > 1:
+                self.log("WARN", f"正在重试上传 {os.path.basename(remote_path)} (第 {attempt}/{max_retries} 次)...")
+                time.sleep(1.5)
+                if not self._reconnect_if_needed():
+                    raise RuntimeError(f"SSH 自动重连失败 (上次错误: {last_err})")
 
-        h_sha = hashlib.sha256()
-        h_md5 = hashlib.md5()
-        sent = 0
-        t0 = time.monotonic()
-        last_report = t0
+            rc, _, err = self.exec_cmd(f"mkdir -p {shlex.quote(remote_dir)}", timeout=15)
+            if rc != 0:
+                raise RuntimeError(f"创建远端目录失败: {err.strip()}")
 
-        with local_path.open("rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                h_sha.update(chunk)
-                h_md5.update(chunk)
-                chan.sendall(chunk)
-                sent += len(chunk)
-                now = time.monotonic()
-                if progress_cb and (now - last_report >= 0.12 or sent == total):
-                    elapsed = max(now - t0, 0.001)
-                    speed_mb = (sent / (1024 * 1024)) / elapsed
-                    progress_cb(sent, total, speed_mb)
-                    last_report = now
+            tr = self.client.get_transport() if self.client else None
+            if not tr or not tr.is_active():
+                last_err = RuntimeError("SSH 传输层未激活")
+                continue
 
-        chan.shutdown_write()
-        err_bytes = b""
-        while not chan.exit_status_ready():
-            if chan.recv_stderr_ready():
-                err_bytes += chan.recv_stderr(4096)
-            time.sleep(0.02)
-        while chan.recv_stderr_ready():
-            err_bytes += chan.recv_stderr(4096)
-        rc = chan.recv_exit_status()
-        chan.close()
-        if rc != 0:
-            raise RuntimeError(f"上传文件失败 ({remote_path}): {err_bytes.decode(errors='replace').strip()}")
+            chan = tr.open_session(timeout=20)
+            chan.settimeout(45.0)
+            chan.exec_command(f"cat > {shlex.quote(remote_path)}")
 
-        local_sha = h_sha.hexdigest()
-        local_md5 = h_md5.hexdigest()
+            h_sha = hashlib.sha256()
+            h_md5 = hashlib.md5()
+            sent = 0
+            t0 = time.monotonic()
+            last_report = t0
+            err_bytes = b""
 
-        rc, out, _ = self.exec_cmd(
-            "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
-            f"if command -v sha256sum >/dev/null 2>&1; then echo SHA256 $(sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'); "
-            f"elif command -v md5sum >/dev/null 2>&1; then echo MD5 $(md5sum {shlex.quote(remote_path)} | awk '{{print $1}}'); "
-            f"else echo SIZE $(wc -c < {shlex.quote(remote_path)}); fi",
-            timeout=60,
-        )
-        line = out.strip()
-        if line.startswith("SHA256 "):
-            remote_hash = line.split()[1].strip()
-            if remote_hash.lower() != local_sha.lower():
-                raise RuntimeError(f"远端 SHA256 校验失败: local={local_sha[:16]} remote={remote_hash[:16]}")
-        elif line.startswith("MD5 "):
-            remote_hash = line.split()[1].strip()
-            if remote_hash.lower() != local_md5.lower():
-                raise RuntimeError(f"远端 MD5 校验失败: local={local_md5} remote={remote_hash}")
-        elif line.startswith("SIZE "):
-            rsz = int(line.split()[1].strip())
-            if rsz != total:
-                raise RuntimeError(f"远端文件大小不一致: local={total} remote={rsz}")
-        else:
-            raise RuntimeError(f"远端文件校验命令异常: {line}")
+            try:
+                with local_path.open("rb") as f:
+                    while True:
+                        chunk = f.read(16384)
+                        if not chunk:
+                            break
+                        h_sha.update(chunk)
+                        h_md5.update(chunk)
+                        chan.sendall(chunk)
+                        sent += len(chunk)
+                        while chan.recv_stderr_ready():
+                            err_bytes += chan.recv_stderr(4096)
+                        now = time.monotonic()
+                        if progress_cb and (now - last_report >= 0.12 or sent == total):
+                            elapsed = max(now - t0, 0.001)
+                            speed_mb = (sent / (1024 * 1024)) / elapsed
+                            progress_cb(sent, total, speed_mb)
+                            last_report = now
 
-        return local_sha
+                chan.shutdown_write()
+                wait_deadline = time.monotonic() + 30.0
+                while not chan.exit_status_ready() and time.monotonic() < wait_deadline:
+                    if chan.recv_stderr_ready():
+                        err_bytes += chan.recv_stderr(4096)
+                    time.sleep(0.02)
+                while chan.recv_stderr_ready():
+                    err_bytes += chan.recv_stderr(4096)
+                rc = chan.recv_exit_status() if chan.exit_status_ready() else -1
+                chan.close()
+                if rc != 0:
+                    err_txt = err_bytes.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(
+                        f"远端写入失败 ({remote_path}, rc={rc}, 已传 {sent}/{total} B): {err_txt or '无 stderr 输出'}"
+                    )
+            except Exception as e:
+                try:
+                    while chan.recv_stderr_ready():
+                        err_bytes += chan.recv_stderr(4096)
+                except Exception:
+                    pass
+                try:
+                    chan.close()
+                except Exception:
+                    pass
+                err_txt = err_bytes.decode("utf-8", errors="replace").strip()
+                detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+                if err_txt:
+                    detail += f" | 远端 stderr: {err_txt}"
+                last_err = RuntimeError(
+                    f"上传 {os.path.basename(remote_path)} 中断 (已传 {sent / (1024*1024):.2f}/{total / (1024*1024):.2f} MiB): {detail}"
+                )
+                # Do not retry if remote disk is full or read-only
+                if any(k in err_txt.lower() for k in ("no space", "read-only", "permission denied")):
+                    raise last_err
+                if attempt < max_retries:
+                    self.log("WARN", f"{last_err}，即将自动重试...")
+                    continue
+                raise last_err
+
+            local_sha = h_sha.hexdigest()
+            local_md5 = h_md5.hexdigest()
+
+            rc, out, _ = self.exec_cmd(
+                "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
+                f"if command -v sha256sum >/dev/null 2>&1; then echo SHA256 $(sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'); "
+                f"elif command -v md5sum >/dev/null 2>&1; then echo MD5 $(md5sum {shlex.quote(remote_path)} | awk '{{print $1}}'); "
+                f"else echo SIZE $(wc -c < {shlex.quote(remote_path)}); fi",
+                timeout=60,
+            )
+            line = out.strip()
+            if line.startswith("SHA256 "):
+                remote_hash = line.split()[1].strip()
+                if remote_hash.lower() != local_sha.lower():
+                    last_err = RuntimeError(f"远端 SHA256 校验失败: local={local_sha[:16]} remote={remote_hash[:16]}")
+                    if attempt < max_retries:
+                        self.log("WARN", f"{last_err}，即将自动重试...")
+                        continue
+                    raise last_err
+            elif line.startswith("MD5 "):
+                remote_hash = line.split()[1].strip()
+                if remote_hash.lower() != local_md5.lower():
+                    last_err = RuntimeError(f"远端 MD5 校验失败: local={local_md5} remote={remote_hash}")
+                    if attempt < max_retries:
+                        self.log("WARN", f"{last_err}，即将自动重试...")
+                        continue
+                    raise last_err
+            elif line.startswith("SIZE "):
+                rsz = int(line.split()[1].strip())
+                if rsz != total:
+                    last_err = RuntimeError(f"远端文件大小不一致: local={total} remote={rsz}")
+                    if attempt < max_retries:
+                        self.log("WARN", f"{last_err}，即将自动重试...")
+                        continue
+                    raise last_err
+            else:
+                last_err = RuntimeError(f"远端文件校验命令异常: {line}")
+                if attempt < max_retries:
+                    self.log("WARN", f"{last_err}，即将自动重试...")
+                    continue
+                raise last_err
+
+            return local_sha
+
+        raise last_err or RuntimeError("上传文件失败")
 
     def ensure_remote_flasher(self) -> str:
         """Ensure the bundled 49KiB static ARM64 sr7410_flash_b binary is present & executable on router."""
@@ -726,7 +805,8 @@ class SR7410SSHClient:
 
                 self.exec_cmd(f"chmod +x {shlex.quote(stage_bin)}", timeout=10)
             except Exception as e:
-                msg = f"上传阶段失败 (未触碰闪存): {e}"
+                detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+                msg = f"上传阶段失败 (未触碰闪存): {detail}"
                 self.log("ERROR", msg)
                 return FlashResult(False, opts.dry_run, msg, backup_dir=backup_dir)
 

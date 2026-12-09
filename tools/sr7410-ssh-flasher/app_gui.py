@@ -234,7 +234,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.2.1")
+        self.title("中兴 SR7410 (BE7200 Pro+) 免拆机 SSH 刷机工具 v1.2.2")
         # Auto-fit window size to current screen & Windows DPI scaling so nothing is clipped
         try:
             scale = float(self._get_window_scaling())
