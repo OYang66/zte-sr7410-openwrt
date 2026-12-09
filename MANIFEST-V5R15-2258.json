@@ -1,8 +1,8 @@
 {
-  "status": "B_FINAL_2258_V5R15_PUBLIC_CLEAN_PACKAGED_AND_VERIFIED",
+  "status": "B_FINAL_2258_V5R15_6B3_REV3_SPI_1X_WINBOND_SAFE_VERIFIED",
   "release_type": "public-clean-sanitized",
   "source_git_commit": "cf69b7f",
-  "build_date": "2026-12-07",
+  "build_date": "2026-12-09",
   "kernel_build": 2258,
   "defaults": {
     "lan_ip": "192.168.5.1",
@@ -41,8 +41,8 @@
     "lan-cpu1": "SMAC0 / PPU 1 / silkscreen LAN4 (1G)"
   },
   "Image_sha256": "363767d084e119babbad0b4e4d2974929102aaffa829db4bf8c6c081f7020859",
-  "DTB_sha256": "94881730204897d60171b2e86c5d631e8c6cba9049e17a6487298a8e4dab66d6",
-  "FIT_sha256": "2156a3e342224bae8bbba9eb848eb527fa50a8ca8490cced2d29eb5bae2c4ff9",
+  "DTB_sha256": "c98502e43fd5b005479deb779d81d792116cca55b709d45f71744428aff23a01",
+  "FIT_sha256": "3b9ebce200197077e2e322b76ff9800762788eda2820f65e72857c5feda5fb46",
   "FIT_bytes": 5364772,
   "ath12k_sha256": "8d132d9d9b26b4b421359d82908f0b9f92cf08d5e30e21d5367ea7d0c0e9ad84",
   "root_squashfs_sha256": "3533978b31004e73b07691fde902b12c27c7ddaaa7f4e0b6b90033cc2d3b1863",
@@ -60,8 +60,9 @@
       "physical": 93847552,
       "erase_len": 5373952,
       "write_len": 5373952,
-      "sha256": "efec6d83c197eacb8d7e8c45de5ef76149c31a8d5187463368d3f588c29e07c2",
-      "crc32": "7eac293e"
+      "sha256": "31b49eb0e347f0302b45a9a64a45f2ee6dbc015fae098855944c418db025639f",
+      "crc32": "294e9ad4",
+      "payload_crc32": "d0baee43"
     },
     "root": {
       "file": "B-root-2258-V5R15.bin",
@@ -76,17 +77,17 @@
       "file": "B-header-LAST-2258-V5R15.bin",
       "physical": 155058176,
       "write_len": 131072,
-      "sha256": "b92ae86f1ec2f67b753de56dfa911d76b705c8e14230192febfedb62f08ea333",
+      "sha256": "f3c686b2e20a5457a656c1401fde45b13ee56ad9086fd198b765c06de696175a",
       "crc32": "4eeddf6a",
-      "inner_crc32": "be70b43b",
+      "inner_crc32": "12c66d98",
       "outer_crc32": "2c0f2e63"
     },
     "full_slot_raw": {
       "file": "B-FINAL-2258-V5R15.raw",
       "physical": 92274688,
       "bytes": 83886080,
-      "sha256": "38fe10e60b5db387ce8e2ee69cb45d7a210d1205d2641e11274c57603e7f13ce",
-      "crc32": "af47fbdd"
+      "sha256": "910ee73474dba723e4d22a7e2e7ba60d5ebc0129a7e666ae9c1fdadbb07801d5",
+      "crc32": "e65c9108"
     }
   }
 }

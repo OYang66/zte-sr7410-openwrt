@@ -1,8 +1,8 @@
 {
-  "status": "B_FINAL_2258_V5R15_7B4_REV2_FDT_HASH_FIXED_VERIFIED",
+  "status": "B_FINAL_2258_V5R15_7B4_REV3_SPI_1X_WINBOND_SAFE_VERIFIED",
   "release_type": "public-clean-sanitized",
   "source_git_commit": "cf69b7f",
-  "build_date": "2026-12-08",
+  "build_date": "2026-12-09",
   "kernel_build": 2258,
   "defaults": {
     "lan_ip": "192.168.5.1",
@@ -41,8 +41,8 @@
     "lan-cpu1": "SMAC0 / PPU 1 / silkscreen LAN4 (1G)"
   },
   "Image_sha256": "363767d084e119babbad0b4e4d2974929102aaffa829db4bf8c6c081f7020859",
-  "DTB_sha256": "061cea153856fc9c1631c443de762c77dfa3276159bd87ddd8e44f559924e23f",
-  "FIT_sha256": "7a72d0ca5fbea21e26012d0a9a0ac24ff4ac5011b7cb9a62ca1a2f1c4917e06a",
+  "DTB_sha256": "467580d32b2e27e608b28db41eee0f090500edb68a5f9e0205c8bf8a52ec08de",
+  "FIT_sha256": "7586fca41ef7aa5270da2ee9397b72ad8f3068e9f47d9a5fedd8ba92b227c0d7",
   "FIT_bytes": 5364772,
   "ath12k_sha256": "8d132d9d9b26b4b421359d82908f0b9f92cf08d5e30e21d5367ea7d0c0e9ad84",
   "root_squashfs_sha256": "3533978b31004e73b07691fde902b12c27c7ddaaa7f4e0b6b90033cc2d3b1863",
@@ -60,9 +60,9 @@
       "physical": 93847552,
       "erase_len": 5636096,
       "write_len": 5636096,
-      "sha256": "41117e2906f75b070fbcf32fa7fa554b487f829deeb1b13ab0c553b1a7f05b01",
-      "crc32": "d3e0323f",
-      "payload_crc32": "501bebea"
+      "sha256": "d536b5979b323c9922ffef5e27397d3718fa61d8166ddf1b20996c9b75ce5533",
+      "crc32": "1ffae1d8",
+      "payload_crc32": "00864b22"
     },
     "root": {
       "file": "B-root-2258-V5R15.bin",
@@ -77,9 +77,9 @@
       "file": "B-header-LAST-2258-V5R15-7B4.bin",
       "physical": 158466048,
       "write_len": 131072,
-      "sha256": "6da97d0691fcbccbdc1cc13c619958a7e3ab5c769d43e1523ae9db44714720ab",
+      "sha256": "e3efd1f902eb1b32717b45112e0e746a454b8686e2a0c32a9077088fb54e27d6",
       "crc32": "5c856470",
-      "inner_crc32": "cbb1de5f",
+      "inner_crc32": "ea727ca8",
       "outer_crc32": "6b0cea4d"
     }
   },
