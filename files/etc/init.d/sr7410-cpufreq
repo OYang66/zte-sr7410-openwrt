@@ -4,6 +4,6 @@ start() {
 	P=/sys/devices/system/cpu/cpufreq/policy0
 	[ -d "$P" ] || return 0
 	echo 1000000 > "$P/scaling_min_freq" 2>/dev/null || true
-	echo 1400000 > "$P/scaling_max_freq" 2>/dev/null || true
+	echo 1000000 > "$P/scaling_max_freq" 2>/dev/null || true
 	echo performance > "$P/scaling_governor" 2>/dev/null || true
 }

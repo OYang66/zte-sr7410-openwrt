@@ -37,7 +37,7 @@ sr7410_bdata_admit() {
 	local cmdline p flags count data_count name size erasesize
 	IFS= read -r cmdline < /proc/cmdline || return 1
 	case " $cmdline " in
-		*" root=/dev/mtdblock8 "*) ;;
+		*" root=/dev/mtdblock8 "*|*" root=/dev/mtdblock9 "*) ;;
 		*) return 1 ;;
 	esac
 	count=0
@@ -55,7 +55,11 @@ sr7410_bdata_admit() {
 			[ "$((flags & 0x400))" -eq 1024 ] || return 1
 			IFS= read -r size < "$p/size" || return 1
 			IFS= read -r erasesize < "$p/erasesize" || return 1
-			[ "$size" = 20971520 ] && [ "$erasesize" = 131072 ] || return 1
+			case "$size" in
+				20971520|17563648) ;;
+				*) return 1 ;;
+			esac
+			[ "$erasesize" = 131072 ] || return 1
 		elif [ "${p##*/}" = mtd6 ]; then
 			[ "$name" = b_header ] || return 1
 			[ "$((flags & 0x400))" -eq 1024 ] || return 1
