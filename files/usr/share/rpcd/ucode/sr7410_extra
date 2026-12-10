@@ -18,8 +18,8 @@ const methods = {
 			let fullcone = uci.get('firewall', '@defaults[0]', 'sr7410_fullcone') || '0';
 			let mod_loaded = sh_out("lsmod | grep -q '^nft_fullcone' && echo 1 || echo 0") == '1';
 			let igmp_snoop = sh_out("cat /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || echo 1");
-			let igmp_proxy = sh_out("pgrep -x igmpproxy >/dev/null && echo 1 || echo 0") == '1';
-			let mld_proxy = sh_out("pgrep -x omcproxy >/dev/null && echo 1 || echo 0") == '1';
+			let igmp_proxy = sh_out("pidof igmpproxy >/dev/null && echo 1 || echo 0") == '1';
+			let mld_proxy = sh_out("pidof omcproxy >/dev/null && echo 1 || echo 0") == '1';
 			let iptv_en = uci.get('network', 'iptv', 'proto') ? true : false;
 			let iptv_port = uci.get('network', 'iptv', 'sr7410_port') || 'lan-cpu1';
 			let iptv_vlan = uci.get('network', 'iptv', 'sr7410_vlan') || '';
@@ -108,8 +108,8 @@ const methods = {
 					usage: sz
 				});
 			}
-			let smb_run = sh_out("pgrep -f ksmbd.mountd >/dev/null && echo 1 || echo 0") == '1';
-			let ftp_run = sh_out("pgrep -x vsftpd >/dev/null && echo 1 || echo 0") == '1';
+			let smb_run = sh_out("pidof ksmbd.mountd >/dev/null && echo 1 || echo 0") == '1';
+			let ftp_run = sh_out("pidof vsftpd >/dev/null && echo 1 || echo 0") == '1';
 			let uci = cursor();
 			let smb_name = uci.get('ksmbd', 'sr7410_usb', 'name') || 'SR7410-USB';
 			let smb_path = uci.get('ksmbd', 'sr7410_usb', 'path') || '/mnt';
@@ -174,11 +174,11 @@ const methods = {
 		call: function() {
 			let uci = cursor();
 			let hb_port = uci.get('sr7410_speedtest', 'homebox', 'port') || '3300';
-			let hb_run = sh_out("pgrep -x homebox >/dev/null && echo 1 || echo 0") == '1';
-			let ip_run = sh_out("pgrep -x iperf3 >/dev/null && echo 1 || echo 0") == '1';
+			let hb_run = sh_out("pidof homebox >/dev/null && echo 1 || echo 0") == '1';
+			let ip_run = sh_out("pidof iperf3 >/dev/null && echo 1 || echo 0") == '1';
 			let lan_ip = sh_out("uci -q get network.lan.ipaddr || echo 192.168.5.1");
 			let wan_log = readfile('/tmp/sr7410_wan_speedtest.log') || '';
-			let wan_busy = sh_out("pgrep -x taier-speedtest >/dev/null && echo 1 || echo 0") == '1';
+			let wan_busy = sh_out("pidof taier-speedtest >/dev/null && echo 1 || echo 0") == '1';
 			return {
 				homebox_running: hb_run,
 				homebox_port: hb_port,
