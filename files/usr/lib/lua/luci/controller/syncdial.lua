@@ -30,5 +30,7 @@ function act_status()
 end
 
 function redial()
-	os.execute("/etc/init.d/syncdial reload >/tmp/syncdial-apply.log 2>&1 &")
+	os.execute("/etc/init.d/syncdial redial >/tmp/syncdial-apply.log 2>&1 &")
+	luci.http.prepare_content("application/json")
+	luci.http.write_json({ ok = true })
 end
