@@ -84,7 +84,7 @@ run_once() {
 		done
 		[ -z "$old_devs" ] || cleanup_required=1
 		[ -z "$old_mwan_srcs" ] || cleanup_required=1
-		for name in sd_https_v4 sd_default_v4 sd_balanced syncdial_default_v4 syncdial_balanced; do
+		for name in sd_https_v4 sd_default_v4 sd_default_v6 sd_v6_default sd_balanced syncdial_default_v4 syncdial_balanced; do
 			[ -z "$(get mwan3.$name)" ] || cleanup_required=1
 		done
 		if [ "$cleanup_required" = 0 ]; then
@@ -235,11 +235,22 @@ run_once() {
 			u set mwan3.sd_default_v4.dest_ip=0.0.0.0/0
 			u set mwan3.sd_default_v4.use_policy=sd_balanced
 			u set mwan3.sd_default_v4.proto=all
+			# Keep IPv6 traffic routed via main table instead of hitting unreachable default_rule_v6
+			u set mwan3.sd_v6_default=policy
+			u set mwan3.sd_v6_default.last_resort=default
+			u set mwan3.sd_default_v6=rule
+			u set mwan3.sd_default_v6.family=ipv6
+			u set mwan3.sd_default_v6.dest_ip=::/0
+			u set mwan3.sd_default_v6.use_policy=sd_v6_default
+			u set mwan3.sd_default_v6.proto=all
 			u reorder mwan3.sd_https_v4=1
 			u reorder mwan3.sd_default_v4=2
+			u reorder mwan3.sd_default_v6=3
 		else
 			u delete mwan3.syncdial_default_v4 || true
 			u delete mwan3.sd_default_v4 || true
+			u delete mwan3.sd_default_v6 || true
+			u delete mwan3.sd_v6_default || true
 			u delete mwan3.sd_https_v4 || true
 			u delete mwan3.syncdial_balanced || true
 			u delete mwan3.sd_balanced || true
