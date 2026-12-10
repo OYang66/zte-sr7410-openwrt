@@ -20,8 +20,10 @@ function act_status()
 	local e = {}
 	local mwan3_status = luci.util.exec("mwan3 status")
 	e.num_online = 0
-	for _ in mwan3_status:gmatch("interface vwan%d+ is online") do
-		e.num_online = e.num_online + 1
+	for iface in mwan3_status:gmatch("interface ([A-Za-z0-9_]+) is online") do
+		if iface:match("^vwan%d+$") or iface == "wan" or iface == "wan2" then
+			e.num_online = e.num_online + 1
+		end
 	end
 	luci.http.prepare_content("application/json")
 	luci.http.write_json(e)

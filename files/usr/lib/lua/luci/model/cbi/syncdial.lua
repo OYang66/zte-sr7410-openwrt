@@ -27,10 +27,11 @@ luci.tools.webadmin.cbi_add_networks(o)
 o.optional = false
 o.rmempty = false
 
-o = s:option(Value, "wannum", translate("虚拟WAN接口数量"))
-o.datatype = "and(uinteger,range(0,32))"
+o = s:option(Value, "wannum", translate("总拨号接口数量（含主WAN）"))
+o.description = translate("包含主WAN在内的总拨号数，例如双拨填 2（保留主WAN + 创建1个vwan1），三拨填 3")
+o.datatype = "and(uinteger,range(1,32))"
 o.optional = false
-o.default = 1
+o.default = 2
 
 o = s:option(Flag, "bindwan", translate("绑定物理接口"))
 o.rmempty = false

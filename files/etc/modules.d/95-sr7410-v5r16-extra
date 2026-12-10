@@ -1,4 +1,6 @@
 nft_fullcone
+xt_connmark
+xt_mark
 nls_cp437
 nls_iso8859-1
 nls_utf8
