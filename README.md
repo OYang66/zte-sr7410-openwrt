@@ -1,11 +1,11 @@
 # 中兴 SR7410（BE7200 Pro+）ImmortalWrt 25.12.1 最终优化修复版
 
 [![Target](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#硬件规格与实测支持状态)
-[![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#最新最终版核心优化与修复v5r15-rev4--kernel-2258)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R15%20Rev4-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)
+[![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#v5r16-原厂高级功能移植与满速测速图文介绍)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R16-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r16-2258-full)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
-面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R15 Rev4`）** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
+面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R16`）** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
 
 本仓库完整收录最新最终版的 **不死 Web 恢复 U-Boot（Reset 按键触发 + 内置 DHCP + 中文 Web 刷机/双系统无损切换）**、内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**。
 
@@ -21,6 +21,7 @@
 ## 目录
 
 - [⭐ 首选推荐：一键刷入不死 Web U-Boot → 浏览器刷写固件（6B3 / 7B4 通用）](#-首选推荐一键刷入不死-web-u-boot--浏览器刷写固件6b3--7b4-通用)
+- [⭐ V5R16 原厂高级功能移植与满速测速（图文介绍）](#v5r16-原厂高级功能移植与满速测速图文介绍)
 - [实机运行截图](#实机运行截图)
 - [无线测速对比（ImmortalWrt vs 原厂系统）](#无线测速对比immortalwrt-vs-原厂系统)
 - [默认访问地址与密码（刷机后必看）](#默认访问地址与密码刷机后必看)
@@ -44,27 +45,80 @@
 
 ![SR7410 不死 Web U-Boot 恢复后台界面](docs/images/10-web-uboot-recovery.png)
 
-- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R15-Rev4.bin` 或 `SR7410-WEB-7B4-V5R15-Rev4.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
+- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R16.bin` 或 `SR7410-WEB-7B4-V5R16.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
 - **② 切换启动原厂 A 槽（保留不死 Web U-Boot）**：方案一无损双系统切换，重启直接进原厂系统，但**按住 Reset 上电依然可以随时呼出不死 Web U-Boot**。
 - **③ 彻底卸载恢复纯原厂**：随时一键清除 B 槽校验头，完全还原出厂状态。
 
 ### 下载地址与配套教程
 
-- **📦 一站式下载（推荐 · 6B3 + 7B4 全版本整合包）**：前往 **[GitHub Releases · v5r15-rev4-webuboot](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)** 下载 **[`SR7410-WebUBoot-ImmortalWrt-V5R15-Rev4-6B3-7B4-AllInOne.zip`](https://github.com/OYang66/zte-sr7410-openwrt/releases/download/v5r15-rev4-webuboot/SR7410-WebUBoot-ImmortalWrt-V5R15-Rev4-6B3-7B4-AllInOne.zip)**（内含 `SR7410-SSH-Flasher.exe v1.3.0` + 6B3/7B4 两套 Web 单文件固件包 + 传统 SSH 三件套 + 说明文档）。
+- **📦 最新 V5R16 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r16-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r16-2258-full)** 下载：
+  - **`SR7410-WEB-7B4-V5R16.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件）
+  - **`SR7410-WEB-6B3-V5R16.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件）
+  - **`SR7410-SSH-Flasher.exe`**（v1.3.0 独立 Windows 图形化刷机工具，已内置 6B3 & 7B4 不死 Web U-Boot）
 - **📖 不死 Web U-Boot 图文完整教程（必读）**：**[docs/WEB-UBOOT-GUIDE.md](docs/WEB-UBOOT-GUIDE.md)**
 - **📖 免拆机 SSH 图形刷机工具详细说明**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
 - **🧪 其他原厂版本一键只读采集与适配提交教程**：**[docs/STOCK-COLLECT-GUIDE.md](docs/STOCK-COLLECT-GUIDE.md)**
-- **🔧 刷机工具与不死 Web U-Boot 开源源码**：[`tools/sr7410-ssh-flasher/`](tools/sr7410-ssh-flasher/) ｜ [`uboot/src/web_recovery/`](uboot/src/web_recovery/)
+- **🔧 刷机工具与不死 Web U-Boot 开源源码**：[`tools/sr7410-ssh-flasher/`](tools/sr7410-ssh-flasher/) ｜ [`uboot/src/web_recovery/`](uboot/src/web_recovery/) ｜ [`tools/taier-speedtest/`](tools/taier-speedtest/)
 - **🔌 传统拆机 TTL 串口 / U-Boot 救砖教程**：[docs/FLASHING-GUIDE.md](docs/FLASHING-GUIDE.md)
 
 ### 极简两步刷机流程
 
 1. **第一步（原厂 SSH 一键刷入不死 Web U-Boot）**：电脑网线接路由器 LAN 口，双击 **`SR7410-SSH-Flasher.exe v1.3.0`** 连接原厂 SSH 完成自动体检，点击顶部 **「一键刷入不死 Web U-Boot」**（5~10 秒完成，全程只操作 B 槽，失败自动回退原厂 A 槽）。
-2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2` → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R15-Rev4.bin` 或 `SR7410-WEB-7B4-V5R15-Rev4.bin` → 提示刷写成功并自动重启后，**请耐心等待约 2 ~ 3 分钟让路由器自行启动完成**。
+2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2` → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R16.bin` 或 `SR7410-WEB-7B4-V5R16.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
 
-> ⏳ **重要提醒（防心急误断电）**：无论是 **刷机完成后自动重启**，还是 **切换/恢复原厂系统后自动重启**，请不要着急，**耐心等待约 2 ~ 3 分钟让路由器自行完成初始化启动**，切勿心急提前拔电或反复插拔重启！
+> ⏳ **重要提醒①（防心急误断电）**：无论是 **刷机完成后自动重启**，还是 **切换/恢复原厂系统后自动重启**，请不要着急，**耐心等待约 2 ~ 3 分钟让路由器自行完成初始化启动**，切勿心急提前拔电或反复插拔重启！
+>
+> ⚡ **重要提醒②（刷写固件后强烈建议做一次断电冷启动，防止 5G Wi-Fi 未初始化）**：Web U-Boot 刷写完成后执行的是**软件重启（热复位）**，SR7410 的 5G 无线芯片（PCIe0 `QCN9274`）在热复位后偶发停留在未完全初始化状态（表现为后台 `radio0` 显示“设备未激活”或搜不到 5G 信号）。**首次等待 2~3 分钟启动完成后，强烈建议拔掉路由器电源线静置 3 ~ 5 秒再重新通电（冷启动）一次**，即可确保 5G 与 2.4G 双频 Wi-Fi 7 全部满血就绪！
 
 ![SR7410 SSH 图形刷机工具主界面](docs/images/10-ssh-flasher-main.png)
+
+---
+
+## V5R16 原厂高级功能移植与满速测速（图文介绍）
+
+**V5R16** 在 100% 保留稳定实测的 **Kernel `#2258`** 及原版 192 个无线/NPU/2.5G 驱动模块的前提下，新增编译了 11 个与 `#2258` 精准 `0x2c0` ABI 对齐的内核外挂模块（`nft_fullcone.ko`、`ksmbd.ko`、`fat`/`vfat`/`exfat`/`ntfs3.ko`、`nls_utf8`/`cp936` 等），完整移植中兴原厂 `V1.0.0.7B4.8000` 核心功能，并同步合入 7 项实机巡检稳定性修复与 2.4G 智能家居深度兼容优化：
+
+### 1. Wi-Fi 高级特性（MU-MIMO + Wi-Fi 7 Preamble Puncturing）
+路径：**网络 → Wi-Fi 高级特性**
+- **MU-MIMO**：一键开关多用户多输入多输出，提升多终端并发吞吐（保护 2.4G IoT 设备不受影响）。
+- **Preamble Puncturing（前导码打孔）**：Wi-Fi 7 EHT 核心特性，当 160MHz 宽信道中部分子信道受干扰时自动打孔跳过，在高干扰环境下维持高速稳定连接，页面实时回显 `hostapd` 生效状态。
+
+![Wi-Fi 高级特性界面预览](docs/images/14-v5r16-wifi-adv.png)
+
+### 2. NAT 类型配置（全锥型 NAT）· 组播（IGMP / MLD）· IPTV 专线
+路径：**网络 → NAT / 组播 / IPTV**
+- **NAT 类型切换**：内置原生编译的 `nft_fullcone.ko` 内核模块，支持在 **端口受限 NAT** 与 **全锥型 NAT（Full-Cone）** 间一键切换，大幅改善主机游戏联机与 P2P 穿透。
+- **组播管理**：支持 IPv4 **IGMP 侦听** / **IGMP 代理（`igmpproxy`）** 与 IPv6 **MLD 代理（`omcproxy`）** 独立开关。
+- **IPTV 专线/VLAN 桥接**：可指定任意 LAN 口（如 `LAN4`）与 WAN 口或指定 VLAN ID 建立透明桥接，直通光猫 IPTV 机顶盒。
+
+![NAT 组播 IPTV 界面预览](docs/images/15-v5r16-nat-multicast-iptv.png)
+
+### 3. USB 3.0 存储管理 + Samba（ksmbd）+ FTP（vsftpd）文件共享
+路径：**服务 → USB 与文件共享**
+- **全文件系统即插即用**：内置 `usb-storage` / `uas` / `ext4` + 外挂 `vfat` / `exfat` / `ntfs3` + 中文字符集 `nls_utf8` / `nls_cp936`，支持一键挂载与安全弹出，不乱码。
+- **内核级 Samba（`ksmbd.ko`）**：零拷贝内核态 SMB 服务，一键开启共享 `\\192.168.5.1\SR7410-USB`，支持只读/读写权限切换。
+- **FTP 服务（`vsftpd`）**：一键开启 `ftp://192.168.5.1`，局域网多端极速互传。
+
+![USB 与文件共享界面预览](docs/images/16-v5r16-usb-samba-ftp.png)
+
+### 4. 满速测速中心（Homebox 局域网 + 中国信通院 · 全球网测外网 + iperf3）
+路径：**网络 → 满速测速 (Homebox)**
+- **① 局域网满速测速（Homebox `:3300`）**：测试 **当前电脑/手机 ↔ 本台 SR7410** 的局域网极限吞吐，轻松验证 Wi-Fi 7 与 2.5G 有线口是否跑满。
+- **② 外网宽带满速测速（中国信通院 · 全球网测 `taier-speedtest`）**：专为中国宽带环境打造，自动识别出口省份/城市/运营商（电信/联通/移动/广电），并发探测周边节点并自动选择延迟最低的本省空闲节点，8 线程本地直测（实测本地节点延迟 **4.4 ms**，千兆宽带直跑 **943.56 Mbps**），每秒实时刷新速率。
+- **③ iperf3 服务端**：一键启停 `iperf3 -s`，方便专业多流压测。
+
+![满速测速中心界面预览](docs/images/17-v5r16-speedtest-homebox-taier.png)
+
+### 5. V5R16 同步合入的 7 项实机巡检修复与 2.4G 智能家居兼容增强
+- **2.4G 智能家居全面兼容**：默认 2.4G（`radio1`）开启 `legacy_rates='1'`（恢复 802.11b `1/2/5.5/11 Mbps` 基础速率）、`disassoc_low_ack='0'`（防休眠设备被误踢）、默认加密 `psk2`（`ieee80211w='0'`），彻底解决老旧 2.4G IoT/智能家居连不上的问题；5G 保持 Wi-Fi 7 `EHT80/160` + `sae-mixed`。
+- **7 项底层稳定性巡检修复**：
+  1. `/bin/genwancfg`：多拨禁用且无受管对象时走严格空操作，消除误重载网络/防火墙；
+  2. `/usr/sbin/sr7410-wifi-watchdog`：新增 `autostart=false` 与启用接口检查，主动关闭无线不再误判故障重启；
+  3. `/etc/init.d/zte-mesh`：`search` 发现守护改为 `respawn 240 5 5`，修复 300s 正常退出累计 6 次后停服的缺陷；
+  4. `network.globals`：自动确保双核 RPS/RFS（`packet_steering='2'`、`steering_flows='2048'`）持久化；
+  5. `nlbwmon`：确保 2 MiB Netlink 接收缓冲（`2097152`）；
+  6. 恢复 ROM 内 17 个缺失命令软链（`/sbin/tc` 及 16 个 `iptables*`/`ip6tables*`）；
+  7. `nf_conntrack_tcp_timeout_established` 恢复为标准 `7440` 秒，避免长连接闲置过早断连，并为 `dhcp.lan.force` 增加桥接模式（`ignore=1`）防护。
 
 ---
 

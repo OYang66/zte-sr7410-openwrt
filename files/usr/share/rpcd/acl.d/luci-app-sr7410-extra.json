@@ -1,0 +1,45 @@
+{
+	"luci-app-sr7410-extra": {
+		"description": "Grant access to SR7410 NAT/Multicast/IPTV, USB/Samba/FTP, and Speedtest",
+		"read": {
+			"uci": [
+				"firewall",
+				"network",
+				"igmpproxy",
+				"omcproxy",
+				"ksmbd",
+				"sr7410_speedtest"
+			],
+			"ubus": {
+				"luci.sr7410-extra": [
+					"nat_iptv_status",
+					"usb_status",
+					"speedtest_status"
+				]
+			}
+		},
+		"write": {
+			"uci": [
+				"firewall",
+				"network",
+				"igmpproxy",
+				"omcproxy",
+				"ksmbd",
+				"sr7410_speedtest"
+			],
+			"ubus": {
+				"luci.sr7410-extra": [
+					"set_nat",
+					"set_multicast",
+					"set_iptv",
+					"usb_action",
+					"set_samba",
+					"set_ftp",
+					"set_homebox",
+					"set_iperf3",
+					"run_wan_speedtest"
+				]
+			}
+		}
+	}
+}

@@ -16,6 +16,17 @@ set_fail_count() {
 	eval "FAIL_CNT_$1=$2"
 }
 
+has_enabled_iface() {
+ local section device disabled
+ for section in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+  device="$(uci -q get "wireless.${section}.device")"
+  [ "$device" = "$1" ] || continue
+  disabled="$(uci -q get "wireless.${section}.disabled" || echo 0)"
+  [ "$disabled" = 1 ] || return 0
+ done
+ return 1
+}
+
 check_radio() {
 	radio="$1"
 	status_json="$2"
@@ -29,6 +40,11 @@ check_radio() {
 	up="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.up" 2>/dev/null || true)"
 	pending="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.pending" 2>/dev/null || true)"
 	autostart="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.autostart" 2>/dev/null || true)"
+
+	if [ "$autostart" = "false" ] || ! has_enabled_iface "$radio"; then
+		set_fail_count "$radio" 0
+		return 0
+	fi
 
 	# Skip while netifd is actively bringing the radio up/down
 	if [ "$pending" = "true" ]; then

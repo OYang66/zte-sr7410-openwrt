@@ -1,6 +1,20 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R13 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R16 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R15`**（2026-12-07 集成全部最新优化并完成公开脱敏打包，配套免拆机 Windows SSH 图形刷机工具）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R16`**（2026-12-10 移植原厂全套高级功能 + 中国信通院全球网测 + 7 项实机巡检修复 + 2.4G 智能家居兼容增强，全面脱敏无任何个人隐私信息）。
+
+---
+
+## V5R16 全功能移植 + 全球网测 + 7 项巡检修复（2026-12-10）
+
+- **100% 保留稳定原版 `#2258` 内核与 192 个无线/NPU/2.5G 驱动模块**，新增编译 11 个与 `#2258` 精确 `0x2c0` `struct module` ABI 对齐的通用外挂内核模块（`nft_fullcone.ko`、`ksmbd.ko`、`fat`/`vfat`/`exfat`/`ntfs3.ko`、`nls_utf8`/`cp936`/`cp437`/`iso8859-1`/`ucs2_utils.ko`），开机自动加载零报错。
+- **完整移植中兴原厂 `V1.0.0.7B4.8000` 四大核心功能模块（独立中文 LuCI 页面）**：
+  - **网络 → Wi-Fi 高级特性**：支持 `MU-MIMO` 与 Wi-Fi 7 EHT **前导码打孔（Preamble Puncturing）** 一键开关与实时状态回显。
+  - **网络 → NAT / 组播 / IPTV**：基于 `nft_fullcone.ko` 实现 **端口受限 / 全锥型 NAT** 一键切换；集成 IPv4 IGMP 侦听/代理（`igmpproxy`）、IPv6 MLD 代理（`omcproxy`）与 IPTV 独立网口/VLAN 透明桥接。
+  - **服务 → USB 与文件共享**：支持 USB 3.0 移动硬盘/U 盘（`ext4`/`FAT32`/`exFAT`/`NTFS3` + 中文文件名）一键挂载与安全弹出，内置内核态 **Samba（`ksmbd`）** 与 **FTP（`vsftpd`）** 文件共享。
+  - **网络 → 满速测速 (Homebox)**：集成 **Homebox v0.2.0**（`:3300` 局域网满速测速）、**中国信通院 · 全球网测（`taier-speedtest`）**（自动识别出口省市与三大运营商、择优最近节点 8 线程直测宽带）以及 **iperf3** 服务端。
+- **2.4G 智能家居兼容性修复**：默认 2.4G（`radio1`）开启 `legacy_rates='1'`（恢复 802.11b 基础速率）、`disassoc_low_ack='0'` 与 `psk2`（`ieee80211w='0'`），彻底解决老旧 2.4G IoT 设备连不上的问题。
+- **合入 7 项实机巡检稳定性修复**：修复 `genwancfg` 禁用态误重载、修复 `sr7410-wifi-watchdog` 主动停用无线误重启、修复 `zte-mesh` `search` 守护 `respawn 240 5 5`、固化 `network.globals` RPS/RFS 与 `nlbwmon` 2 MiB 缓冲、恢复 ROM 内 17 个缺失的 `tc` / `iptables` / `ip6tables` 软链、恢复 `nf_conntrack_tcp_timeout_established=7440`，并为 `dhcp.lan.force` 增加桥接模式防护。
+- **彻底隐私脱敏审计**：已核验 SquashFS 与 Git 仓库均无个人 Wi-Fi/宽带/SSH 密钥与 OpenClash 个人订阅配置。
 
 ---
 

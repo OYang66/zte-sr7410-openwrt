@@ -1,0 +1,41 @@
+{
+	"admin/network/sr7410_nat_iptv": {
+		"title": "NAT / 组播 / IPTV",
+		"order": 46,
+		"action": {
+			"type": "view",
+			"path": "network/sr7410-nat-iptv"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-sr7410-extra"
+			]
+		}
+	},
+	"admin/network/sr7410_speedtest": {
+		"title": "满速测速 (Homebox)",
+		"order": 47,
+		"action": {
+			"type": "view",
+			"path": "network/sr7410-speedtest"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-sr7410-extra"
+			]
+		}
+	},
+	"admin/services/sr7410_usb_share": {
+		"title": "USB 与文件共享",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "services/sr7410-usb-share"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-sr7410-extra"
+			]
+		}
+	}
+}

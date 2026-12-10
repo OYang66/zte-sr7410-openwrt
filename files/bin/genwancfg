@@ -43,6 +43,21 @@ for z in $(u show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
 done
 [ -n "$zone" ] || fail 'WAN firewall zone not found'
 old=$(u show network | sed -n 's/^network\.\(vwan[0-9][0-9]*\)=interface$/\1/p')
+if [ "$enabled" != 1 ]; then
+ cleanup_required=0
+ for name in $old; do
+  [ "$(get network.$name.syncdial_managed)" != 1 ] || cleanup_required=1
+ done
+ if [ "$nomwan" != 1 ]; then
+  for name in sd_default_v4 sd_balanced syncdial_default_v4 syncdial_balanced; do
+   [ -z "$(get mwan3.$name)" ] || cleanup_required=1
+  done
+ fi
+ if [ "$cleanup_required" = 0 ]; then
+  echo 'syncdial: disabled, no managed configuration to remove; live network unchanged'
+  exit 0
+ fi
+fi
 desired=''
 index=0
 if [ "$enabled" = 1 ]; then

@@ -31,17 +31,21 @@ if uci -q get nlbwmon.@nlbwmon[0] >/dev/null; then
 	uci commit nlbwmon
 fi
 
-# 4. Prevent dnsmasq rebind false drops (Fake-IP/CDN) and force LAN DHCPv4
+# 4. Prevent dnsmasq rebind false drops (Fake-IP/CDN); only force LAN DHCPv4 when not in bridge/ignore mode
 if uci -q get dhcp.@dnsmasq[0] >/dev/null; then
 	uci set dhcp.@dnsmasq[0].rebind_protection='0'
 fi
-if uci -q get dhcp.lan >/dev/null; then
+if uci -q get dhcp.lan >/dev/null && [ "$(uci -q get dhcp.lan.ignore)" != "1" ]; then
 	uci set dhcp.lan.force='1'
 fi
 uci commit dhcp
 
-# 5. Disable low-ACK kickout on default AP interfaces under high concurrency
+# 5. 2.4G IoT compatibility (802.11b legacy rates) & disable low-ACK kickout on default AP interfaces
 wifi_changed=0
+if uci -q get wireless.radio1 >/dev/null && [ -z "$(uci -q get wireless.radio1.legacy_rates)" ]; then
+	uci set wireless.radio1.legacy_rates='1'
+	wifi_changed=1
+fi
 for iface in default_radio0 default_radio1; do
 	if uci -q get "wireless.${iface}" >/dev/null; then
 		uci set "wireless.${iface}.disassoc_low_ack=0"
@@ -55,10 +59,25 @@ for f in \
 	/etc/sysctl.d/99-sr7410-opt.conf \
 	/etc/hotplug.d/iface/95-sr7410-pppoe-rps \
 	/etc/init.d/sr7410-wifi-watchdog \
-	/usr/sbin/sr7410-wifi-watchdog
+	/usr/sbin/sr7410-wifi-watchdog \
+	/bin/genwancfg \
+	/etc/init.d/zte-mesh
 do
 	[ -f "/rom$f" ] && cp -p "/rom$f" "$f" 2>/dev/null || true
 done
+
+# 6b. Restore missing tc / iptables / ip6tables symlinks from installed binaries
+[ -x /usr/libexec/tc-full ] && [ ! -e /sbin/tc ] && [ ! -L /sbin/tc ] && ln -s /usr/libexec/tc-full /sbin/tc || true
+if [ -x /usr/sbin/xtables-nft-multi ]; then
+	for link in \
+		iptables iptables-restore iptables-save iptables-nft iptables-nft-restore iptables-nft-save \
+		iptables-restore-translate iptables-translate \
+		ip6tables ip6tables-restore ip6tables-save ip6tables-nft ip6tables-nft-restore ip6tables-nft-save \
+		ip6tables-restore-translate ip6tables-translate
+	do
+		[ ! -e "/usr/sbin/$link" ] && [ ! -L "/usr/sbin/$link" ] && ln -s xtables-nft-multi "/usr/sbin/$link" || true
+	done
+fi
 
 # 7. Ensure Wi-Fi watchdog is enabled and disable idle mwan3 when no interface is enabled
 [ -x /etc/init.d/sr7410-wifi-watchdog ] && /etc/init.d/sr7410-wifi-watchdog enable >/dev/null 2>&1 || true

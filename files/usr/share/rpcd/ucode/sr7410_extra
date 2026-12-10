@@ -1,0 +1,226 @@
+'use strict';
+
+import { readfile, writefile, popen, glob } from 'fs';
+import { cursor } from 'uci';
+
+function sh_out(cmd) {
+	let p = popen(cmd, 'r');
+	if (!p) return '';
+	let s = p.read('all') || '';
+	p.close();
+	return trim(s);
+}
+
+const methods = {
+	nat_iptv_status: {
+		call: function() {
+			let uci = cursor();
+			let fullcone = uci.get('firewall', '@defaults[0]', 'sr7410_fullcone') || '0';
+			let mod_loaded = sh_out("lsmod | grep -q '^nft_fullcone' && echo 1 || echo 0") == '1';
+			let igmp_snoop = sh_out("cat /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || echo 1");
+			let igmp_proxy = sh_out("pgrep -x igmpproxy >/dev/null && echo 1 || echo 0") == '1';
+			let mld_proxy = sh_out("pgrep -x omcproxy >/dev/null && echo 1 || echo 0") == '1';
+			let iptv_en = uci.get('network', 'iptv', 'proto') ? true : false;
+			let iptv_port = uci.get('network', 'iptv', 'sr7410_port') || 'lan-cpu1';
+			let iptv_vlan = uci.get('network', 'iptv', 'sr7410_vlan') || '';
+			return {
+				fullcone: fullcone == '1',
+				fullcone_mod: mod_loaded,
+				igmp_snooping: igmp_snoop == '1',
+				igmp_proxy: igmp_proxy,
+				mld_proxy: mld_proxy,
+				iptv_enabled: iptv_en,
+				iptv_port: iptv_port,
+				iptv_vlan: iptv_vlan
+			};
+		}
+	},
+
+	set_nat: {
+		args: { fullcone: true },
+		call: function(req) {
+			let v = req.args.fullcone ? '1' : '0';
+			system(`uci set firewall.@defaults[0].sr7410_fullcone='${v}' && uci commit firewall && /usr/sbin/sr7410-fullcone-apply`);
+			return { ok: true };
+		}
+	},
+
+	set_multicast: {
+		args: { igmp_snooping: true, igmp_proxy: true, mld_proxy: true },
+		call: function(req) {
+			let sn = req.args.igmp_snooping ? '1' : '0';
+			system(`uci set network.@device[0].igmp_snooping='${sn}' 2>/dev/null; uci commit network; echo ${sn} > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true`);
+			if (req.args.igmp_proxy) {
+				system(`uci set igmpproxy.@igmpproxy[0].quickleave='1' 2>/dev/null; uci commit igmpproxy 2>/dev/null; /etc/init.d/igmpproxy enable 2>/dev/null; /etc/init.d/igmpproxy restart 2>/dev/null || true`);
+			} else {
+				system(`/etc/init.d/igmpproxy stop 2>/dev/null; /etc/init.d/igmpproxy disable 2>/dev/null || true`);
+			}
+			if (req.args.mld_proxy) {
+				system(`/etc/init.d/omcproxy enable 2>/dev/null; /etc/init.d/omcproxy restart 2>/dev/null || true`);
+			} else {
+				system(`/etc/init.d/omcproxy stop 2>/dev/null; /etc/init.d/omcproxy disable 2>/dev/null || true`);
+			}
+			return { ok: true };
+		}
+	},
+
+	set_iptv: {
+		args: { enabled: true, port: 'string', vlan: 'string' },
+		call: function(req) {
+			let port = req.args.port || 'lan-cpu1';
+			if (!(port in ['lan1', 'lan-cpu0', 'lan-cpu2', 'lan-cpu1']))
+				return { ok: false, error: '无效网口' };
+			let vlan = replace(req.args.vlan || '', /[^0-9]/g, '');
+			// First restore all 4 LAN ports to br-lan cleanly
+			system(`uci delete network.iptv 2>/dev/null; uci delete network.br_iptv 2>/dev/null`);
+			for (let p in ['lan1', 'lan-cpu0', 'lan-cpu2', 'lan-cpu1']) {
+				system(`uci del_list network.@device[0].ports='${p}' 2>/dev/null; uci add_list network.@device[0].ports='${p}'`);
+			}
+			if (req.args.enabled) {
+				let wan_dev = (vlan != '' && +vlan > 0 && +vlan < 4095) ? `eth0.${vlan}` : 'eth0';
+				system(`uci del_list network.@device[0].ports='${port}'`);
+				system(`uci set network.br_iptv=device; uci set network.br_iptv.name='br-iptv'; uci set network.br_iptv.type='bridge'; uci add_list network.br_iptv.ports='${wan_dev}'; uci add_list network.br_iptv.ports='${port}'`);
+				system(`uci set network.iptv=interface; uci set network.iptv.proto='none'; uci set network.iptv.device='br-iptv'; uci set network.iptv.sr7410_port='${port}'; uci set network.iptv.sr7410_vlan='${vlan}'`);
+			}
+			system(`uci commit network && /etc/init.d/network reload >/dev/null 2>&1 &`);
+			return { ok: true };
+		}
+	},
+
+	usb_status: {
+		call: function() {
+			let devs = [];
+			let blks = sh_out("blkid 2>/dev/null | grep '/dev/sd' || true");
+			for (let line in split(blks, '\n')) {
+				if (!line) continue;
+				let dm = match(line, /^(\/dev\/sd[a-z][0-9]*):/);
+				if (!dm) continue;
+				let dev = dm[1];
+				let tm = match(line, /TYPE="([^"]+)"/);
+				let lm = match(line, /LABEL="([^"]+)"/);
+				let mnt = sh_out(`awk '$1=="${dev}"{print $2; exit}' /proc/mounts`);
+				let sz = mnt ? sh_out(`df -h "${mnt}" | awk 'NR==2{print $2" (已用 "$3", 可用 "$4")"}'`) : '';
+				push(devs, {
+					device: dev,
+					fstype: tm ? tm[1] : 'unknown',
+					label: lm ? lm[1] : '',
+					mountpoint: mnt,
+					usage: sz
+				});
+			}
+			let smb_run = sh_out("pgrep -f ksmbd.mountd >/dev/null && echo 1 || echo 0") == '1';
+			let ftp_run = sh_out("pgrep -x vsftpd >/dev/null && echo 1 || echo 0") == '1';
+			let uci = cursor();
+			let smb_name = uci.get('ksmbd', 'sr7410_usb', 'name') || 'SR7410-USB';
+			let smb_path = uci.get('ksmbd', 'sr7410_usb', 'path') || '/mnt';
+			let smb_ro   = (uci.get('ksmbd', 'sr7410_usb', 'read_only') || 'no') == 'yes';
+			return {
+				devices: devs,
+				samba_running: smb_run,
+				samba_name: smb_name,
+				samba_path: smb_path,
+				samba_readonly: smb_ro,
+				ftp_running: ftp_run
+			};
+		}
+	},
+
+	usb_action: {
+		args: { action: 'string', device: 'string' },
+		call: function(req) {
+			let dev = req.args.device || '';
+			if (!match(dev, /^\/dev\/sd[a-z][0-9]*$/))
+				return { ok: false, error: '非法设备名' };
+			let name = replace(dev, '/dev/', '');
+			if (req.args.action == 'mount') {
+				system(`mkdir -p /mnt/${name} && mount ${dev} /mnt/${name} 2>/dev/null || mount -o iocharset=utf8 ${dev} /mnt/${name}`);
+			} else if (req.args.action == 'umount') {
+				system(`sync && umount ${dev}`);
+			}
+			return { ok: true };
+		}
+	},
+
+	set_samba: {
+		args: { enabled: true, name: 'string', path: 'string', readonly: true },
+		call: function(req) {
+			let nm = replace(req.args.name || 'SR7410-USB', /[^a-zA-Z0-9_-]/g, '');
+			let pth = req.args.path || '/mnt';
+			let ro = req.args.readonly ? 'yes' : 'no';
+			if (req.args.enabled) {
+				system(`modprobe ksmbd 2>/dev/null || true`);
+				system(`uci set ksmbd.sr7410_usb=sambashare; uci set ksmbd.sr7410_usb.name='${nm}'; uci set ksmbd.sr7410_usb.path='${pth}'; uci set ksmbd.sr7410_usb.read_only='${ro}'; uci set ksmbd.sr7410_usb.guest_ok='yes'; uci set ksmbd.sr7410_usb.create_mask='0666'; uci set ksmbd.sr7410_usb.dir_mask='0777'; uci commit ksmbd; /etc/init.d/ksmbd enable; /etc/init.d/ksmbd restart`);
+			} else {
+				system(`/etc/init.d/ksmbd stop 2>/dev/null; /etc/init.d/ksmbd disable 2>/dev/null || true`);
+			}
+			return { ok: true };
+		}
+	},
+
+	set_ftp: {
+		args: { enabled: true },
+		call: function(req) {
+			if (req.args.enabled) {
+				writefile('/etc/vsftpd.conf', "background=YES\nlisten=YES\nanonymous_enable=YES\nlocal_enable=YES\nwrite_enable=YES\nlocal_umask=022\nanon_root=/mnt\nlocal_root=/mnt\ncheck_shell=NO\n");
+				system(`/etc/init.d/vsftpd enable 2>/dev/null; /etc/init.d/vsftpd restart 2>/dev/null || vsftpd /etc/vsftpd.conf`);
+			} else {
+				system(`/etc/init.d/vsftpd stop 2>/dev/null; /etc/init.d/vsftpd disable 2>/dev/null; killall vsftpd 2>/dev/null || true`);
+			}
+			return { ok: true };
+		}
+	},
+
+	speedtest_status: {
+		call: function() {
+			let uci = cursor();
+			let hb_port = uci.get('sr7410_speedtest', 'homebox', 'port') || '3300';
+			let hb_run = sh_out("pgrep -x homebox >/dev/null && echo 1 || echo 0") == '1';
+			let ip_run = sh_out("pgrep -x iperf3 >/dev/null && echo 1 || echo 0") == '1';
+			let lan_ip = sh_out("uci -q get network.lan.ipaddr || echo 192.168.5.1");
+			let wan_log = readfile('/tmp/sr7410_wan_speedtest.log') || '';
+			let wan_busy = sh_out("pgrep -x taier-speedtest >/dev/null && echo 1 || echo 0") == '1';
+			return {
+				homebox_running: hb_run,
+				homebox_port: hb_port,
+				iperf3_running: ip_run,
+				lan_ip: lan_ip,
+				wan_busy: wan_busy,
+				wan_log: wan_log
+			};
+		}
+	},
+
+	set_homebox: {
+		args: { enabled: true, port: 'string' },
+		call: function(req) {
+			let port = replace(req.args.port || '3300', /[^0-9]/g, '') || '3300';
+			let en = req.args.enabled ? '1' : '0';
+			system(`uci set sr7410_speedtest.homebox.enabled='${en}'; uci set sr7410_speedtest.homebox.port='${port}'; uci commit sr7410_speedtest`);
+			if (en == '1')
+				system(`/etc/init.d/homebox enable; /etc/init.d/homebox restart`);
+			else
+				system(`/etc/init.d/homebox stop; /etc/init.d/homebox disable`);
+			return { ok: true };
+		}
+	},
+
+	set_iperf3: {
+		args: { enabled: true },
+		call: function(req) {
+			if (req.args.enabled)
+				system(`killall iperf3 2>/dev/null; iperf3 -s -D`);
+			else
+				system(`killall iperf3 2>/dev/null || true`);
+			return { ok: true };
+		}
+	},
+
+	run_wan_speedtest: {
+		call: function() {
+			system(`(echo "正在连接中国信通院·全球网测调度节点，自动匹配本省同运营商最近服务器..." > /tmp/sr7410_wan_speedtest.log; /usr/bin/taier-speedtest -t 8 -d 6 >> /tmp/sr7410_wan_speedtest.log 2>&1; echo "=== 测速完成 ===" >> /tmp/sr7410_wan_speedtest.log) &`);
+			return { ok: true };
+		}
+	}
+};
+
+return { 'luci.sr7410-extra': methods };

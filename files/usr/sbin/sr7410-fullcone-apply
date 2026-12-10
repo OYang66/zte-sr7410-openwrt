@@ -1,0 +1,21 @@
+#!/bin/sh
+# SR7410 FullCone NAT (RFC 3489 NAT1) applier for firewall4
+MODE="$(uci -q get firewall.@defaults[0].sr7410_fullcone || echo 0)"
+NFT_INC="/etc/nftables.d/95-sr7410-fullcone.nft"
+
+if [ "$MODE" = "1" ]; then
+    modprobe nft_fullcone 2>/dev/null || insmod /lib/modules/$(uname -r)/nft_fullcone.ko 2>/dev/null || true
+    if lsmod | grep -q '^nft_fullcone'; then
+        cat > "$NFT_INC" << 'EOF'
+# SR7410 FullCone NAT (NAT1) rule injected into firewall4
+chain srcnat_wan {
+    meta nfproto ipv4 fullcone comment "!sr7410: FullCone NAT4"
+}
+EOF
+    else
+        rm -f "$NFT_INC"
+    fi
+else
+    rm -f "$NFT_INC"
+fi
+/etc/init.d/firewall reload >/dev/null 2>&1 || true
