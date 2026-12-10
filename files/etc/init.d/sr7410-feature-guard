@@ -57,6 +57,19 @@ apply_guard() {
 			uci set turboacc.config.hw_flow='0'
 			uci commit turboacc
 		fi
+	elif [ "$(uci -q get turboacc.config.enabled)" = "1" ]; then
+		want_sw="$(uci -q get turboacc.config.sw_flow || echo 0)"
+		want_hw="$(uci -q get turboacc.config.hw_flow || echo 0)"
+		[ "$want_sw" = "1" ] || want_sw="0"
+		[ "$want_hw" = "1" ] || want_hw="0"
+		if [ "$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)" != "$want_sw" ]; then
+			uci set "firewall.@defaults[0].flow_offloading=$want_sw"
+			changed=1
+		fi
+		if [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)" != "$want_hw" ]; then
+			uci set "firewall.@defaults[0].flow_offloading_hw=$want_hw"
+			changed=1
+		fi
 	fi
 
 	if [ "$changed" = 1 ]; then
