@@ -17,7 +17,10 @@
 
 ---
 
-## V5R13 增量优化（2026-12-05 ~ 12-07 · 防断流修复、无线自愈守护与低延迟调优）
+## V5R13 增量优化（2026-12-05 ~ 12-10 · 永久固件优化迁移、防断流修复、无线自愈守护与低延迟调优）
+
+- **新增固件级首次启动优化固化脚本 `99-sr7410-opt-defaults`**（`files/etc/uci-defaults/99-sr7410-opt-defaults`、`scripts/apply_overlay.sh`）：
+  - 确保全新刷机或保留配置升级（keep-settings）后首次开机自动落地并持久化全部核心优化：开启 TurboACC BBR + 软/硬流表卸载、持久化 `network.globals` 双核 `packet_steering='2'` / `steering_flows='2048'`、`nlbwmon` 2 MiB Netlink 缓冲、`dnsmasq` `rebind_protection='0'` 与 `dhcp.lan.force='1'`、双频 `disassoc_low_ack='0'`、刷新 `/rom` 中最新优化脚本与 `sr7410-wifi-watchdog` 自启，并在无多拨接口启用时自动禁用空跑的 `mwan3`（全程不触碰任何用户个人凭据与网络配置）。
 
 - **修复多终端高并发视频与测速时偶发卡顿/闪断**（`files/etc/sysctl.d/99-sr7410-opt.conf`、`files/etc/config/dhcp`、`files/etc/config/nlbwmon`、`files/etc/config/wireless`）：
   - **消除串口 `printk` 同步阻塞软中断**：将 `kernel.printk` 设为 `3 4 1 3`（仅 `KERN_ERR` 及以上严重错误同步输出至 115200 串口），避免 5G 多用户 MU-MIMO/OFDMA 触发 `ath12k` `HTT PPDU STATS`（`KERN_WARNING`）高频刷串口、每条硬阻塞内核 ~8.8 ms 导致的周期性软中断卡顿与视频断流。

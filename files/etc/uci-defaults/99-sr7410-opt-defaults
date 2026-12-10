@@ -1,0 +1,71 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# One-shot SR7410 performance & stability defaults for both fresh flash and
+# keep-settings upgrades. Preserves all user credentials (PPPoE, Wi-Fi SSID/key,
+# LAN subnet, OpenClash, SSH keys) untouched.
+set -u
+
+# 1. Enable BBR + SW/HW flow offload in TurboACC
+if uci -q get turboacc.config >/dev/null; then
+	uci set turboacc.config.enabled='1'
+	uci set turboacc.config.sw_flow='1'
+	uci set turboacc.config.hw_flow='1'
+	uci set turboacc.config.bbr_cca='1'
+	uci commit turboacc
+fi
+
+# 2. Persist dual-core RPS + RFS steering flows
+if uci -q get network.@globals[0] >/dev/null; then
+	uci set network.@globals[0].packet_steering='2'
+	uci set network.@globals[0].steering_flows='2048'
+else
+	uci set network.globals=globals
+	uci set network.globals.packet_steering='2'
+	uci set network.globals.steering_flows='2048'
+fi
+uci commit network
+
+# 3. Expand nlbwmon Netlink receive buffer to 2 MiB
+if uci -q get nlbwmon.@nlbwmon[0] >/dev/null; then
+	uci set nlbwmon.@nlbwmon[0].netlink_buffer_size='2097152'
+	uci commit nlbwmon
+fi
+
+# 4. Prevent dnsmasq rebind false drops (Fake-IP/CDN) and force LAN DHCPv4
+if uci -q get dhcp.@dnsmasq[0] >/dev/null; then
+	uci set dhcp.@dnsmasq[0].rebind_protection='0'
+fi
+if uci -q get dhcp.lan >/dev/null; then
+	uci set dhcp.lan.force='1'
+fi
+uci commit dhcp
+
+# 5. Disable low-ACK kickout on default AP interfaces under high concurrency
+wifi_changed=0
+for iface in default_radio0 default_radio1; do
+	if uci -q get "wireless.${iface}" >/dev/null; then
+		uci set "wireless.${iface}.disassoc_low_ack=0"
+		wifi_changed=1
+	fi
+done
+[ "$wifi_changed" = 1 ] && uci commit wireless
+
+# 6. Refresh core runtime scripts from /rom so stale overlay copies never shadow new builds
+for f in \
+	/etc/sysctl.d/99-sr7410-opt.conf \
+	/etc/hotplug.d/iface/95-sr7410-pppoe-rps \
+	/etc/init.d/sr7410-wifi-watchdog \
+	/usr/sbin/sr7410-wifi-watchdog
+do
+	[ -f "/rom$f" ] && cp -p "/rom$f" "$f" 2>/dev/null || true
+done
+
+# 7. Ensure Wi-Fi watchdog is enabled and disable idle mwan3 when no interface is enabled
+[ -x /etc/init.d/sr7410-wifi-watchdog ] && /etc/init.d/sr7410-wifi-watchdog enable >/dev/null 2>&1 || true
+if [ -x /etc/init.d/mwan3 ]; then
+	if ! uci -q show mwan3 | grep -Eq "\.enabled='1'$"; then
+		/etc/init.d/mwan3 disable >/dev/null 2>&1 || true
+	fi
+fi
+
+exit 0
