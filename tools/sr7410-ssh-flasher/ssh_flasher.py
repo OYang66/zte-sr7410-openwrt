@@ -25,6 +25,7 @@ from firmware_engine import (
     EB_SIZE,
     EXPECTED_PREFIX_CRC32,
     KNOWN_PREFIX_SHA256,
+    LEN_PREFIX,
     OFF_HEADER,
     STOCK_PROFILES,
     FirmwareBundle,
@@ -976,7 +977,7 @@ class SR7410SSHClient:
                 self.log("ERROR", msg)
                 return FlashResult(False, dry_run, msg)
 
-        stage_root = probe.stage_dir or "/tmp"
+        stage_root = probe.best_work_dir or "/tmp"
         stage_dir = f"{stage_root.rstrip('/')}/sr7410_webuboot"
         stage_bin = f"{stage_dir}/sr7410_flash_b"
         stage_pfx = f"{stage_dir}/UBOOT-B-PREFIX-WEB.bin"

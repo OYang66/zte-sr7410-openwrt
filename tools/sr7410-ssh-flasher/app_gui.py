@@ -1812,12 +1812,17 @@ class SR7410FlasherApp(ctk.CTk):
         self.progress_bar.set(0.02)
 
         def _worker() -> None:
-            res = self.ssh.install_web_uboot(
-                self.probe_res,
-                dry_run=dry_run,
-                backup_root_dir=None if dry_run else self.backup_root,
-                progress_cb=self._threadsafe_progress,
-            )
+            try:
+                res = self.ssh.install_web_uboot(
+                    self.probe_res,
+                    dry_run=dry_run,
+                    backup_root_dir=None if dry_run else self.backup_root,
+                    progress_cb=self._threadsafe_progress,
+                )
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                self.ssh.log("ERROR", f"不死 Web U-Boot 任务异常: {detail}")
+                res = FlashResult(False, dry_run, f"执行异常: {detail}")
             self._ui_call(lambda r=res: self._on_web_uboot_done(r))
 
         threading.Thread(target=_worker, daemon=True).start()
