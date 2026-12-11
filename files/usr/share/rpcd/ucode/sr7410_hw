@@ -109,6 +109,8 @@ function get_wifi_info(u) {
 			r.rxantenna = rxant_2g || null;
 			radio2g = r;
 		}
+		if (radio5g && radio2g)
+			break;
 	}
 
 	if (!radio5g)
@@ -332,9 +334,15 @@ function get_offload_info(u) {
 	};
 }
 
+let cached_status = null;
+let cached_at = 0;
+
 const methods = {
 	status: {
 		call: function() {
+			let now = time();
+			if (cached_status && now >= cached_at && now - cached_at < 3)
+				return cached_status;
 			let u = cursor();
 			u.load('network');
 			u.load('wireless');
@@ -342,13 +350,16 @@ const methods = {
 			u.load('openclash');
 
 			let off = get_offload_info(u);
-			return {
+			cached_status = {
 				cpu: get_cpu_info(),
 				wifi: get_wifi_info(u),
 				ethernet: get_eth_info(u),
 				npu: off.npu,
-				sw_offload: off.sw
+				sw_offload: off.sw,
+				sampled_at: now
 			};
+			cached_at = now;
+			return cached_status;
 		}
 	}
 };

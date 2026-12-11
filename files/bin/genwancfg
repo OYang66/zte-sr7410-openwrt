@@ -74,7 +74,35 @@ run_once() {
 	[ -n "$zone" ] || fail 'WAN firewall zone not found'
 
 	old=$(u show network | sed -n 's/^network\.\(vwan[0-9][0-9]*\)=interface$/\1/p')
-	old_devs=$(u show network | sed -n 's/^network\.\(macvlandev_macvlan[0-9][0-9]*\)=device$/\1/p')
+	old_devs=''
+	old_kernel_devs=''
+	for devsec in $(u show network | sed -n 's/^network\.\(macvlandev_macvlan[0-9][0-9]*\)=device$/\1/p'); do
+		mv=macvlan${devsec#macvlandev_macvlan}
+		[ "$(get network.$devsec.type)" = macvlan ] || continue
+		[ "$(get network.$devsec.name)" = "$mv" ] || continue
+		if [ "$(get network.$devsec.syncdial_managed)" = 1 ] || [ "$(get network.vwan${mv#macvlan}.syncdial_managed)" = 1 ]; then
+			old_devs="$old_devs $devsec"
+			old_kernel_devs="$old_kernel_devs $mv"
+		fi
+	done
+	if [ "$enabled" = 1 ]; then
+		preflight_index=0
+		for count in $counts; do
+			preflight_extra=$((count - 1))
+			while [ "$preflight_extra" -gt 0 ]; do
+				preflight_extra=$((preflight_extra - 1))
+				preflight_index=$((preflight_index + 1))
+				name=vwan$preflight_index
+				devsec=macvlandev_macvlan$preflight_index
+				if [ -n "$(get network.$name)" ] && [ "$(get network.$name.syncdial_managed)" != 1 ]; then
+					fail "$name already exists and is not managed by syncdial"
+				fi
+				if [ -n "$(get network.$devsec)" ]; then
+					case " $old_devs " in *" $devsec "*) ;; *) fail "$devsec is not managed by syncdial";; esac
+				fi
+			done
+		done
+	fi
 	old_mwan_srcs=$(u show mwan3 | sed -n "s/^mwan3\.\([^.=]*\)\.syncdial_managed_src='1'$/\1/p")
 
 	if [ "$enabled" != 1 ]; then
@@ -137,7 +165,11 @@ run_once() {
 				if [ -n "$(get network.$name)" ] && [ "$(get network.$name.syncdial_managed)" != 1 ]; then
 					fail "$name already exists and is not managed by syncdial"
 				fi
+				if [ -n "$(get network.$devsec)" ]; then
+					case " $old_devs " in *" $devsec "*) ;; *) fail "$devsec is not managed by syncdial";; esac
+				fi
 				u set network.$devsec=device
+				u set network.$devsec.syncdial_managed=1
 				u set network.$devsec.name="$mv"
 				u set network.$devsec.type=macvlan
 				u set network.$devsec.ifname="$dev"
@@ -197,7 +229,8 @@ run_once() {
 		case " $desired_vwan " in *" $name "*) continue;; esac
 		[ "$(get network.$name.syncdial_managed)" = 1 ] || continue
 		u delete network.$name
-		u delete network.macvlandev_macvlan${name#vwan} || true
+		devsec=macvlandev_macvlan${name#vwan}
+		case " $old_devs " in *" $devsec "*) u delete network.$devsec || true;; esac
 		u del_list firewall.$zone.network="$name" || true
 		u delete mwan3.$name || true
 		u delete mwan3.${name}_m1_w1 || true
@@ -262,8 +295,8 @@ run_once() {
 
 	if [ "$APPLY" = 1 ]; then
 		ubus call network reload >/dev/null 2>&1 || true
-		# Remove any lingering kernel macvlan interfaces not in desired_devs
-		for mv in $(ip -o link show type macvlan 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do
+		# Only devices with a verified syncdial owner may be removed from the kernel.
+		for mv in $old_kernel_devs; do
 			case " $desired_devs " in *" macvlandev_$mv "*) continue;; esac
 			ip link del "$mv" 2>/dev/null || true
 		done

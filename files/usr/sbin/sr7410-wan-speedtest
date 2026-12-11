@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+
+LOCK=/var/run/sr7410-wan-speedtest.lock
+LOG=/tmp/sr7410_wan_speedtest.log
+TASK=/tmp/sr7410_wan_speedtest.task
+RESULT=/tmp/sr7410_wan_speedtest.result
+
+run_test() {
+	pid=''
+	timer=''
+	cleanup() {
+		[ -z "$timer" ] || kill "$timer" 2>/dev/null || true
+		[ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+	}
+	trap cleanup EXIT
+	trap 'exit 143' INT TERM HUP
+	printf '%s\n' '正在连接全球网测调度节点，自动匹配最近服务器...' >"$LOG"
+	/usr/bin/taier-speedtest -t 8 -d 6 >>"$LOG" 2>&1 9>&- &
+	pid=$!
+	(sleep 120; kill "$pid" 2>/dev/null || true) 9>&- &
+	timer=$!
+	rc=0
+	wait "$pid" || rc=$?
+	pid=''
+	kill "$timer" 2>/dev/null || true
+	wait "$timer" 2>/dev/null || true
+	timer=''
+	printf '%s\n' "$rc" >"$RESULT"
+	if [ "$rc" = 0 ]; then
+		printf '%s\n' '=== 测速完成 ===' >>"$LOG"
+	else
+		printf '=== 测速失败或超时（退出码 %s） ===\n' "$rc" >>"$LOG"
+	fi
+}
+
+if [ "${1:-}" = run ]; then
+	run_test
+	exit 0
+fi
+[ "${1:-}" = start ] || exit 64
+[ -x /usr/bin/taier-speedtest ] && [ -x /usr/bin/flock ] || exit 1
+exec 9>"$LOCK"
+/usr/bin/flock -n 9 || exit 2
+job=$(cat /proc/sys/kernel/random/uuid)
+printf '%s\n' "$job" >"$TASK"
+printf '%s\n' pending >"$RESULT"
+"$0" run </dev/null >/dev/null 2>&1 &
+printf '%s\n' "$job"

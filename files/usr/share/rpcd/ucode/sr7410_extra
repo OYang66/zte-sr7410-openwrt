@@ -90,7 +90,8 @@ const methods = {
 	usb_status: {
 		call: function() {
 			let devs = [];
-			let blks = sh_out("blkid 2>/dev/null | grep '/dev/sd' || true");
+			let targets = filter(glob('/dev/sd*') || [], (name) => match(name, /^\/dev\/sd[a-z][0-9]*$/));
+			let blks = length(targets) ? sh_out('blkid ' + join(' ', targets) + ' 2>/dev/null || true') : '';
 			for (let line in split(blks, '\n')) {
 				if (!line) continue;
 				let dm = match(line, /^(\/dev\/sd[a-z][0-9]*):/);
@@ -178,13 +179,15 @@ const methods = {
 			let ip_run = sh_out("pidof iperf3 >/dev/null && echo 1 || echo 0") == '1';
 			let lan_ip = sh_out("uci -q get network.lan.ipaddr || echo 192.168.5.1");
 			let wan_log = readfile('/tmp/sr7410_wan_speedtest.log') || '';
-			let wan_busy = sh_out("pidof taier-speedtest >/dev/null && echo 1 || echo 0") == '1';
+			let wan_busy = sh_out('/usr/bin/flock -n /var/run/sr7410-wan-speedtest.lock -c "echo idle" 2>/dev/null') != 'idle';
 			return {
 				homebox_running: hb_run,
 				homebox_port: hb_port,
 				iperf3_running: ip_run,
 				lan_ip: lan_ip,
 				wan_busy: wan_busy,
+				wan_task: trim(readfile('/tmp/sr7410_wan_speedtest.task') || ''),
+				wan_result: trim(readfile('/tmp/sr7410_wan_speedtest.result') || ''),
 				wan_log: wan_log
 			};
 		}
@@ -217,8 +220,10 @@ const methods = {
 
 	run_wan_speedtest: {
 		call: function() {
-			system(`(echo "正在连接中国信通院·全球网测调度节点，自动匹配本省同运营商最近服务器..." > /tmp/sr7410_wan_speedtest.log; /usr/bin/taier-speedtest -t 8 -d 6 >> /tmp/sr7410_wan_speedtest.log 2>&1; echo "=== 测速完成 ===" >> /tmp/sr7410_wan_speedtest.log) &`);
-			return { ok: true };
+			let job = sh_out('/usr/sbin/sr7410-wan-speedtest start');
+			if (!match(job, /^[0-9a-f-]{36}$/))
+				return { ok: false, error: '测速已在运行，或启动失败，请检查日志。' };
+			return { ok: true, task: job };
 		}
 	}
 };

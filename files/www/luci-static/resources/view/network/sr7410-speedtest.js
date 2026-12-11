@@ -34,6 +34,76 @@ return view.extend({
 			st.wan_log || _('点击下方「开始外网满速测速」直接从路由器 2.5G WAN 口测试真实外网上下行速率。'));
 		var btnStyle = 'min-width:140px;height:36px;border-radius:18px;background:#2593fc;border-color:#2593fc;color:#fff;font-weight:600;cursor:pointer;';
 
+		var btnWan = E('button', { 'class': 'btn', 'style': btnStyle }, _('开始全球网测'));
+		var polling = false, timer = null, requestTimer = null, task = '', deadline = 0;
+		var generation = 0, alive = true, statusRequest = null;
+		function stopPolling() {
+			polling = false;
+			generation++;
+			if (timer != null) window.clearTimeout(timer);
+			if (requestTimer != null) window.clearTimeout(requestTimer);
+			timer = requestTimer = null;
+			btnWan.disabled = !alive;
+		}
+		function fail(err) {
+			if (!alive) return;
+			stopPolling();
+			ui.addNotification(null, E('p', {}, _('测速失败：') + (err && err.message ? err.message : String(err))), 'error');
+		}
+		function refresh() {
+			if (!alive || !polling || !btnWan.isConnected) { stopPolling(); return; }
+			if (Date.now() > deadline) { fail(new Error(_('等待测速超时。'))); return; }
+			var run = generation;
+			var watchdog = window.setTimeout(function() {
+				if (alive && polling && run === generation) fail(new Error(_('状态请求超时。')));
+			}, 15000);
+			requestTimer = watchdog;
+			if (statusRequest) {
+				var resume = function() {
+					window.clearTimeout(watchdog);
+					if (requestTimer === watchdog) requestTimer = null;
+					if (alive && polling && run === generation) refresh();
+				};
+				statusRequest.then(resume, resume);
+				return;
+			}
+			statusRequest = callSpdStatus().then(function(cur) {
+				if (!alive || !polling || run !== generation) return;
+				if (!cur || cur.wan_task !== task) throw new Error(_('测速任务已变化，请重新查看状态。'));
+				if (cur.wan_log) logPre.textContent = cur.wan_log;
+				if (!cur.wan_busy) {
+					if (cur.wan_result !== '0') throw new Error(_('测速未正常完成，请查看日志。'));
+					stopPolling();
+				} else {
+					timer = window.setTimeout(refresh, 1000);
+				}
+			}).catch(function(err) {
+				if (alive && run === generation) fail(err);
+			}).finally(function() {
+				window.clearTimeout(watchdog);
+				if (requestTimer === watchdog) requestTimer = null;
+				statusRequest = null;
+			});
+		}
+		btnWan.addEventListener('click', function() {
+			if (!alive || btnWan.disabled) return;
+			var run = ++generation;
+			btnWan.disabled = true;
+			logPre.textContent = _('正在启动全球网测…');
+			callRunWan().then(function(res) {
+				if (!alive || run !== generation) return;
+				if (!res || !res.ok || !res.task) throw new Error((res && res.error) || _('无法启动测速。'));
+				task = res.task;
+				deadline = Date.now() + 150000;
+				polling = true;
+				refresh();
+			}).catch(function(err) {
+				if (alive && run === generation) fail(err);
+			});
+		});
+		window.addEventListener('pagehide', function() { alive = false; stopPolling(); });
+		window.addEventListener('pageshow', function() { alive = true; stopPolling(); });
+
 		return E('div', { 'class': 'cbi-map', 'style': 'max-width:880px;' }, [
 			E('h2', {}, _('满速测速（Homebox 局域网 + 全球网测外网 + iperf3）')),
 
@@ -57,18 +127,7 @@ return view.extend({
 				E('h3', { 'style': 'margin-top:0;' }, _('② 外网宽带满速测速（中国信通院 · 全球网测，自动选择本省最近节点）')),
 				logPre,
 				E('div', { 'style': 'display:flex;gap:12px;margin-top:10px;' }, [
-					E('button', { 'class': 'btn', 'style': btnStyle, 'click': function() {
-						logPre.textContent = _('正在启动全球网测，每 1 秒自动刷新实时速率…');
-						callRunWan().then(function() {
-							var timer = setInterval(function() {
-								callSpdStatus().then(function(cur) {
-									if (cur && cur.wan_log) logPre.textContent = cur.wan_log;
-									if (cur && !cur.wan_busy && cur.wan_log && cur.wan_log.indexOf('测速完成') >= 0)
-										clearInterval(timer);
-								});
-							}, 1000);
-						});
-					} }, _('开始全球网测'))
+					btnWan
 				])
 			]),
 

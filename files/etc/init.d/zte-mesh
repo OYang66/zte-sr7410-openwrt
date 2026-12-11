@@ -670,6 +670,12 @@ if [ "$role" != slave ] && [ -x "$MESH_SEARCH" ]; then
 
 reload_service() {
 	local old new
+	config_load zte_mesh
+	config_get_bool enabled main enabled 1
+	if [ "$enabled" != 1 ]; then
+		stop
+		return 0
+	fi
 	old=$(cat "$RUNDIR/restart.sig" 2>/dev/null)
 	if ! write_config; then
 		stop

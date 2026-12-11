@@ -1,5 +1,6 @@
 'use strict';
 'require baseclass';
+'require dom';
 'require rpc';
 
 const callSR7410Hw = rpc.declare({
@@ -64,10 +65,28 @@ return baseclass.extend({
 	title: '硬件芯片与流表加速状态',
 
 	load: function() {
-		return L.resolveDefault(callSR7410Hw(), {});
+		return Promise.resolve(null);
 	},
 
-	render: function(data) {
+	render: function() {
+		const self = this;
+		const box = E('div', {}, this.lastStatus
+			? this.renderStatus(this.lastStatus)
+			: E('p', {}, _('正在获取硬件与加速状态…')));
+		window.setTimeout(function() {
+			if (!self.sampleRequest)
+				self.sampleRequest = callSR7410Hw().finally(function() { self.sampleRequest = null; });
+			self.sampleRequest.then(function(data) {
+				self.lastStatus = data;
+				dom.content(box, self.renderStatus(data));
+			}).catch(function() {
+				dom.content(box, E('div', { 'class': 'alert-message warning' }, _('硬件状态通信失败，当前状态未知。')));
+			});
+		}, 0);
+		return box;
+	},
+
+	renderStatus: function(data) {
 		if (!data || !data.cpu)
 			return E('div', { 'class': 'alert-message warning' }, '未能获取 SR7410 硬件与加速状态。');
 

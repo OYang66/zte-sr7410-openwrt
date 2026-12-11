@@ -9,11 +9,6 @@ var callStatus = rpc.declare({
 	method: 'status'
 });
 
-var callApply = rpc.declare({
-	object: 'luci.sr7410-wifi-adv',
-	method: 'apply'
-});
-
 function makeToggle(id, checked, onChange) {
 	var input = E('input', {
 		'type': 'checkbox',
@@ -113,16 +108,27 @@ return view.extend({
 			'width:18px;height:18px;border-radius:50%;background:#2593fc;color:#fff;' +
 			'font-size:12px;font-weight:700;flex-shrink:0;margin-top:2px;';
 
+		var initialMu = muEnabled;
+		var initialPunct = punctEnabled;
+		var initialThreshold = punctThresh;
 		var btnSubmit = E('button', {
 			'class': 'btn cbi-button-action',
 			'style': 'min-width:140px;height:38px;border-radius:19px;font-size:14px;font-weight:600;' +
 				'background:#2593fc;border-color:#2593fc;color:#fff;cursor:pointer;',
 			'click': function() {
+				if (btnSubmit.disabled)
+					return;
 				var useMu = muToggle.input.checked ? '1' : '0';
 				var usePunct = punctToggle.input.checked;
 				var thVal = parseInt(threshInput.value, 10);
-				if (isNaN(thVal) || thVal < 1 || thVal > 100)
-					thVal = 75;
+				if (usePunct && (isNaN(thVal) || thVal < 1 || thVal > 100)) {
+					ui.addNotification(null, E('p', {}, _('阈值必须为 1～100。')), 'error');
+					return;
+				}
+				if ((useMu === '1') === initialMu && usePunct === initialPunct && (!usePunct || thVal === initialThreshold)) {
+					ui.addNotification(null, E('p', {}, _('设置未变化，无需重载无线。')), 'info');
+					return;
+				}
 
 				var devs = uci.sections('wireless', 'wifi-device');
 				for (var j = 0; j < devs.length; j++) {
@@ -147,20 +153,19 @@ return view.extend({
 				}
 
 				btnSubmit.disabled = true;
-				btnSubmit.textContent = _('正在保存并重载无线…');
-				uci.save().then(function() {
+				btnSubmit.textContent = _('正在保存并应用无线…');
+				return uci.save().then(function() {
 					return uci.apply();
 				}).then(function() {
-					return callApply();
-				}).then(function() {
-					ui.addNotification(null, E('p', {}, _('Wi-Fi 高级特性已保存，无线正在重新加载（约 5 秒后生效）。')), 'info');
-					window.setTimeout(function() {
-						window.location.reload();
-					}, 3500);
+					initialMu = useMu === '1';
+					initialPunct = usePunct;
+					initialThreshold = thVal;
+					ui.addNotification(null, E('p', {}, _('Wi-Fi 高级特性已保存；无线由系统应用一次，5 GHz 如需 DFS 检测，请等待检测完成。')), 'info');
 				}).catch(function(err) {
+					ui.addNotification(null, E('p', {}, _('保存失败：') + (err && err.message ? err.message : String(err))), 'error');
+				}).finally(function() {
 					btnSubmit.disabled = false;
 					btnSubmit.textContent = _('提交');
-					ui.addNotification(null, E('p', {}, _('保存失败：') + (err && err.message ? err.message : String(err))), 'error');
 				});
 			}
 		}, _('提交'));

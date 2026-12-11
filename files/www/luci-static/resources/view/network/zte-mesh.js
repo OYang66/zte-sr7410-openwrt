@@ -94,7 +94,7 @@ return view.extend({
 	load: function() {
 		return Promise.all([
 			callStatus(),
-			network.getHostHints(),
+			network.getHostHints().catch(function() { return {}; }),
 			uci.load('zte_mesh')
 		]);
 	},
@@ -261,9 +261,12 @@ return view.extend({
 		var self = this;
 
 		poll.add(function() {
-			return Promise.all([ callStatus(), network.getHostHints() ]).then(function(res) {
+			return Promise.all([ callStatus(), network.getHostHints().catch(function() { return {}; }) ]).then(function(res) {
 				dom.content(statusBox, self.renderStatus(res[0]));
 				dom.content(nodesBox, self.renderNodes(res[0], res[1]));
+			}).catch(function() {
+				dom.content(statusBox, E('div', { 'class': 'alert-message warning' }, _('Mesh 状态通信失败，当前状态未知。')));
+				dom.content(nodesBox, E('p', {}, _('无法确认节点在线状态，操作暂不可用。')));
 			});
 		}, 5);
 

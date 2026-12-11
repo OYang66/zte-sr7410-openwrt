@@ -106,8 +106,8 @@ def _verify_encrypted_fit_hashes(enc_payload: bytes) -> list[str]:
         return [f"加密 FIT 载荷长度非法 ({len(enc_payload)} 字节，非 16 字节对齐)"]
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-    except Exception:
-        return []
+    except ImportError:
+        return ["缺少 cryptography 依赖，无法完成加密 FIT 校验"]
     dec = Cipher(algorithms.AES(ZTE_KERNEL_AES_KEY), modes.ECB()).decryptor()
     fit = dec.update(enc_payload) + dec.finalize()
     magic, tot, off_struct, off_str, _, _, _, _, size_str, size_struct = struct.unpack_from(">10I", fit, 0)
@@ -140,10 +140,12 @@ def _verify_encrypted_fit_hashes(enc_payload: bytes) -> list[str]:
         data = props.get(f"{img_node}:data")
         algo = props.get(f"{img_node}/hash-1:algo", b"").rstrip(b"\x00")
         stored = props.get(f"{img_node}/hash-1:value")
-        if data is not None and algo == b"sha256" and stored is not None:
-            calc = hashlib.sha256(data).digest()
-            if calc != stored:
-                errs.append(f"FIT 内部 {img_node}/hash-1 SHA256 不匹配 (calc={calc.hex()[:12]} stored={stored.hex()[:12]})")
+        if data is None or algo != b"sha256" or stored is None or len(stored) != 32:
+            errs.append(f"FIT 内部 {img_node} 缺少有效的 SHA256 数据/校验节点")
+            continue
+        calc = hashlib.sha256(data).digest()
+        if calc != stored:
+            errs.append(f"FIT 内部 {img_node}/hash-1 SHA256 不匹配 (calc={calc.hex()[:12]} stored={stored.hex()[:12]})")
     return errs
 
 

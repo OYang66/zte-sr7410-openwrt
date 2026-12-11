@@ -15,10 +15,7 @@ boot() {
 	. /etc/diag.sh
 	set_state done
 
-	# SR7410 post-boot optimizer (zero flash writes):
-	# 1) Unconditional 2.4GHz QCN6224 cold-boot RX calibration kick (0x2 -> 0x6 via RAM uci delta)
-	#    so firmware calibrates cleanly on chain 1 before enabling clean dual-chain 0x6 (chains 1+2).
-	# 2) Reclaim cold boot/firmware SquashFS page cache once after boot settles.
+	# Calibration must preserve unrelated pending wireless changes.
 	(
 		i=0
 		while [ "$i" -lt 45 ]; do
@@ -27,16 +24,20 @@ boot() {
 			i=$((i + 1))
 		done
 		sleep 3
-		if [ "$(uci -q get wireless.radio1.rxantenna)" = "6" ]; then
+		if [ "$(uci -q get wireless.radio1.rxantenna)" = "6" ] && [ -z "$(uci -q changes wireless)" ]; then
+			restore_rxantenna() {
+				[ "$(uci -q get wireless.radio1.rxantenna)" = "2" ] || return 0
+				uci revert wireless.radio1.rxantenna && wifi reload radio1
+			}
 			logger -t sr7410-2g-cal 'Cold-boot 2.4GHz RX calibration kick (0x2 -> 0x6, RAM delta)'
-			uci set wireless.radio1.rxantenna='2'
-			wifi reload radio1
-			sleep 5
-			uci revert wireless
-			wifi reload radio1
+			if uci set wireless.radio1.rxantenna='2'; then
+				trap 'restore_rxantenna' EXIT
+				trap 'exit 1' INT TERM HUP
+				wifi reload radio1
+				sleep 5
+				restore_rxantenna
+				trap - EXIT INT TERM HUP
+			fi
 		fi
-		sleep 15
-		sync
-		echo 1 > /proc/sys/vm/drop_caches 2>/dev/null || true
 	) </dev/null >/dev/null 2>&1 &
 }

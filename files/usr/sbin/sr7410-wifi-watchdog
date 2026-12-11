@@ -53,6 +53,14 @@ check_radio() {
 	fi
 
 	ifname="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.interfaces[0].ifname" 2>/dev/null || true)"
+	if [ -n "$ifname" ]; then
+		hostapd_json="$(ubus -S call "hostapd.${ifname}" get_status 2>/dev/null || true)"
+		cac_active="$(printf '%s' "$hostapd_json" | jsonfilter -e '@.dfs.cac_active' 2>/dev/null || true)"
+		if [ "$cac_active" = "true" ]; then
+			set_fail_count "$radio" 0
+			return 0
+		fi
+	fi
 	stale=0
 	threshold="$FAIL_THRESHOLD_NOCHAN"
 	reason=""
@@ -64,15 +72,6 @@ check_radio() {
 		stale=1
 		reason="no_ifname"
 	else
-		hostapd_json="$(ubus -S call "hostapd.${ifname}" get_status 2>/dev/null || true)"
-		if [ -n "$hostapd_json" ]; then
-			cac_active="$(printf '%s' "$hostapd_json" | jsonfilter -e '@.dfs.cac_active' 2>/dev/null || true)"
-			if [ "$cac_active" = "true" ]; then
-				set_fail_count "$radio" 0
-				return 0
-			fi
-		fi
-
 		opstate="$(cat "/sys/class/net/${ifname}/operstate" 2>/dev/null || echo missing)"
 		has_chan=0
 		if iw dev "$ifname" info 2>/dev/null | grep -q 'channel '; then

@@ -2,10 +2,10 @@
 
 [![Target](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#硬件规格与实测支持状态)
 [![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#v5r16-原厂高级功能移植与满速测速图文介绍)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R16-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r16-2258-full)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R17-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r17-2258-full)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
-面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R16`）** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
+面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R17`）** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
 
 本仓库完整收录最新最终版的 **不死 Web 恢复 U-Boot（Reset 按键触发 + 内置 DHCP + 中文 Web 刷机/双系统无损切换）**、内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**。
 
@@ -45,15 +45,15 @@
 
 ![SR7410 不死 Web U-Boot 恢复后台界面](docs/images/10-web-uboot-recovery.png)
 
-- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R16.bin` 或 `SR7410-WEB-7B4-V5R16.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
+- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R17.bin` 或 `SR7410-WEB-7B4-V5R17.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
 - **② 切换启动原厂 A 槽（保留不死 Web U-Boot）**：方案一无损双系统切换，重启直接进原厂系统，但**按住 Reset 上电依然可以随时呼出不死 Web U-Boot**。
 - **③ 彻底卸载恢复纯原厂**：随时一键清除 B 槽校验头，完全还原出厂状态。
 
 ### 下载地址与配套教程
 
-- **📦 最新 V5R16 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r16-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r16-2258-full)** 下载：
-  - **`SR7410-WEB-7B4-V5R16.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件）
-  - **`SR7410-WEB-6B3-V5R16.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件）
+- **📦 最新 V5R17 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r17-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r17-2258-full)** 下载：
+  - **`SR7410-WEB-7B4-V5R17.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件）
+  - **`SR7410-WEB-6B3-V5R17.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件）
   - **`SR7410-SSH-Flasher.exe`**（v1.3.0 独立 Windows 图形化刷机工具，已内置 6B3 & 7B4 不死 Web U-Boot）
 - **📖 不死 Web U-Boot 图文完整教程（必读）**：**[docs/WEB-UBOOT-GUIDE.md](docs/WEB-UBOOT-GUIDE.md)**
 - **📖 免拆机 SSH 图形刷机工具详细说明**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
@@ -64,7 +64,7 @@
 ### 极简两步刷机流程
 
 1. **第一步（原厂 SSH 一键刷入不死 Web U-Boot）**：电脑网线**务必接路由器背面的 `LAN2` 口**，双击 **`SR7410-SSH-Flasher.exe v1.3.0`** 连接原厂 SSH 完成自动体检，点击顶部 **「一键刷入不死 Web U-Boot」**（5~10 秒完成，全程只操作 B 槽，失败自动回退原厂 A 槽）。
-2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：确认电脑网线**接在路由器 `LAN2` 口** → 路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2`（⚠️ **若红白灯已交替闪烁但打不开 `http://192.168.5.1/`，请确认网线插在 `LAN2` 口并将网线拔掉再重新插上**，强制网卡重新向 U-Boot DHCP 获取网络信息，避免旧网络缓存干扰） → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R16.bin` 或 `SR7410-WEB-7B4-V5R16.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
+2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：确认电脑网线**接在路由器 `LAN2` 口** → 路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2`（⚠️ **若红白灯已交替闪烁但打不开 `http://192.168.5.1/`，请确认网线插在 `LAN2` 口并将网线拔掉再重新插上**，强制网卡重新向 U-Boot DHCP 获取网络信息，避免旧网络缓存干扰） → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R17.bin` 或 `SR7410-WEB-7B4-V5R17.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
 
 > ⏳ **重要提醒①（防心急误断电）**：无论是 **刷机完成后自动重启**，还是 **切换/恢复原厂系统后自动重启**，请不要着急，**耐心等待约 2 ~ 3 分钟让路由器自行完成初始化启动**，切勿心急提前拔电或反复插拔重启！
 >

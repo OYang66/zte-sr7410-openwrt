@@ -1,6 +1,17 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R16 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R17 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R16`**（2026-12-10 移植原厂全套高级功能 + 中国信通院全球网测 + 7 项实机巡检修复 + 2.4G 智能家居兼容增强，全面脱敏无任何个人隐私信息）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R17`**（2026-12-11 在 V5R16 全功能移植基础上合入后台 RPC/UI 优化、多线多拨真并发重拨、mwan3 IPv6/自动恢复与安全回归测试，全面脱敏）。
+
+---
+
+## V5R17 后台性能与稳定性全面优化（2026-12-11）
+
+- **后台与前端响应提速**：首页硬件诊断延后加载并增加 3 秒短缓存（`sr7410_hw` RPC `397 ms → 13 ms`）；USB 状态查询仅探测实际 `/dev/sd*` 设备，不再全盘扫描内部闪存（`1570 ms → 47 ms`）。
+- **单线/多线多拨（`syncdial`）与负载均衡（`mwan3`）彻底完善**：
+  - 修复并发重拨无效问题，点击「重新拨号」或首次启用并发时自动对主 `wan` 与所有 `vwan*` 执行同步 `ifdown` + 并发 `ifup`，同时到达 `syncppp` / `shellsync` 屏障；
+  - 将主 `wan` 纳入 `mwan3` `sd_balanced` 策略，置顶 443 HTTPS 粘性规则与 `sd_v6_default` IPv6 路由规则，新增 `syncdial_managed=1` 托管隔离与关停全量清理；
+  - `sr7410-feature-guard` 与 `turboacc` 统一策略并在关闭多拨/SQM/TUN 冲突后自动按用户 `turboacc` 配置恢复软/硬流表卸载。
+- **守护与并发任务加固**：`sr7410-wan-speedtest` 增加 `flock` 独占锁与 120s 超时清理；`sr7410-wifi-watchdog` 提前 `dfs.cac_active` 检查；`done` 冷启动校准仅回滚 `rxantenna` 并保留未提交配置；`firmware_engine.py` 缺少 crypto 依赖或 FIT hash 节点时严格拒绝通过。
 
 ---
 
