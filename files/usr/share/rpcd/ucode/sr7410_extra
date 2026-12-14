@@ -1,6 +1,6 @@
 'use strict';
 
-import { readfile, writefile, popen, glob } from 'fs';
+import { readfile, writefile, popen } from 'fs';
 import { cursor } from 'uci';
 
 function sh_out(cmd) {
@@ -11,12 +11,80 @@ function sh_out(cmd) {
 	return trim(s);
 }
 
+function nat_command(action) {
+	let p = popen(`/usr/sbin/sr7410-fullcone-apply ${action}`, 'r');
+	if (!p) return { ok: false, nat_error: '无法启动 NAT 配置程序' };
+	let output = p.read('all');
+	let rc = p.close();
+	try {
+		let result = json(output);
+		if (type(result) != 'object') return { ok: false, nat_error: 'NAT 配置程序未返回对象状态' };
+		if (rc != 0) result.ok = false;
+		return result;
+	} catch (e) {
+		return { ok: false, nat_error: 'NAT 配置程序未返回有效状态' };
+	}
+}
+
+function usb_command(action, device) {
+	let command = '/usr/sbin/sr7410-usb status';
+	if (action != 'status') {
+		if (!(action in ['mount', 'umount', 'probe']))
+			return { ok: false, error: '不支持的 USB 操作' };
+		if (!match(device || '', /^\/dev\/sd[a-z]+[0-9]*$/))
+			return { ok: false, error: '非法设备名' };
+		command = `/usr/sbin/sr7410-usb action ${action} ${device}`;
+	}
+	let p = popen(command, 'r');
+	if (!p) return { ok: false, error: '无法启动 USB 管理程序' };
+	let output = p.read('all');
+	let rc = p.close();
+	try {
+		let result = json(output);
+		if (type(result) != 'object') return { ok: false, error: 'USB 管理程序未返回对象状态' };
+		if (result.ok !== true && result.ok !== false)
+			return { ok: false, error: 'USB 管理程序没有返回明确的成功或失败状态' };
+		if (rc != 0) {
+			result.ok = false;
+			result.error ||= 'USB 管理程序返回错误';
+		}
+		if (action == 'status' && type(result.devices) != 'array')
+			return { ok: false, error: result.error || '未取得 USB 设备列表' };
+		if (action != 'status' && result.ok == true && (result.pending != true || type(result.task_id) != 'string' || !length(result.task_id)))
+			return { ok: false, error: 'USB 管理程序没有返回可核对的任务' };
+		return result;
+	} catch (e) {
+		return { ok: false, error: 'USB 管理程序未返回有效状态' };
+	}
+}
+
+function shell_quote(value) {
+	return "'" + replace(value, /'/g, "'\\''") + "'";
+}
+
+function service_command(command) {
+	let p = popen(command + ' 2>&1', 'r');
+	if (!p) return { ok: false, error: '无法启动服务配置程序' };
+	let output = p.read('all') || '';
+	let rc = p.close();
+	return { ok: rc == 0, error: rc == 0 ? '' : trim(output) || '服务配置命令执行失败' };
+}
+
+function wait_service_state(proc, expected) {
+	let want = expected ? '1' : '0';
+	if (sh_out(`pidof ${proc} >/dev/null && echo 1 || echo 0`) == want)
+		return true;
+	let settle = expected
+		? `pidof ${proc} >/dev/null && echo 1 || { sleep 1; pidof ${proc} >/dev/null && echo 1 || { sleep 1; pidof ${proc} >/dev/null && echo 1 || echo 0; }; }`
+		: `pidof ${proc} >/dev/null && { sleep 1; pidof ${proc} >/dev/null && { sleep 1; pidof ${proc} >/dev/null && echo 1 || echo 0; } || echo 0; } || echo 0`;
+	return sh_out(settle) == want;
+}
+
 const methods = {
 	nat_iptv_status: {
 		call: function() {
 			let uci = cursor();
-			let fullcone = uci.get('firewall', '@defaults[0]', 'sr7410_fullcone') || '0';
-			let mod_loaded = sh_out("lsmod | grep -q '^nft_fullcone' && echo 1 || echo 0") == '1';
+			let nat = nat_command('status');
 			let igmp_snoop = sh_out("cat /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || echo 1");
 			let igmp_proxy = sh_out("pidof igmpproxy >/dev/null && echo 1 || echo 0") == '1';
 			let mld_proxy = sh_out("pidof omcproxy >/dev/null && echo 1 || echo 0") == '1';
@@ -24,8 +92,7 @@ const methods = {
 			let iptv_port = uci.get('network', 'iptv', 'sr7410_port') || 'lan-cpu1';
 			let iptv_vlan = uci.get('network', 'iptv', 'sr7410_vlan') || '';
 			return {
-				fullcone: fullcone == '1',
-				fullcone_mod: mod_loaded,
+				...nat,
 				igmp_snooping: igmp_snoop == '1',
 				igmp_proxy: igmp_proxy,
 				mld_proxy: mld_proxy,
@@ -39,9 +106,7 @@ const methods = {
 	set_nat: {
 		args: { fullcone: true },
 		call: function(req) {
-			let v = req.args.fullcone ? '1' : '0';
-			system(`uci set firewall.@defaults[0].sr7410_fullcone='${v}' && uci commit firewall && /usr/sbin/sr7410-fullcone-apply`);
-			return { ok: true };
+			return nat_command(req.args.fullcone ? 'set 1' : 'set 0');
 		}
 	},
 
@@ -89,34 +154,17 @@ const methods = {
 
 	usb_status: {
 		call: function() {
-			let devs = [];
-			let targets = filter(glob('/dev/sd*') || [], (name) => match(name, /^\/dev\/sd[a-z][0-9]*$/));
-			let blks = length(targets) ? sh_out('blkid ' + join(' ', targets) + ' 2>/dev/null || true') : '';
-			for (let line in split(blks, '\n')) {
-				if (!line) continue;
-				let dm = match(line, /^(\/dev\/sd[a-z][0-9]*):/);
-				if (!dm) continue;
-				let dev = dm[1];
-				let tm = match(line, /TYPE="([^"]+)"/);
-				let lm = match(line, /LABEL="([^"]+)"/);
-				let mnt = sh_out(`awk '$1=="${dev}"{print $2; exit}' /proc/mounts`);
-				let sz = mnt ? sh_out(`df -h "${mnt}" | awk 'NR==2{print $2" (已用 "$3", 可用 "$4")"}'`) : '';
-				push(devs, {
-					device: dev,
-					fstype: tm ? tm[1] : 'unknown',
-					label: lm ? lm[1] : '',
-					mountpoint: mnt,
-					usage: sz
-				});
-			}
+			let status = usb_command('status');
 			let smb_run = sh_out("pidof ksmbd.mountd >/dev/null && echo 1 || echo 0") == '1';
 			let ftp_run = sh_out("pidof vsftpd >/dev/null && echo 1 || echo 0") == '1';
 			let uci = cursor();
 			let smb_name = uci.get('ksmbd', 'sr7410_usb', 'name') || 'SR7410-USB';
 			let smb_path = uci.get('ksmbd', 'sr7410_usb', 'path') || '/mnt';
 			let smb_ro   = (uci.get('ksmbd', 'sr7410_usb', 'read_only') || 'no') == 'yes';
+			let lan_ip = uci.get('network', 'lan', 'ipaddr') || sh_out("ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@[\"ipv4-address\"][0].address' 2>/dev/null || true");
 			return {
-				devices: devs,
+				...status,
+				lan_ip: lan_ip,
 				samba_running: smb_run,
 				samba_name: smb_name,
 				samba_path: smb_path,
@@ -129,45 +177,47 @@ const methods = {
 	usb_action: {
 		args: { action: 'string', device: 'string' },
 		call: function(req) {
-			let dev = req.args.device || '';
-			if (!match(dev, /^\/dev\/sd[a-z][0-9]*$/))
-				return { ok: false, error: '非法设备名' };
-			let name = replace(dev, '/dev/', '');
-			if (req.args.action == 'mount') {
-				system(`mkdir -p /mnt/${name} && mount ${dev} /mnt/${name} 2>/dev/null || mount -o iocharset=utf8 ${dev} /mnt/${name}`);
-			} else if (req.args.action == 'umount') {
-				system(`sync && umount ${dev}`);
-			}
-			return { ok: true };
+			return usb_command(req.args.action, req.args.device);
 		}
 	},
 
 	set_samba: {
 		args: { enabled: true, name: 'string', path: 'string', readonly: true },
 		call: function(req) {
-			let nm = replace(req.args.name || 'SR7410-USB', /[^a-zA-Z0-9_-]/g, '');
-			let pth = req.args.path || '/mnt';
-			let ro = req.args.readonly ? 'yes' : 'no';
+			let result;
 			if (req.args.enabled) {
-				system(`modprobe ksmbd 2>/dev/null || true`);
-				system(`uci set ksmbd.sr7410_usb=sambashare; uci set ksmbd.sr7410_usb.name='${nm}'; uci set ksmbd.sr7410_usb.path='${pth}'; uci set ksmbd.sr7410_usb.read_only='${ro}'; uci set ksmbd.sr7410_usb.guest_ok='yes'; uci set ksmbd.sr7410_usb.create_mask='0666'; uci set ksmbd.sr7410_usb.dir_mask='0777'; uci commit ksmbd; /etc/init.d/ksmbd enable; /etc/init.d/ksmbd restart`);
+				let nm = req.args.name || 'SR7410-USB';
+				let pth = req.args.path || '/mnt';
+				if (!match(nm, /^[a-zA-Z0-9_-]{1,64}$/)) return { ok: false, error: '共享名称只允许字母、数字、下划线和横线' };
+				if ((pth != '/mnt' && index(pth, '/mnt/') != 0) || index(split(pth, '/'), '..') >= 0 || match(pth, /[[:cntrl:]]/) || index(pth, '\x00') >= 0)
+					return { ok: false, error: '共享目录必须位于 /mnt 内，不能包含上级路径或控制字符' };
+				if (sh_out('uci changes ksmbd')) return { ok: false, error: '存在未提交的共享配置，拒绝覆盖' };
+				let ro = req.args.readonly ? 'yes' : 'no';
+				let settings = `uci set ksmbd.sr7410_usb=sambashare && uci set ${shell_quote('ksmbd.sr7410_usb.name=' + nm)} && uci set ${shell_quote('ksmbd.sr7410_usb.path=' + pth)} && uci set ksmbd.sr7410_usb.read_only=${ro} && uci set ksmbd.sr7410_usb.guest_ok=yes && uci set ksmbd.sr7410_usb.create_mask=0666 && uci set ksmbd.sr7410_usb.dir_mask=0777 && uci commit ksmbd`;
+				result = service_command(`modprobe ksmbd && { ${settings}; } || { uci revert ksmbd.sr7410_usb; exit 1; }; /etc/init.d/ksmbd enable && /etc/init.d/ksmbd restart`);
 			} else {
-				system(`/etc/init.d/ksmbd stop 2>/dev/null; /etc/init.d/ksmbd disable 2>/dev/null || true`);
+				result = service_command('/etc/init.d/ksmbd stop && /etc/init.d/ksmbd disable');
 			}
-			return { ok: true };
+			if (result.ok && !wait_service_state('ksmbd.mountd', !!req.args.enabled))
+				return { ok: false, error: '共享配置命令已执行，但服务状态尚未确认' };
+			return result;
 		}
 	},
 
 	set_ftp: {
 		args: { enabled: true },
 		call: function(req) {
+			let result;
 			if (req.args.enabled) {
-				writefile('/etc/vsftpd.conf', "background=YES\nlisten=YES\nanonymous_enable=YES\nlocal_enable=YES\nwrite_enable=YES\nlocal_umask=022\nanon_root=/mnt\nlocal_root=/mnt\ncheck_shell=NO\n");
-				system(`/etc/init.d/vsftpd enable 2>/dev/null; /etc/init.d/vsftpd restart 2>/dev/null || vsftpd /etc/vsftpd.conf`);
+				if (!writefile('/etc/vsftpd.conf', "background=YES\nlisten=YES\nanonymous_enable=YES\nlocal_enable=YES\nwrite_enable=YES\nlocal_umask=022\nanon_root=/mnt\nlocal_root=/mnt\ncheck_shell=NO\n"))
+					return { ok: false, error: '无法写入 FTP 配置' };
+				result = service_command('/etc/init.d/vsftpd enable && /etc/init.d/vsftpd restart');
 			} else {
-				system(`/etc/init.d/vsftpd stop 2>/dev/null; /etc/init.d/vsftpd disable 2>/dev/null; killall vsftpd 2>/dev/null || true`);
+				result = service_command('/etc/init.d/vsftpd stop && /etc/init.d/vsftpd disable');
 			}
-			return { ok: true };
+			if (result.ok && !wait_service_state('vsftpd', !!req.args.enabled))
+				return { ok: false, error: 'FTP 配置命令已执行，但服务状态尚未确认' };
+			return result;
 		}
 	},
 

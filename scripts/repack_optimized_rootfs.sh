@@ -33,6 +33,43 @@ network = (root/'etc/config/network').read_text()
 assert "option proto 'dhcp'" in network and 'username' not in network and 'password' not in network
 wireless = (root/'etc/config/wireless').read_text()
 assert "option ssid 'SR7410-5G'" in wireless and "option ssid 'SR7410-2.4G'" in wireless
+assert all(line.strip() == "option macaddr 'random'" for line in wireless.splitlines() if 'macaddr' in line), 'Fixed MAC address in public wireless config'
+assert "list interface_name 'sr7410.lan'" in (root/'etc/config/dhcp').read_text()
+dhcp = (root/'etc/config/dhcp').read_text()
+assert '/sr7410.lan/192.168.5.1' not in dhcp
+assert 'dhcp_option' not in dhcp
+assert "option force '1'" not in dhcp
+assert not (root/'etc/sr7410-wifi-mac.seed').exists(), 'Private fallback MAC seed in public rootfs'
+assert not (root/'etc/nftables.d/95-sr7410-fullcone.nft').exists(), 'Legacy Fullcone in core nft glob'
+assert (root/'etc/rc.d/S18sr7410-nat').is_symlink()
+assert (root/'etc/rc.d/S18sr7410-nat').readlink() == Path('../init.d/sr7410-nat')
+assert 'START=18' in (root/'etc/init.d/sr7410-nat').read_text()
+assert (root/'etc/rc.d/S18sr7410-usb').is_symlink()
+assert (root/'etc/rc.d/S18sr7410-usb').readlink() == Path('../init.d/sr7410-usb')
+assert (root/'etc/rc.d/S19sr7410-wifi-mac').is_symlink()
+assert (root/'etc/rc.d/S19sr7410-wifi-mac').readlink() == Path('../init.d/sr7410-wifi-mac')
+assert 'sr7410_fullcone' in (root/'usr/share/firewall4/templates/ruleset.uc').read_text()
+for rel, elf_class in (
+    ('usr/sbin/sr7410-ledgpio', 2),
+    ('usr/sbin/sr7410-webflash', 2),
+    ('usr/lib/zte-mesh/root/lib/libzte_agent_mm.so', 1),
+    ('usr/lib/zte-mesh/root/bin/db-engine-probe', 1),
+):
+    target = root/rel
+    assert target.is_file() and target.stat().st_mode & 0o111, f'Missing or non-executable binary: {rel}'
+    head = target.read_bytes()[:5]
+    assert head[:4] == b'\x7fELF' and head[4] == elf_class, f'Unexpected ELF header for {rel}'
+for ko_name in (
+    'exfat.ko', 'fat.ko', 'ksmbd.ko', 'nft_fullcone.ko',
+    'nls_cp437.ko', 'nls_cp936.ko', 'nls_iso8859-1.ko',
+    'nls_ucs2_utils.ko', 'nls_utf8.ko', 'ntfs3.ko', 'vfat.ko',
+    'sr7410_bfw.ko',
+):
+    ko = root/'lib/modules/6.18.38+'/ko_name
+    assert ko.is_file() and (ko.stat().st_mode & 0o777) == 0o644, f'Missing or bad mode on kmod: {ko_name}'
+    raw = ko.read_bytes()
+    assert raw[:5] == b'\x7fELF\x02', f'Unexpected ELF64 header on kmod: {ko_name}'
+    assert b'vermagic=6.18.38+ SMP mod_unload aarch64\x00' in raw, f'Unexpected vermagic on kmod: {ko_name}'
 shadow = root/'etc/shadow'
 if shadow.exists():
     for line in shadow.read_text().splitlines():
@@ -60,14 +97,14 @@ data = (work/'root.squashfs').read_bytes()
 assert data[:4] == b'hsqs'
 assert struct.unpack_from('<I', data, 12)[0] == 524288
 padded = data + b'\xff' * (-len(data) % 0x20000)
-assert len(padded) <= 0x3840000
-(work/'B-root-V5R17-Opt.bin').write_bytes(padded)
+assert len(padded) <= 0x3540000
+(work/'B-root-V5R20-Mesh-Fix.bin').write_bytes(padded)
 manifest = {'rootfs_size':len(padded),'rootfs_sha256':hashlib.sha256(padded).hexdigest(),
             'squashfs_size':len(data),'squashfs_block_size':524288,'compression':'xz',
-            'profile':'7B4','kernel_build':2258,'privacy_checked':True}
+            'profiles':['6B3','7B4'],'version':'V5R20-Mesh-Fix','kernel_build':2258,'privacy_checked':True}
 (work/'root-build.json').write_text(json.dumps(manifest,indent=2))
 print(json.dumps(manifest))
 PY
 printf 'ROOT_BUILD_OK\n' >"$WORK/complete"
 chmod 0755 "$WORK"
-chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R17-Opt.bin,complete}
+chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R20-Mesh-Fix.bin,complete}

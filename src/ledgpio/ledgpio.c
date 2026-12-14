@@ -13,6 +13,20 @@
 #include <stdlib.h>
 #include <time.h>
 #include <errno.h>
+#include "../mesh-led/led-control-io.h"
+
+static int publish_observation(const char *state, unsigned long long bits, unsigned long long readback)
+{
+    char applied[96], text[192];
+    struct led_observation observation = { .bits = (unsigned)bits, .readback = (unsigned)readback,
+                                           .pid = (long)getpid() };
+    if (!led_control_ready()) { unlink(LED_CONTROL_DIR "/observed"); return 0; }
+    if (led_read_file(LED_CONTROL_DIR "/applied", applied, sizeof(applied), 0) ||
+        led_parse_request(applied, &observation.request)) return -1;
+    snprintf(observation.state, sizeof(observation.state), "%s", state);
+    if (led_format_observation(text, sizeof(text), &observation)) return -1;
+    return led_write_file(LED_CONTROL_DIR "/observed", text);
+}
 
 static volatile sig_atomic_t stopped;
 static void stop(int sig) { (void)sig; stopped = 1; }
@@ -81,10 +95,12 @@ int main(int argc, char **argv) {
         if (ioctl(req.fd, GPIO_V2_LINE_GET_VALUES_IOCTL, &observed) || observed.bits != v.bits) {
             fprintf(stderr, "GPIO readback mismatch\n"); rc = 11; break;
         }
+        if (publish_observation(state, v.bits, observed.bits)) unlink(LED_CONTROL_DIR "/observed");
         if (strcmp(state, prior)) { printf("STATE %s logical=%llu readback=%llu\n", state, v.bits, observed.bits); fflush(stdout); snprintf(prior,sizeof(prior),"%s",state); }
         struct timespec delay = {.tv_sec = 0, .tv_nsec = 500000000};
         while (nanosleep(&delay, &delay) && errno == EINTR && !stopped) {}
     }
+    unlink(LED_CONTROL_DIR "/observed");
     memset(&cfg, 0, sizeof(cfg));
     cfg.num_attrs = 3;
     for (unsigned i = 0; i < 2; i++) {

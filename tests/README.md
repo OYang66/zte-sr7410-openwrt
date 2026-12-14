@@ -1,12 +1,31 @@
-# 优化源码回归测试
+# 优化源码回归测试说明
 
-这些测试针对实际源码，不是只检查字符串是否出现。
+本目录包含面向实际源码（而非仅字符串检查）的自动化回归测试套件，涵盖 LuCI UI、RPC、运行时脚本、C 编解码与固件打包校验。
 
-- `test_ui_optimization.cjs`：Node 内置测试框架和 VM，27 项 Wi-Fi/测速/首页/Mesh 回归；没有外部依赖，不访问路由器。
-- `test_service_optimization.py`：Python 标准库与 Bash，33 项启动/守护/多 WAN/清理回归。所有运行路径重写到临时目录，命令使用桩；Windows 上完整运行约八分钟。
-- `test_fit_validation.py`：需要 Python `cryptography`，9 项 AES/FIT 正负测试。缺少依赖会失败，不会静默跳过。
-- `verify_optimized_firmware.py`：需要 Python `cryptography`，输入含配套三个分段和 SR74WEB1 文件的目录，只读校验 7B4 几何、CRC32、加密 FIT SHA-256 和 Web 载荷。
+## 1. LuCI 前端 UI 回归测试（Node 内置测试框架）
 
-2026-12-11 本轮结果：页面 27/27、服务 33/33、FIT 9/9 通过；另外在路由器原生解释器中完成编译检查、USB 查询范围及模拟测速独占锁测试。设备上的真实测速未启动，未做重启或刷机试验。
+运行全部前端单元测试：
 
-构建脚本 `scripts/repack_optimized_rootfs.sh` 必须在 Linux 中以具有 rootfs 文件所有权操作权限的身份运行，传入已核验的 #2258 基准 RootFS 和不存在的新工作目录。它不会操作路由器，也不包含刷写命令。
+```bash
+node --test tests/test_*.cjs
+```
+
+- `test_mesh_ui.cjs`（60 项）：ZTE EasyMesh 中文 SSID、实际型号展示、陈旧/离线节点门禁、子路由指示灯状态新鲜度与真实经过时间验证。
+- `test_ui_optimization.cjs`（27 项）：Wi-Fi 高级特性、满速测速、首页硬件诊断延后加载与 Mesh 降级回归。
+- `test_usb_ui.cjs`（21 项）：USB 设备列表、任务提交/轮询/超时锁、Samba/FTP 错误传播与动态 LAN 地址回显。
+- `test_nat_ui.cjs`（9 项）：全锥 NAT 真实状态反馈、失败回退显示、防重复提交与状态刷新。
+- `test_flash_ui.cjs`（1 项）：合并后的「系统 → 备份与升级」页面渲染、默认保留本机配置勾选、GitHub 在线检测与原生备份区完整保留回归。
+
+## 2. 后端运行时 / RPC / C 编解码测试
+
+- `test_mesh_runtime.py`、`test_mesh_rpc.py`、`test_status_led.py`、`test_mesh_utf8.py`：Mesh 初始化/回程/中文校验/RPC 与从节点 LAN 状态灯回归。
+- `test_nat_runtime.sh`、`test_nat_rpc.sh`：Fullcone NAT 启动隔离、多 WAN 拦截、光猫管理口（`defaultroute='0'`）放行、fw4 管道错误传播与有界锁回归。
+- `test_usb_runtime.sh`、`test_usb_rpc.sh`、`test_usb_bootstrap.sh`：USB 挂载/卸载锁（含 `/var -> /tmp` 软链规范化）、`vfat` UTF-8 选项、共享服务配置与 S18 恢复迁移回归。
+- `test_runtime_defaults.sh`：V5R18 自动 DNS/DHCP 与每机派生无线 MAC 回归。
+- `test_service_optimization.py` & `test_fit_validation.py`：服务守护、多拨与 AES-FIT 加密结构校验回归。
+- `mesh_led_codec.c`、`mesh_led_agent_fixture.c`、`mesh_led_gpio_fixture.c`、`mesh_utf8_codec.c`：C 语言编解码与 GPIO/Agent 桩回归夹具。
+
+## 3. 本地预览与打包校验
+
+- `nat_preview_server.cjs` / `usb_preview_server.cjs`：纯本地模拟 RPC 预览页，不连接真实路由器。
+- `scripts/apply_overlay.sh` & `scripts/repack_optimized_rootfs.sh`：RootFS 叠加权限/语法门禁、隐私脱敏断言与 ELF/`vermagic` 校验。

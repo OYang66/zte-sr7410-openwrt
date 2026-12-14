@@ -1,21 +1,326 @@
 #!/bin/sh
-# SR7410 FullCone NAT (RFC 3489 NAT1) applier for firewall4
-MODE="$(uci -q get firewall.@defaults[0].sr7410_fullcone || echo 0)"
-NFT_INC="/etc/nftables.d/95-sr7410-fullcone.nft"
+# SPDX-License-Identifier: GPL-2.0-only
+# Fullcone must never be part of fw4's core startup transaction.
+. /usr/share/libubox/jshn.sh
+. /lib/functions.sh
 
-if [ "$MODE" = "1" ]; then
-    modprobe nft_fullcone 2>/dev/null || insmod /lib/modules/$(uname -r)/nft_fullcone.ko 2>/dev/null || true
-    if lsmod | grep -q '^nft_fullcone'; then
-        cat > "$NFT_INC" << 'EOF'
-# SR7410 FullCone NAT (NAT1) rule injected into firewall4
-chain srcnat_wan {
-    meta nfproto ipv4 fullcone comment "!sr7410: FullCone NAT4"
+RUN=/var/run/sr7410-nat
+LEGACY=/etc/nftables.d/95-sr7410-fullcone.nft
+BACKUP=/etc/sr7410-nat-backup
+SELF=/usr/sbin/sr7410-fullcone-apply
+mkdir -p "$RUN" || exit 1
+umask 077
+
+requested() {
+    [ "$(uci -q get 'firewall.@defaults[0].sr7410_fullcone')" = 1 ]
 }
-EOF
-    else
-        rm -f "$NFT_INC"
+
+active() {
+    owned_table &&
+    nft list chain ip sr7410_fullcone prerouting 2>/dev/null | grep -q 'fullcone comment "!sr7410: Fullcone input"' &&
+    nft list chain ip sr7410_fullcone postrouting 2>/dev/null | grep -q 'fullcone comment "!sr7410: Fullcone output"' &&
+    nft list chain inet fw4 forward_wan 2>/dev/null | grep -q 'accept comment "!sr7410: Fullcone DNAT"'
+}
+
+owned_table() {
+    nft list table ip sr7410_fullcone 2>/dev/null | grep -q 'comment "!sr7410: Fullcone managed"'
+}
+
+present_rules() {
+    nft list table ip sr7410_fullcone >/dev/null 2>&1
+}
+
+record() {
+    local tmp
+    tmp="$(mktemp "$RUN/state.XXXXXX")" || return 1
+    json_init
+    json_add_string phase "$1"
+    json_add_string error "$2"
+    json_dump > "$tmp" && mv -f "$tmp" "$RUN/state.json" || { rm -f "$tmp"; return 1; }
+    [ -z "$2" ] || logger -t sr7410-nat "$1: $2"
+}
+
+status() {
+    local wanted=0 running=0 present=0 core=0 ft=0 hw=0 phase error
+    requested && wanted=1
+    active && running=1
+    present_rules && present=1
+    nft list chain inet fw4 srcnat_wan 2>/dev/null | grep -Eq 'masquerade|snat ' && core=1
+    if nft list flowtable inet fw4 ft > "$RUN/flowtable.$$" 2>/dev/null && nft list chain inet fw4 forward 2>/dev/null | grep -Eq 'flow (add|offload) @ft'; then
+        ft=1
+        grep -q 'flags offload' "$RUN/flowtable.$$" && hw=1
     fi
-else
-    rm -f "$NFT_INC"
-fi
-/etc/init.d/firewall reload >/dev/null 2>&1 || true
+    rm -f "$RUN/flowtable.$$"
+    if [ -s "$RUN/state.json" ]; then
+        json_load "$(cat "$RUN/state.json")"
+        json_get_var phase phase
+        json_get_var error error
+    fi
+    if [ "$core" = 0 ]; then
+        phase=error
+        error='标准 WAN NAT 规则未运行；请检查防火墙日志。'
+    elif [ "$wanted" = 1 ] && [ "$running" = 1 ]; then
+        if [ -n "$error" ]; then
+            phase=error
+        else
+            phase=active
+        fi
+    elif [ "$wanted" = 1 ] && [ "$present" = 1 ]; then
+        phase=error
+        [ -n "$error" ] || error='Fullcone 运行规则不完整，未确认标准 NAT 回退。'
+    elif [ "$wanted" = 1 ]; then
+        [ "$phase" = fallback ] || [ "$phase" = error ] || phase=pending
+    elif [ "$present" = 1 ]; then
+        phase=error
+        error='选择已关闭，但旧 Fullcone 规则仍在运行。'
+    elif [ "$phase" != error ]; then
+        phase=standard
+        error=
+    fi
+    json_init
+    json_add_boolean fullcone "$wanted"
+    json_add_boolean fullcone_active "$running"
+    [ -d /sys/module/nft_fullcone ] && json_add_boolean fullcone_mod 1 || json_add_boolean fullcone_mod 0
+    json_add_boolean nat_core_active "$core"
+    json_add_string nat_phase "$phase"
+    json_add_string nat_error "$error"
+    [ "$(uci -q get 'firewall.@defaults[0].flow_offloading')" = 1 ] && json_add_boolean flow_configured 1 || json_add_boolean flow_configured 0
+    json_add_boolean flow_active "$ft"
+    json_add_boolean flow_hw_active "$hw"
+    json_dump
+}
+
+prepare() {
+    local section path hash key value changed=0
+    [ -z "$(uci changes firewall)" ] || { record error '存在未提交的防火墙改动，拒绝覆盖。'; return 1; }
+    if [ -e "$LEGACY" ] || [ -L "$LEGACY" ]; then
+        [ ! -L "$LEGACY" ] && grep -q '^# SR7410 FullCone NAT (NAT1) rule injected into firewall4$' "$LEGACY" || {
+            record error '旧 Fullcone include 不是项目生成的普通文件，未自动移走。'
+            return 1
+        }
+        mkdir -p "$BACKUP" && chmod 700 "$BACKUP" || return 1
+        hash="$(sha256sum "$LEGACY" | cut -c1-16)"
+        cp -p "$LEGACY" "$BACKUP/$hash.nft.disabled" && chmod 600 "$BACKUP/$hash.nft.disabled" && rm -f "$LEGACY" || return 1
+    fi
+    section="$(uci -q get firewall.sr7410_nat_restore)"
+    path="$(uci -q get firewall.sr7410_nat_restore.path)"
+    if [ -n "$section" ] && { [ "$section" != include ] || [ "$path" != "$SELF" ]; }; then
+        record error 'sr7410_nat_restore 配置名被其他功能占用，未覆盖。'
+        return 1
+    fi
+    for entry in "sr7410_nat_restore=include" "sr7410_nat_restore.type=script" "sr7410_nat_restore.path=$SELF" "sr7410_nat_restore.fw4_compatible=1" "sr7410_nat_restore.enabled=1"; do
+        key="${entry%%=*}"; value="${entry#*=}"
+        [ "$(uci -q get "firewall.$key")" = "$value" ] && continue
+        uci set "firewall.$entry" || { uci -q revert firewall; return 1; }
+        changed=1
+    done
+    if [ "$changed" = 1 ] && ! uci commit firewall; then
+        uci -q revert firewall
+        record error '安装启动恢复 include 时提交配置失败。'
+        return 1
+    fi
+}
+
+remove_rules() {
+    local file="$RUN/remove.nft"
+    remove_rules_commands > "$file" 2> "$RUN/nft-error" || return 1
+    [ ! -s "$file" ] || nft -f "$file" 2> "$RUN/nft-error"
+}
+
+fallback() {
+    if ! remove_rules; then
+        record error "Fullcone 回退失败：$(cat "$RUN/nft-error")"
+        return 1
+    fi
+    record "$1" "$2"
+    return 1
+}
+
+check_zone_network() {
+    local data dev address
+    data="$(ubus call "network.interface.$1" status 2>/dev/null)"
+    [ "$(printf '%s' "$data" | jsonfilter -e '@.up' 2>/dev/null)" = true ] || return 0
+    address="$(printf '%s' "$data" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)"
+    [ -n "$address" ] || return 0
+    dev="$(printf '%s' "$data" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+    if [ "$dev" = "$expected_dev" ] && [ "$address" = "$expected_address" ]; then
+        return 0
+    fi
+    # Ignore non-default-route auxiliary interfaces in wan zone (e.g. bridged optical modem management)
+    if [ "$(uci -q get "network.$1.defaultroute")" = 0 ] &&
+        [ -z "$(printf '%s' "$data" | jsonfilter -e '@.route[@.target="0.0.0.0" && @.mask=0]' 2>/dev/null)" ]; then
+        return 0
+    fi
+    zone_restricted=1
+}
+
+check_wan_zone() {
+    local name masq source destination devices device networks network
+    config_get name "$1" name
+    [ "$name" = wan ] || return 0
+    zone_count=$((zone_count + 1))
+    config_get masq "$1" masq
+    config_get source "$1" masq_src
+    config_get destination "$1" masq_dest
+    config_get devices "$1" device
+    [ "$masq" = 1 ] && [ -z "$source$destination" ] || zone_restricted=1
+    for device in $devices; do
+        [ "$device" = "$expected_dev" ] || zone_restricted=1
+    done
+    config_get networks "$1" network
+    for network in $networks; do
+        check_zone_network "$network"
+    done
+}
+
+validate_wan_zone() {
+    local expected_dev="$1" expected_address="$2" zone_count=0 zone_restricted=0
+    config_load firewall || return 1
+    config_foreach check_wan_zone zone
+    [ "$zone_count" = 1 ] && [ "$zone_restricted" = 0 ]
+}
+
+apply_rules() {
+    local wan dev file="$RUN/candidate.nft"
+    if ! requested; then
+        remove_rules || { record error '无法清理旧 Fullcone 规则。'; return 1; }
+        record standard ''
+        return 0
+    fi
+    nft list chain inet fw4 srcnat_wan 2>/dev/null | grep -Eq 'masquerade|snat ' && nft list chain inet fw4 forward_wan >/dev/null 2>&1 || {
+        fallback pending '标准 WAN NAT 尚未准备好，等待防火墙/WAN 事件重试。'
+        return 1
+    }
+    wan="$(ubus call network.interface.wan status 2>/dev/null)"
+    dev="$(printf '%s' "$wan" | jsonfilter -e '@.l3_device' 2>/dev/null)"
+    [ "$(printf '%s' "$wan" | jsonfilter -e '@.up' 2>/dev/null)" = true ] &&
+        [ -n "$(printf '%s' "$wan" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" ] || {
+        fallback pending 'WAN IPv4 尚未就绪，暂用标准 NAT，接口就绪后自动重试。'
+        return 1
+    }
+    printf '%s\n' "$dev" | grep -Eq '^[a-zA-Z0-9_.:-]{1,15}$' && [ "$dev" != lo ] || {
+        fallback fallback 'WAN 设备名无效，未生成 Fullcone 规则。'
+        return 1
+    }
+    nft list chain inet fw4 srcnat 2>/dev/null | grep -F "\"$dev\"" | grep -q 'jump srcnat_wan' || {
+        fallback fallback 'WAN 设备未匹配标准 WAN NAT 区域，未应用 Fullcone。'
+        return 1
+    }
+    if ! validate_wan_zone "$dev" "$(printf '%s' "$wan" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)"; then
+        fallback fallback '存在多 WAN 或 masquerade 范围限制，维持标准 NAT；当前 Fullcone 仅支持无范围限制的主 WAN。'
+        return 1
+    fi
+    if { nft list chain inet fw4 srcnat 2>/dev/null; nft list chain inet fw4 srcnat_wan 2>/dev/null; } | grep -Eq '(^|[[:space:]])snat[[:space:]]'; then
+        fallback fallback '存在自定义 SNAT，维持标准规则以免覆盖其策略。'
+        return 1
+    fi
+    if [ ! -d /sys/module/nft_fullcone ]; then
+        modprobe nft_fullcone 2> "$RUN/module-error" || insmod "/lib/modules/$(uname -r)/nft_fullcone.ko" 2>> "$RUN/module-error"
+    fi
+    [ -d /sys/module/nft_fullcone ] || {
+        fallback fallback "nft_fullcone 加载失败：$(cat "$RUN/module-error")"
+        return 1
+    }
+    # The module registers IPv4, not inet expressions; both tables change atomically.
+    if ! remove_rules_commands > "$file" 2> "$RUN/nft-error"; then
+        record error "Fullcone 表清理检查失败：$(cat "$RUN/nft-error")"
+        return 1
+    fi
+    cat >> "$file" <<EOF
+add table ip sr7410_fullcone { comment "!sr7410: Fullcone managed"; }
+add chain ip sr7410_fullcone prerouting { type nat hook prerouting priority -99; policy accept; }
+add chain ip sr7410_fullcone postrouting { type nat hook postrouting priority 99; policy accept; }
+add rule ip sr7410_fullcone prerouting iifname "$dev" meta l4proto udp fullcone comment "!sr7410: Fullcone input"
+add rule ip sr7410_fullcone postrouting oifname "$dev" meta l4proto udp fullcone comment "!sr7410: Fullcone output"
+EOF
+    if ! nft -c -f "$file" 2> "$RUN/nft-error"; then
+        fallback fallback "Fullcone 规则校验失败：$(cat "$RUN/nft-error")"
+        return 1
+    fi
+    if ! nft -f "$file" 2> "$RUN/nft-error"; then
+        fallback fallback "Fullcone 规则应用失败：$(cat "$RUN/nft-error")"
+        return 1
+    fi
+    active || { fallback fallback 'Fullcone 应用后运行规则不完整。'; return 1; }
+    record active ''
+}
+
+remove_rules_commands() {
+    if nft list table ip sr7410_fullcone > "$RUN/table.nft" 2>/dev/null; then
+        grep -q 'comment "!sr7410: Fullcone managed"' "$RUN/table.nft" || {
+            printf 'Fullcone table name is occupied by unowned rules\n' >&2
+            return 1
+        }
+        printf 'delete table ip sr7410_fullcone\n'
+    fi
+}
+
+acquire_apply_lock() {
+    local tries=0
+    while ! flock -n 9; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 15 ] || return 1
+        sleep 1
+    done
+}
+
+restore_mode() {
+    local had="$1" prev="$2"
+    if [ "$had" = 1 ]; then
+        uci set "firewall.@defaults[0].sr7410_fullcone=$prev" && uci commit firewall || uci -q revert firewall
+    else
+        uci -q delete 'firewall.@defaults[0].sr7410_fullcone' && uci commit firewall || uci -q revert firewall
+    fi
+}
+
+set_mode() {
+    local value="$1" prev='' had_prev=0
+    case "$value" in 0|1) ;; *) record error '非法 NAT 选择。'; return 1;; esac
+    (acquire_apply_lock || { record error '等待 NAT 锁超时，请稍后重试。'; exit 1; }; prepare) 9> "$RUN/apply.lock" || return 1
+    if prev="$(uci -q get 'firewall.@defaults[0].sr7410_fullcone')"; then
+        had_prev=1
+    fi
+    uci set "firewall.@defaults[0].sr7410_fullcone=$value" && uci commit firewall || {
+        uci -q revert firewall
+        record error 'NAT 选择提交失败，未重载防火墙。'
+        return 1
+    }
+    if ! fw4 check > "$RUN/fw4-check.log" 2>&1; then
+        restore_mode "$had_prev" "$prev"
+        record error "标准防火墙校验失败，已回滚配置并保留现有运行规则：$(cat "$RUN/fw4-check.log")"
+        return 1
+    fi
+    if ! /etc/init.d/firewall reload > "$RUN/fw4-reload.log" 2>&1; then
+        record error "标准防火墙重载失败：$(cat "$RUN/fw4-reload.log")"
+        return 1
+    fi
+    # The reload has already invoked the non-recursive script include.
+    local phase="$(status | jsonfilter -e '@.nat_phase')"
+    if [ "$value" = 1 ]; then
+        [ "$phase" = active ] && active
+    else
+        [ "$phase" = standard ] && ! present_rules
+    fi
+}
+
+case "${1:-apply}" in
+    status) status ;;
+    prepare)
+        (acquire_apply_lock || exit 1; prepare) 9> "$RUN/apply.lock"
+        ;;
+    apply)
+        # A Fullcone failure must not make a successfully loaded core firewall fail.
+        (acquire_apply_lock || { record error '等待 NAT 锁超时，未能应用 Fullcone 规则。'; exit 1; }; apply_rules) 9> "$RUN/apply.lock"
+        exit 0
+        ;;
+    set)
+        (flock -n 9 || { record error '另一项 NAT 保存正在执行，请稍后重试。'; exit 1; }; set_mode "$2") 9> "$RUN/save.lock"
+        rc=$?
+        output="$(status)"
+        json_load "$output"
+        [ "$rc" = 0 ] && json_add_boolean ok 1 || json_add_boolean ok 0
+        json_dump
+        exit "$rc"
+        ;;
+    *) exit 2 ;;
+esac

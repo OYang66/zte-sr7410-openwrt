@@ -25,6 +25,7 @@ config interface 'lan'
 config interface 'wan'
 	option device 'eth0'
 	option proto 'dhcp'
+	option peerdns '1'
 	option multipath 'off'
 
 config interface 'wan6'

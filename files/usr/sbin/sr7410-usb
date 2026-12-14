@@ -1,0 +1,285 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+. /usr/share/libubox/jshn.sh
+
+RUN=/var/run/sr7410-usb
+SYS=/sys/class/block
+DEV=/dev
+MOUNTS=/proc/self/mountinfo
+SELF=/usr/sbin/sr7410-usb
+umask 077
+[ ! -L "$RUN" ] || exit 1
+mkdir -p "$RUN/cache" || exit 1
+
+field() { jsonfilter -s "$1" -e "@.$2" 2>/dev/null; }
+
+busy() { ! (flock -n 9) 9> "$RUN/work.lock"; }
+
+reply() {
+    json_init
+    json_add_boolean ok "$1"
+    json_add_boolean pending "$2"
+    json_add_string task_id "$3"
+    json_add_string error "$4"
+    json_dump
+}
+
+validate_device() {
+    NAME="${1##*/}"
+    printf '%s\n' "$NAME" | grep -Eq '^sd[a-z]+[0-9]*$' || return 1
+    [ "$1" = "$DEV/$NAME" ] && [ -b "$1" ] && [ ! -L "$1" ] || return 1
+    [ -r "$SYS/$NAME/dev" ] || return 1
+    SYSPATH="$(readlink -f "$SYS/$NAME")"
+    case "$SYSPATH" in */usb[0-9]*/*) ;; *) return 1;; esac
+    BASE="$(printf '%s' "$NAME" | sed 's/[0-9]*$//')"
+    DEVNO="$(cat "$SYS/$NAME/dev")"
+    printf '%s\n' "$DEVNO" | grep -Eq '^[0-9]+:[0-9]+$' || return 1
+    SIZE="$(cat "$SYS/$NAME/size" 2>/dev/null)"
+    SEQUENCE="$(cat "$SYS/$BASE/diskseq" 2>/dev/null)"
+    FINGERPRINT="$(printf '%s\n' "$SYSPATH/$DEVNO/$SIZE/$SEQUENCE" | sha256sum | cut -c1-64)"
+}
+
+mount_state() {
+    local id parent numbers root target rest
+    MOUNT_COUNT=0
+    MOUNTPOINT=
+    while read -r id parent numbers root target rest; do
+        [ "$numbers" = "$DEVNO" ] || continue
+        MOUNT_COUNT=$((MOUNT_COUNT + 1))
+        MOUNTPOINT="$(printf '%b' "$target")"
+    done < "$MOUNTS"
+}
+
+target_in_use() {
+    local id parent numbers root target rest
+    while read -r id parent numbers root target rest; do
+        case "$(printf '%b' "$target")" in "$1"|"$1"/*) return 0;; esac
+    done < "$MOUNTS"
+    return 1
+}
+
+has_partitions() {
+    [ ! -f "$SYS/$NAME/partition" ] || return 1
+    for path in "$SYS/$NAME"/"$NAME"[0-9]*; do
+        [ ! -f "$path/partition" ] || return 0
+    done
+    return 1
+}
+
+write_job() {
+    local temp
+    temp="$(mktemp "$RUN/job.XXXXXX")" || return 1
+    json_init
+    json_add_string task_id "$TASK"
+    json_add_string action "$ACTION"
+    json_add_string device "$DEVICE"
+    json_add_string phase "$1"
+    json_add_boolean ok "$2"
+    json_add_string error "$3"
+    json_dump > "$temp" && mv -f "$temp" "$RUN/job.json" || { rm -f "$temp"; return 1; }
+}
+
+write_cache() {
+    local temp
+    temp="$(mktemp "$RUN/cache/data.XXXXXX")" || return 1
+    json_init
+    json_add_string fingerprint "$FINGERPRINT"
+    json_add_string filesystem "$1"
+    json_add_string label "$2"
+    json_add_string error "$3"
+    json_dump > "$temp" && mv -f "$temp" "$RUN/cache/$NAME.json" || { rm -f "$temp"; return 1; }
+}
+
+child_running() {
+    kill -0 "$1" 2>/dev/null || return 1
+    if [ -r "/proc/$1/stat" ]; then
+        case "$(cat "/proc/$1/stat" 2>/dev/null)" in
+            *') Z '*) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+run_bounded() {
+    local limit="$1" child elapsed=0 rc
+    shift
+    "$@" > "$RUN/result.out" 2> "$RUN/result.err" &
+    child=$!
+    while child_running "$child" && [ "$elapsed" -lt "$limit" ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+    if child_running "$child"; then
+        # A blocked child inherits the lock; do not pretend that a deadline cancels I/O.
+        write_job timed_out 0 '磁盘操作超时，结果未知；底层任务结束前禁止重复操作或拔盘。'
+        wait "$child"
+        return 124
+    fi
+    wait "$child"
+    rc=$?
+    return "$rc"
+}
+
+error_output() { dd if="$RUN/result.err" bs=1024 count=4 2>/dev/null; }
+
+probe_device() {
+    local fingerprint="$FINGERPRINT" rc key value type='' label=''
+    run_bounded 5 blkid -p -o export -s TYPE -s LABEL -c /dev/null -- "$DEVICE"
+    rc=$?
+    validate_device "$DEVICE" && [ "$fingerprint" = "$FINGERPRINT" ] || {
+        ERROR='识别期间设备已移除或替换。'
+        return 1
+    }
+    if [ "$rc" != 0 ]; then
+        ERROR="文件系统识别失败（rc=$rc）：$(error_output)"
+        [ "$rc" != 124 ] || ERROR='识别超时；不继续尝试挂载，结果需重新核对。'
+        write_cache '' '' "$ERROR"
+        return 1
+    fi
+    while IFS='=' read -r key value; do
+        case "$key" in TYPE) type="$value";; LABEL) label="$value";; esac
+    done < "$RUN/result.out"
+    FILESYSTEM="$type"
+    write_cache "$type" "$label" '' || { ERROR='无法保存识别结果。'; return 1; }
+    [ -n "$type" ] || { ERROR='设备存在，但未识别到文件系统；未执行挂载。'; return 1; }
+}
+
+worker() {
+    local fingerprint target rc kind
+    case "$ACTION" in mount|umount|probe) ;; *) exit 1;; esac
+    [ "$(readlink "/proc/$$/fd/9")" = "$(readlink -f "$RUN/work.lock")" ] || exit 1
+    validate_device "$DEVICE" && [ "$ACCEPTED_FINGERPRINT" = "$FINGERPRINT" ] || { write_job failed 0 'USB 块设备已不存在、无效或在提交后被替换。'; return 1; }
+    fingerprint="$FINGERPRINT"
+    if [ "$ACTION" = probe ]; then
+        if probe_device; then write_job done 1 ''; else write_job failed 0 "$ERROR"; fi
+        return
+    fi
+    mount_state
+    if [ "$ACTION" = mount ]; then
+        if [ "$MOUNT_COUNT" -ne 0 ]; then
+            [ "$MOUNT_COUNT" = 1 ] && [ "$MOUNTPOINT" = "/mnt/$NAME" ] && { write_job done 1 ''; return; }
+            write_job failed 0 '设备已在其他位置或多处挂载，未覆盖现有挂载。'
+            return 1
+        fi
+        has_partitions && { write_job failed 0 '整盘包含分区，请选择分区设备。'; return 1; }
+        probe_device || { write_job failed 0 "$ERROR"; return 1; }
+        case "$FILESYSTEM" in
+            ntfs|ntfs3) kind=ntfs3 ;;
+            ext4|ext3|ext2|vfat|exfat) kind="$FILESYSTEM" ;;
+            *) write_job failed 0 "不支持的文件系统：$FILESYSTEM；未执行挂载。"; return 1 ;;
+        esac
+        target="/mnt/$NAME"
+        target_in_use "$target" && { write_job failed 0 '挂载点已被其他设备占用，未覆盖。'; return 1; }
+        [ ! -L /mnt ] && [ ! -L "$target" ] && mkdir -p "$target" || {
+            write_job failed 0 '挂载目录无效或无法创建。'
+            return 1
+        }
+        validate_device "$DEVICE" && [ "$fingerprint" = "$FINGERPRINT" ] || {
+            write_job failed 0 '设备在操作前已移除或替换。'; return 1
+        }
+        mount_state
+        [ "$MOUNT_COUNT" = 0 ] && ! target_in_use "$target" || { write_job failed 0 '设备或挂载点已被其他程序占用。'; return 1; }
+        if [ "$kind" = vfat ]; then
+            run_bounded 15 mount -i -t vfat -o iocharset=utf8 -- "$DEVICE" "$target"
+        else
+            run_bounded 15 mount -i -t "$kind" -- "$DEVICE" "$target"
+        fi
+    else
+        [ "$MOUNT_COUNT" != 0 ] || { write_job done 1 ''; return; }
+        [ "$MOUNT_COUNT" = 1 ] || { write_job failed 0 '设备有多个挂载点，请先处理其他挂载。'; return 1; }
+        case "$MOUNTPOINT" in /mnt/*) target="$MOUNTPOINT" ;; *) write_job failed 0 '拒绝卸载 /mnt 之外的系统挂载。'; return 1;; esac
+        # Recheck ownership immediately before umount; never force or lazily detach.
+        validate_device "$DEVICE" && [ "$fingerprint" = "$FINGERPRINT" ] || {
+            write_job failed 0 '设备在卸载前已移除或替换。'; return 1
+        }
+        mount_state
+        [ "$MOUNT_COUNT" = 1 ] && [ "$MOUNTPOINT" = "$target" ] || {
+            write_job failed 0 '挂载状态已被其他程序改变，未执行卸载。'; return 1
+        }
+        run_bounded 15 umount -- "$target"
+    fi
+    rc=$?
+    if [ "$rc" != 0 ]; then
+        ERROR="磁盘操作失败（rc=$rc）：$(error_output)"
+        [ "$rc" != 124 ] || ERROR='磁盘操作已超时，未确认成功；请核对挂载状态，不要直接拔盘。'
+        write_job failed 0 "$ERROR"
+        return 1
+    fi
+    validate_device "$DEVICE" && [ "$fingerprint" = "$FINGERPRINT" ] || {
+        write_job failed 0 '操作后设备已移除或替换，结果未确认。'; return 1
+    }
+    mount_state
+    if [ "$ACTION" = mount ]; then
+        [ "$MOUNT_COUNT" = 1 ] && [ "$MOUNTPOINT" = "$target" ] || { write_job failed 0 '命令返回成功，但挂载表未确认目标挂载。'; return 1; }
+    else
+        [ "$MOUNT_COUNT" = 0 ] || { write_job failed 0 '卸载后仍存在挂载，不能安全拔盘。'; return 1; }
+    fi
+    write_job done 1 ''
+}
+
+status() {
+    local cache fs label error raw phase key running=0
+    busy && running=1
+    json_init
+    json_add_boolean ok 1
+    json_add_array devices
+    for path in "$SYS"/sd*; do
+        [ -e "$path" ] || continue
+        validate_device "$DEV/${path##*/}" || continue
+        mount_state
+        fs=''; label=''; error=''
+        if [ -s "$RUN/cache/$NAME.json" ]; then
+            cache="$(cat "$RUN/cache/$NAME.json")"
+            if [ "$(field "$cache" fingerprint)" = "$FINGERPRINT" ]; then
+                fs="$(field "$cache" filesystem)"; label="$(field "$cache" label)"; error="$(field "$cache" error)"
+            fi
+        fi
+        json_add_object ''
+        json_add_string device "$DEV/$NAME"
+        json_add_string fstype "${fs:-unknown}"
+        json_add_string label "$label"
+        json_add_string mountpoint "$MOUNTPOINT"
+        json_add_int mount_count "$MOUNT_COUNT"
+        json_add_string size_sectors "$SIZE"
+        json_add_string usage ''
+        json_add_string probe_error "$error"
+        has_partitions && json_add_boolean has_partitions 1 || json_add_boolean has_partitions 0
+        json_close_object
+    done
+    json_close_array
+    json_add_boolean busy "$running"
+    json_add_object job
+    if [ -s "$RUN/job.json" ]; then
+        raw="$(cat "$RUN/job.json")"; phase="$(field "$raw" phase)"
+        error="$(field "$raw" error)"
+        if [ "$running" = 0 ] && { [ "$phase" = pending ] || [ "$phase" = timed_out ]; }; then
+            phase=failed; error='任务已中止或超时，结果未确认；请核对挂载状态。'
+        fi
+        for key in task_id action device; do json_add_string "$key" "$(field "$raw" "$key")"; done
+        json_add_string phase "$phase"
+        json_add_string error "$error"
+        [ "$phase" = done ] && json_add_boolean ok 1 || json_add_boolean ok 0
+    fi
+    json_add_boolean running "$running"
+    json_close_object
+    json_dump
+}
+
+start_action() {
+    case "$ACTION" in mount|umount|probe) ;; *) reply 0 0 '' '不支持的 USB 操作。'; return 1;; esac
+    validate_device "$DEVICE" || { reply 0 0 '' '设备不是有效的 USB 块设备。'; return 1; }
+    exec 9> "$RUN/work.lock"
+    flock -n 9 || { reply 0 0 '' '另一项 USB 操作仍在执行；请核对状态，不要重复操作。'; return 1; }
+    TASK="$(cat /proc/sys/kernel/random/uuid)"
+    write_job pending 0 '' || { reply 0 0 '' '无法保存 USB 任务状态。'; return 1; }
+    /bin/sh "$SELF" worker "$TASK" "$ACTION" "$DEVICE" "$FINGERPRINT" </dev/null > "$RUN/worker.log" 2>&1 &
+    exec 9>&-
+    reply 1 1 "$TASK" ''
+}
+
+case "$1" in
+    status) status ;;
+    action) ACTION="$2"; DEVICE="$3"; start_action ;;
+    worker) TASK="$2"; ACTION="$3"; DEVICE="$4"; ACCEPTED_FINGERPRINT="$5"; worker ;;
+    *) reply 0 0 '' '无效的 USB 命令。'; exit 1 ;;
+esac

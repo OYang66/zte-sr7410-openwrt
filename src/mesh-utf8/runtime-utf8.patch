@@ -1,0 +1,211 @@
+--- a/controller-service.c
++++ b/controller-service.c
+@@ -21,6 +21,7 @@
+ #include <unistd.h>
+ 
+ #include "controller-service.h"
++#include "utf8-text.h"
+ #include "controller-packet.h"
+ #include "agent-sync.h"
+ #include "wlan-profiles.h"
+@@ -100,6 +101,16 @@
+     return 0;
+ }
+ 
++static int set_utf8_text(char *out, size_t capacity, uint8_t *length, const char *value, size_t bytes)
++{
++    if (bytes == 0 || bytes >= capacity || !mesh_utf8_text(value, bytes))
++        return -1;
++    memset(out, 0, capacity);
++    memcpy(out, value, bytes);
++    *length = (uint8_t)bytes;
++    return 0;
++}
++
+ static int parse_acl_policy(const char *text)
+ {
+     if (!strcmp(text, "disabled")) return 0;
+@@ -189,6 +200,8 @@
+     bytes = read(fd, buffer, MAX_CONFIG + 1);
+     if (bytes != info.st_size)
+         reject(__LINE__);
++    if (memchr(buffer, '\0', (size_t)bytes))
++        reject(__LINE__);
+     buffer[bytes] = 0;
+     for (line = buffer; *line; line = next) {
+         char *newline = strchr(line, '\n'), *equals;
+@@ -292,7 +305,7 @@
+         }
+         if (!strcmp(line, "wifi.essid_suffix")) {
+             size_t bytes = strlen(equals);
+-            if (suffix_seen || bytes < 1 || bytes > 8 || !printable(equals, bytes))
++            if (suffix_seen || bytes < 1 || bytes > 8 || !mesh_utf8_text(equals, bytes))
+                 reject(__LINE__);
+             snprintf(config->essid_suffix, sizeof(config->essid_suffix), "%s", equals);
+             suffix_seen = 1;
+@@ -438,7 +451,7 @@
+         if (!strcmp(line + 7, "ssid")) {
+             bit = 2U << (radio * 3);
+             if (seen & bit ||
+-                set_text(config->profiles[radio].ssid, sizeof(config->profiles[radio].ssid),
++                set_utf8_text(config->profiles[radio].ssid, sizeof(config->profiles[radio].ssid),
+                          &config->profiles[radio].ssid_length, equals, strlen(equals)))
+                 reject(__LINE__);
+         } else if (!strcmp(line + 7, "key")) {
+@@ -481,7 +494,7 @@
+                 config->bss_enabled[radio][slot] = config->bss_enabled_cfg[radio][slot] = (uint8_t)(equals[0] - '0');
+             } else if (what == 2U) {
+                 uint8_t length;
+-                if (set_text(config->bss_ssid[radio][slot], sizeof(config->bss_ssid[radio][slot]), &length, equals, bytes))
++                if (set_utf8_text(config->bss_ssid[radio][slot], sizeof(config->bss_ssid[radio][slot]), &length, equals, bytes))
+                     reject(__LINE__);
+             } else if (what == 8U) {
+                 if (config->acl_policy[radio][slot] >= 0 || (config->acl_policy[radio][slot] = parse_acl_policy(equals)) < 0)
+--- a/mesh-bridge.c
++++ b/mesh-bridge.c
+@@ -1,5 +1,6 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "mesh-bridge.h"
++#include "utf8-text.h"
+ #include <errno.h>
+ #include <poll.h>
+ #include <string.h>
+@@ -32,13 +33,24 @@
+     return 0;
+ }
+ 
++static int utf8_slot(const char *p, unsigned int used, unsigned int total)
++{
++    unsigned int i;
++    if (used >= total || !mesh_utf8_text(p, used))
++        return -1;
++    for (i = used; i < total; i++)
++        if (p[i])
++            return -1;
++    return 0;
++}
++
+ int mb_validate(const struct mb_profile *p)
+ {
+     return !p || !p->request_id || p->radio > 1 || p->bss != 0 ||
+         p->security != MB_WPA2_PSK_AES || p->enabled > 1 ||
+         p->ssid_length < 1 || p->ssid_length > MB_MAX_SSID ||
+         p->key_length < 8 || p->key_length > MB_MAX_KEY ||
+-        ascii_slot(p->ssid, p->ssid_length, sizeof(p->ssid)) ||
++        utf8_slot(p->ssid, p->ssid_length, sizeof(p->ssid)) ||
+         ascii_slot(p->key, p->key_length, sizeof(p->key)) ? MB_BAD_CONFIG : MB_OK;
+ }
+ 
+@@ -47,7 +59,7 @@
+     size_t suffix_length = suffix ? strlen(suffix) : 0;
+     if (!base || !out || suffix_length < 1 || suffix_length > 8 || base->ssid_length < 1 ||
+         base->ssid_length > MB_MAX_SSID || base->ssid_length + suffix_length > MB_MAX_SSID ||
+-        ascii_slot(suffix, suffix_length, suffix_length + 1))
++        utf8_slot(suffix, suffix_length, suffix_length + 1))
+         return MB_BAD_CONFIG;
+     memset(out->ssid, 0, sizeof(out->ssid));
+     memcpy(out->ssid, base->ssid, base->ssid_length);
+--- a/agent-sync.c
++++ b/agent-sync.c
+@@ -12,6 +12,7 @@
+  */
+ #define _GNU_SOURCE
+ #include "agent-sync.h"
++#include "utf8-text.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -159,7 +160,13 @@
+             row->slot = slot;
+             copy_text(row->instance, sizeof(row->instance), ap, strlen(ap), NULL);
+             copy_text(row->psk_instance, sizeof(row->psk_instance), psk_name, strlen(psk_name), NULL);
+-            copy_text(row->ssid, sizeof(row->ssid), (const char *)cfg + ssid.offset, sizeof(row->ssid) - 1, NULL);
++            {
++                const char *name = (const char *)cfg + ssid.offset;
++                size_t length = strnlen(name, sizeof(row->ssid));
++                if (length == 0 || length >= sizeof(row->ssid) || !mesh_utf8_text(name, length))
++                    continue;
++                memcpy(row->ssid, name, length + 1);
++            }
+             row->ssid_length = (unsigned int)strlen(row->ssid);
+             row->enabled = scalar_at(cfg, enable.offset, enable.type);
+             row->hidden = scalar_at(cfg, hide.offset, hide.type);
+@@ -227,7 +234,7 @@
+     size_t used = 0;
+     unsigned int i;
+     int n;
+-    char ssid[sizeof(rows[0].ssid) + 1], key[AGENT_SYNC_KEY_BYTES + 1];
++    char key[AGENT_SYNC_KEY_BYTES + 1];
+     char instance[sizeof(rows[0].instance) + 1], psk_instance[sizeof(rows[0].psk_instance) + 1];
+     if (!rows || !keys || !out || !capacity || count > AGENT_SYNC_ROWS)
+         return -1;
+@@ -242,13 +249,17 @@
+         const struct agent_sync_row *row = &rows[i];
+         if (!row->readable)
+             continue;
++        size_t ssid_len = strnlen(row->ssid, sizeof(row->ssid));
++        if (ssid_len == 0 || ssid_len >= sizeof(row->ssid) ||
++            !mesh_utf8_text(row->ssid, ssid_len))
++            return -1;
+         n = snprintf(out + used, capacity - used,
+                      "%u.radio=%u\n%u.slot=%u\n%u.instance=%s\n%u.psk_instance=%s\n%u.ssid=%s\n%u.key=%s\n"
+                      "%u.enabled=%u\n%u.hidden=%u\n%u.access=%u\n%u.beacon_type=%u\n",
+                      i, row->radio, i, row->slot, i,
+                      plan_text(instance, sizeof(instance), row->instance), i,
+                      plan_text(psk_instance, sizeof(psk_instance), row->psk_instance), i,
+-                     plan_text(ssid, sizeof(ssid), row->ssid), i, plan_text(key, sizeof(key), keys[i]), i,
++                     row->ssid, i, plan_text(key, sizeof(key), keys[i]), i,
+                      row->enabled, i, row->hidden, i, row->access_attr, i, row->beacon_type);
+         if (n < 0 || (size_t)n >= capacity - used)
+             return -1;
+--- /dev/null
++++ b/utf8-text.h
+@@ -0,0 +1,48 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef ZTE_MESH_UTF8_TEXT_H
++#define ZTE_MESH_UTF8_TEXT_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++static int mesh_utf8_text(const char *text, size_t length)
++{
++    uint32_t code = 0, minimum = 0;
++    unsigned int need = 0;
++    size_t i;
++    for (i = 0; i < length; i++) {
++        unsigned int byte = (unsigned char)text[i];
++        if (need == 0) {
++            if (byte < 0x80) {
++                if (byte < 0x20 || byte == 0x7f)
++                    return 0;
++            } else if (byte >= 0xc2 && byte <= 0xdf) {
++                need = 1;
++                code = byte - 0xc0;
++                minimum = 0x80;
++            } else if (byte >= 0xe0 && byte <= 0xef) {
++                need = 2;
++                code = byte - 0xe0;
++                minimum = 0x800;
++            } else if (byte >= 0xf0 && byte <= 0xf4) {
++                need = 3;
++                code = byte - 0xf0;
++                minimum = 0x10000;
++            } else {
++                return 0;
++            }
++        } else {
++            if (byte < 0x80 || byte > 0xbf)
++                return 0;
++            code = code * 64 + byte - 0x80;
++            need--;
++            if (need == 0 && (code < minimum || code > 0x10ffff ||
++                (code >= 0xd800 && code <= 0xdfff) ||
++                (code >= 0x80 && code <= 0x9f) || code == 0x2028 || code == 0x2029))
++                return 0;
++        }
++    }
++    return need == 0;
++}
++
++#endif

@@ -4,6 +4,56 @@
 
 ---
 
+## V5R20 综合优化修复与后台在线更新（2026-12-14）
+
+- **路由器后台安全刷写固件 + 不死 U-Boot 内核硬围栏 + GitHub 在线更新**：
+  - 新增内核硬围栏模块 [sr7410_bfw.c](../src/webflash/sr7410_bfw.c)（`sr7410_bfw.ko`，`6.18.38+` / `0x2c0` 全 ABI 对齐），平时不加载，仅在 OpenWrt 原生 RAMFS `stage2` 刷写瞬间动态注册从 `0x05980000` 起始的 `b_firmware` 分区，在内核层物理隔离 `mtd0..mtd4`（原厂引导/ART/A 槽）与前 1.5 MiB 不死 Web U-Boot（`0x05800000..0x05980000`）；
+  - 新增静态 ARM64 校验与原子刷写工具 [sr7410_webflash.c](../src/webflash/sr7410_webflash.c)（`sr7410-webflash`），支持 `SR74WEB1` 单文件包全量 SHA-256 / IEEE CRC32 / 6B3-7B4 机型交叉校验、坏块扫描、Header-Last 原子事务、写后回读校验、U-Boot 前缀零漂移复核，并强制拒绝在运行中的 SquashFS 上直接刷写；
+  - 接入 OpenWrt 原生 [platform.sh](../files/lib/upgrade/platform.sh)、[sr7410-extra](../files/lib/upgrade/keep.d/sr7410-extra) 与受保护的 [99zz-sr7410-optimized-defaults](../files/etc/uci-defaults/99zz-sr7410-optimized-defaults)（保留本机配置升级时自动清理旧 Overlay 残余并屏蔽旧 ROM 默认覆写脚本，确保网口/WAN/PPPoE/Wi-Fi/Mesh/OpenClash/NAT/密码 100% 保留）；
+  - 新增 GitHub Releases 在线检测与异步下载校验控制器 [sr7410-ota](../files/usr/sbin/sr7410-ota) 并直接整合进系统原生「系统 → 备份与升级」页面 [flash.js](../files/www/luci-static/resources/view/system/flash.js)（避免重复页面），默认对接 `OYang66/zte-sr7410-openwrt`（支持自定义仓库与加速镜像前缀），自动匹配本机 `6B3`/`7B4` 固件包并常驻展示「保留本机配置」选项。
+- **外挂内核模块全结构体 ABI 对齐修复（彻底解决 U 盘挂载触发内核 Oops 重启）**：
+  - 通过反汇编 `#2258` 实机 `Image` 与比对 `/sys/kernel/slab/*/object_size`，补齐缺失的 `MEMCG` / `BLK_CGROUP` / `CGROUP_WRITEBACK`、`CFS_BANDWIDTH` / `CGROUP_SCHED` / `CPUSETS` / `CGROUP_PIDS` / `CGROUP_RDMA` / `CGROUP_BPF`、`KVM` / `PREEMPT_NOTIFIERS` / `SCHED_DEBUG` / `TASKS_TRACE_RCU`、`IO_URING` / `FANOTIFY` / `MPTCP` / `SKB_EXTENSIONS` 与 `NODES_SHIFT=1` / `SLAB_FREELIST_HARDENED=n`，验证 26/26 核心结构体尺寸与偏移（含 `inode=600`、`bio=112`、`task_struct=3904`、`cred=1704`、`stack_canary=1240`）100% 字节级一致后重编全部外挂 `.ko`，彻底修复 FAT32 挂载触发 `fat_init_fs_context` Oops 重启问题；已在实机完成 `mount -> 中文目录查看 -> umount -> remount` 全闭环验证（零 Oops、零重启）。
+- **ZTE Mesh 深度优化**：中文 UTF-8 SSID 全链路兼容、实际型号核实展示、从节点 LAN 状态灯修复及子路由指示灯远程开关全链路修复，详见 [MESH-OPTIMIZATION.md](MESH-OPTIMIZATION.md)。
+- **Fullcone NAT 与 USB 管理全链路加固**：
+  - `sr7410-fullcone-apply` 改用有界阻塞锁避免静默跳过，`fw4 check` 失败时回滚配置；`check_zone_network()` 放行 `wan` 区域内显式配置 `defaultroute='0'` 且无默认路由的辅助管理接口（如光猫管理口 `modem`），避免误判为多 WAN；
+  - `sr7410-usb` 显式传递 `vfat -o iocharset=utf8`、增强跨 shell 僵尸子进程检查并使用 `readlink -f` 兼容 OpenWrt `/var -> /tmp` 软链；`sr7410_extra` 补充 `procd` 异步收敛等待与 DHCP 子路由 `ubus` 动态 `lan_ip` 回退；`sr7410-usb-share.js` 刷新后同步回显开关与 LAN 地址；
+  - `sr7410-status-led` 改用 `flock` 防重入锁并优化轮询间隔；`luci.zte-mesh` 规范化 `-0` 并保留非 ASCII 同步消息；同步完善 `apply_overlay.sh`、`repack_optimized_rootfs.sh`、`package_stable_firmware.py` 门禁。
+
+---
+
+## USB 管理路径修复（2026-12-13，本地源码候选）
+
+- 新增 `sr7410-usb` 管理 helper；状态只读 sysfs/mountinfo/tmpfs 缓存，未知文件系统设备不再丢失，取消自动 `blkid/df`。
+- 显式识别/挂载/卸载返回任务编号，由后台 worker 执行；全局文件锁、设备身份绑定及后置挂载表确认，期限超时报告未知并保留锁直到底层进程真正退出，不强杀、不盲目重试、不强制/懒卸载。
+- 前端区分接受与完成，阻止重复提交和旧状态覆盖；Samba/FTP 传播命令、配置写入及辅助进程检查错误，安全引用共享参数，局部 UCI 失败回滚自身节；不把进程存在宣称为共享访问已验收。
+- 登记 S18 ROM 恢复与新版本化 uci-defaults；保留配置只刷新项目管理文件，不启动磁盘探测。已有 V5R19 镜像未修改，本轮未重包新镜像。
+- 测试和局限见 [USB-MANAGEMENT-FIX.md](USB-MANAGEMENT-FIX.md)。管理路径修复不证明测试者硬盘死机或 Windows USB 网卡消失已解决；未部署、重启、刷机或上传 Git。
+
+---
+
+## V5R19-NAT-Fix：Fullcone 启动与真实状态（2026-12-13，本地待验收）
+
+- S18 在 firewall 前刷新项目管理的旧 Overlay 程序，备份并移走可识别的旧持久 Fullcone include；新增版本化首次启动入口。
+- 标准 fw4 事务先完成，script include 再校验并原子应用 IPv4 UDP Fullcone；失败仅清理自己的规则，保留标准 NAT，回退失败明确报错。
+- 入站规则在标准端口转发之后，出站在 masquerade 之前；采用实际主 WAN L3 设备，不固定地址。WAN 就绪/更新通过原生 firewall hotplug 重试。
+- Fullcone IPv4 UDP 不进入流表，TCP/IPv6 保留既有软/硬 offload 与 feature-guard/TurboACC 策略；关闭 Fullcone 恢复原 TCP/UDP 规则。
+- fw4 核心 nft 加载失败立即返回错误，不再被后续 include 掩盖；RPC/UI 反馈实际状态和错误，阻止重复保存，不把模块加载当作 NAT1 已验收。
+- 具体测试、构建与限制见 [OPTIMIZATION-V5R19-NAT.md](OPTIMIZATION-V5R19-NAT.md)。未启用实机 Fullcone、重启、刷写或上传 Git；不是测试者冷启动故障已经彻底解决的结论。
+
+---
+
+## V5R18-Stable 自动配置与多设备稳定性（2026-12-13，本地未发布）
+
+- 保留 2026-12-13 Foresee 修复版配套内核，只重包用户态 RootFS，不回退到旧 V5R17 内核。
+- 持续固化双核 RPS/RFS（`packet_steering=2`、`steering_flows=2048`）和 nlbwmon 2 MiB 缓冲；新增版本化首次启动入口，避免保留 Overlay 时旧脚本 whiteout 导致迁移跳过，保留已有 globals/ULA 与拨号参数。不是新的显著提速结论。
+- 修复 OpenClash WAN guard/reload/restart 失败仍写已同步标记；未就绪时保留重试机会，正常退出和受处理信号清理锁。
+- 删除公共 DNS 模板固定的 `sr7410.lan` IP 与 LAN DHCP 选项 3/6，WAN 自动接受上游 DNS；`sr7410.lan` 使用 dnsmasq `interface_name` 跟随实际 LAN 地址。首次启动仅迁移已知旧模板项，保留其他自定义配置。
+- 新模板及首次启动优化脚本不再无条件强制 LAN DHCP，以免在桥接场景与现有服务器竞争。
+- 新增开机前无线 MAC 准备：按本机永久有线 MAC 与 radio 编号派生本地管理单播地址；无永久地址时使用本机持久随机种子。公共模板只使用 `macaddr=random` 作为初始化失败兜底，成功后撤销默认 AP 覆盖并使用稳定派生基准；每次开机重新核对，复制保留配置不会继续沿用其他设备的基准。
+- 原生 UCI/ash/wdev 回归 22/22，既有页面 27/27、服务 33/33 通过。固件校验及未覆盖边界记录在 [OPTIMIZATION-V5R18.md](OPTIMIZATION-V5R18.md)；没有实机刷入、冷启动或多机无线共存验收。
+
+---
+
 ## V5R17 后台性能与稳定性全面优化（2026-12-11）
 
 - **后台与前端响应提速**：首页硬件诊断延后加载并增加 3 秒短缓存（`sr7410_hw` RPC `397 ms → 13 ms`）；USB 状态查询仅探测实际 `/dev/sd*` 设备，不再全盘扫描内部闪存（`1570 ms → 47 ms`）。

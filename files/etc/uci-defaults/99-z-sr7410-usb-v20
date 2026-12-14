@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# A new defaults filename avoids keep-overlay whiteouts from older releases.
+[ ! -f /rom/etc/init.d/sr7410-usb ] || cmp -s /rom/etc/init.d/sr7410-usb /etc/init.d/sr7410-usb || cp -p /rom/etc/init.d/sr7410-usb /etc/init.d/sr7410-usb || exit 1
+/etc/init.d/sr7410-usb enable || exit 1
+/etc/init.d/sr7410-usb start

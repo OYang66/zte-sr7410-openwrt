@@ -1,0 +1,88 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+SEED_FILE=/etc/sr7410-wifi-mac.seed
+
+valid_mac() {
+	printf '%s\n' "$1" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || return 1
+	case "$1" in
+		00:00:00:00:00:00|ff:ff:ff:ff:ff:ff|00:03:7f:*|02:03:7f:*) return 1 ;;
+	esac
+	[ "$((0x${1%%:*} & 1))" = 0 ]
+}
+
+get_seed() {
+	local seed tmp
+	seed="$(ethtool -P eth0 2>/dev/null | sed -n 's/^Permanent address: //p' | tr 'A-F' 'a-f')"
+	if valid_mac "$seed"; then
+		printf 'factory:%s\n' "$seed"
+		return 0
+	fi
+	# Some boot paths have no permanent netdev address yet; never reuse the firmware's dummy WLAN MAC.
+	[ ! -L "$SEED_FILE" ] || return 1
+	if [ -e "$SEED_FILE" ]; then
+		seed="$(cat "$SEED_FILE")"
+	else
+		seed="$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')"
+		printf '%s\n' "$seed" | grep -Eq '^[0-9a-f]{64}$' || return 1
+		umask 077
+		tmp="$(mktemp /etc/.sr7410-wifi-mac.XXXXXX)" || return 1
+		if ! printf '%s\n' "$seed" > "$tmp" || ! mv "$tmp" "$SEED_FILE"; then
+			rm -f "$tmp"
+			return 1
+		fi
+	fi
+	printf '%s\n' "$seed" | grep -Eq '^[0-9a-f]{64}$' || return 1
+	printf 'random:%s\n' "$seed"
+}
+
+derive_mac() {
+	local digest mac first
+	digest="$(printf '%s\n' "sr7410-wifi-v1/$1/$2" | sha256sum | cut -c1-12)"
+	printf '%s\n' "$digest" | grep -Eq '^[0-9a-f]{12}$' || return 1
+	mac="$(printf '%s' "$digest" | sed 's/\(..\)/\1:/g; s/:$//')"
+	first="$(( (0x${mac%%:*} & 0xfe) | 0x02 ))"
+	printf '%02x:%s\n' "$first" "${mac#*:}"
+}
+
+configure_radios() {
+	local seed radio mac iface device value
+	local changed=0 failed=0
+	[ -z "$(uci changes wireless)" ] || return 1
+	seed="$(get_seed)" || return 1
+	for radio in radio0 radio1; do
+		[ "$(uci -q get "wireless.$radio")" = wifi-device ] || continue
+		mac="$(derive_mac "$seed" "$radio")" || { failed=1; break; }
+		if [ "$(uci -q get "wireless.$radio.macaddr_base")" != "$mac" ]; then
+			uci set "wireless.$radio.macaddr_base=$mac" || failed=1
+			changed=1
+		fi
+		if [ -n "$(uci -q get "wireless.$radio.path")" ] && uci -q get "wireless.$radio.macaddr" >/dev/null; then
+			uci -q delete "wireless.$radio.macaddr" || failed=1
+			changed=1
+		fi
+		for iface in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+			device="$(uci -q get "wireless.$iface.device")"
+			[ "$device" = "$radio" ] || continue
+			value="$(uci -q get "wireless.$iface.macaddr")"
+			[ -n "$value" ] || continue
+			case "$iface:$value" in
+				default_radio0:*|default_radio1:*|*:00:03:7f:*|*:02:03:7f:*) ;;
+				*) continue ;;
+			esac
+			uci -q delete "wireless.$iface.macaddr" || failed=1
+			changed=1
+		done
+	done
+	[ "$failed" = 0 ] || { uci -q revert wireless; return 1; }
+	[ "$changed" = 1 ] || return 0
+	if ! uci commit wireless; then
+		uci -q revert wireless
+		return 1
+	fi
+}
+
+if ! configure_radios; then
+	logger -t sr7410-wifi-mac 'Unable to prepare per-device WLAN MACs; initialization must be retried'
+	exit 1
+fi

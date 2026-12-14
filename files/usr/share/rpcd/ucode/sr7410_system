@@ -1,10 +1,14 @@
 'use strict';
 
-import { access, popen, readfile } from 'fs';
+import { popen, readfile } from 'fs';
 
 function rtxt(path) {
 	let s = readfile(path);
 	return s != null ? trim(s) : '';
+}
+
+function shell_quote(value) {
+	return "'" + replace('' + (value ?? ''), /'/g, "'\\''") + "'";
 }
 
 function run_cmd(cmd) {
@@ -14,6 +18,22 @@ function run_cmd(cmd) {
 	let out = fd.read('all') || '';
 	let rc = fd.close();
 	return { code: rc || 0, output: trim(out) };
+}
+
+function run_ota(args) {
+	let parts = ['/usr/sbin/sr7410-ota'];
+	for (let a in args)
+		push(parts, shell_quote(a));
+	let res = run_cmd(join(' ', parts));
+	try {
+		let obj = json(res.output);
+		if (type(obj) == 'object') {
+			if (res.code !== 0 && obj.ok !== false)
+				obj.ok = false;
+			return obj;
+		}
+	} catch (e) {}
+	return { ok: false, error: res.output || 'OTA 后端未返回有效 JSON' };
 }
 
 const methods = {
@@ -42,6 +62,45 @@ const methods = {
 				ok: true,
 				message: '已触发擦除 B 槽校验头并重启至原厂 A 系统，请等待约 60 秒后重新连接。'
 			};
+		}
+	},
+	ota_status: {
+		call: function() {
+			return run_ota(['status']);
+		}
+	},
+	ota_config: {
+		args: { repo: 'string', mirror: 'string' },
+		call: function(req) {
+			return run_ota(['config', req.args.repo || '', req.args.mirror || '']);
+		}
+	},
+	ota_check: {
+		call: function() {
+			return run_ota(['check']);
+		}
+	},
+	ota_download: {
+		args: { url: 'string', size: 0, tag: 'string', asset_name: 'string' },
+		call: function(req) {
+			return run_ota(['download', req.args.url || '', '' + (req.args.size || 0), req.args.tag || '', req.args.asset_name || '']);
+		}
+	},
+	ota_verify_local: {
+		args: { path: 'string' },
+		call: function(req) {
+			return run_ota(['verify-local', req.args.path || '/tmp/sr7410-upload.bin']);
+		}
+	},
+	ota_cancel: {
+		call: function() {
+			return run_ota(['cancel']);
+		}
+	},
+	ota_flash: {
+		args: { keep_config: true },
+		call: function(req) {
+			return run_ota(['flash', req.args.keep_config === false ? '0' : '1']);
 		}
 	}
 };

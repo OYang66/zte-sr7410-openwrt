@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=18
+
+start() {
+    for path in usr/sbin/sr7410-usb usr/share/rpcd/ucode/sr7410_extra www/luci-static/resources/view/services/sr7410-usb-share.js; do
+        [ ! -f "/rom/$path" ] || cmp -s "/rom/$path" "/$path" || cp -p "/rom/$path" "/$path" || return 1
+    done
+}

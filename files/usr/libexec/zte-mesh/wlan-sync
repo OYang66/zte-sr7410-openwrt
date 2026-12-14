@@ -39,19 +39,30 @@
 # child holds the controller's SSID in /etc/config/wireless and puts nothing on the air. It only ever writes 0, so
 # a band the plan disables keeps its device and with it the backhaul BSS of that band.
 set -u
+LC_ALL=C
+export LC_ALL
+. /usr/libexec/zte-mesh/utf8-text
 
 PLAN=${1:-/run/zte-mesh/wlan-plan}
 [ "$PLAN" = "--once" ] && { PLAN=/run/zte-mesh/wlan-plan; ONCE=1; }
 [ "${2:-}" = "--once" ] && ONCE=1
 # Written next to the plan, so the sandboxed service and the page can see what happened outside the sandbox.
 STATUS=$(dirname "$PLAN")/wlan-sync.status
+PENDING="$STATUS.pending"
 
 log() { logger -t wlan-sync -p daemon.notice "$*" 2>/dev/null || echo "wlan-sync: $*" >&2; }
 
 # Every write goes through this: CHANGED says the configuration differs from the plan (commit and reload needed),
 # TOUCHED says the row being applied wrote something (the status file names the bands that way).
 TOUCHED=0
-changed() { CHANGED=1; TOUCHED=1; }
+changed() {
+	CHANGED=1
+	TOUCHED=1
+	# UCI staging and a committed-but-not-reloaded configuration survive this process.
+	( umask 077; : > "$PENDING" ) || FAILED=1
+}
+
+write_failed() { FAILED=1; log "wireless configuration write failed"; }
 
 command -v uci >/dev/null 2>&1 || { log "uci is not available; nothing to apply"; exit 1; }
 
@@ -98,7 +109,7 @@ radio_off() {
 enable_radio() {
 	local device="$1" band="$2"
 	[ "$(radio_off "$device")" = 1 ] || return 0
-	uci -q set "wireless.$device.disabled=0"
+	uci -q set "wireless.$device.disabled=0" || { write_failed; return 1; }
 	changed
 	log "radio $device ($band) was switched off; switched on so the controller's network can go on the air"
 	return 0
@@ -173,7 +184,7 @@ set_opt() {
 	local section="$1" option="$2" value="$3" current
 	current=$(uci -q get "wireless.$section.$option" 2>/dev/null)
 	[ "$current" = "$value" ] && return 1
-	uci -q set "wireless.$section.$option=$value"
+	uci -q set "wireless.$section.$option=$value" || { write_failed; return 2; }
 	changed
 	return 0
 }
@@ -185,9 +196,9 @@ apply_key() {
 	# Write `key` always, and `password` only where the image already uses it, so nothing is invented.
 	if [ "$enc" = none ]; then
 		[ -n "$(uci -q get "wireless.$iface.key" 2>/dev/null)" ] &&
-			{ uci -q delete "wireless.$iface.key"; changed; }
+			{ uci -q delete "wireless.$iface.key" && changed || write_failed; }
 		[ -n "$(uci -q get "wireless.$iface.password" 2>/dev/null)" ] &&
-			{ uci -q delete "wireless.$iface.password"; changed; }
+			{ uci -q delete "wireless.$iface.password" && changed || write_failed; }
 		return 0
 	fi
 	set_opt "$iface" key "$key"
@@ -200,12 +211,12 @@ apply_key() {
 apply_backhaul() {
 	local band="$1" ssid="$2" key="$3" enabled="$4" hidden="$5" beacon="$6"
 	local device iface main main_network enc
-	device=$(radio_section_of "$band") || { log "no usable $band radio; backhaul left alone"; return 1; }
+	device=$(radio_section_of "$band") || { FAILED=1; log "no usable $band radio; backhaul left alone"; return 1; }
 	enc=$(encryption_of "${beacon:-3}") || { log "backhaul on $band: unknown security mode ${beacon:-?}; left alone"; return 1; }
 	[ "$enabled" = 1 ] && enable_radio "$device" "$band"
 	iface=zte_backhaul_$band
 	if [ "$(uci -q get "wireless.$iface" 2>/dev/null)" != wifi-iface ]; then
-		uci -q set "wireless.$iface=wifi-iface"
+		uci -q set "wireless.$iface=wifi-iface" || { write_failed; return 1; }
 		changed
 	fi
 	set_opt "$iface" device "$device"
@@ -232,7 +243,7 @@ apply_backhaul() {
 clear_backhaul() {
 	local section band device iface
 	for section in $(uci -q show wireless | sed -n "s/^wireless\.\(zte_backhaul_[^.=]*\)=wifi-iface$/\1/p"); do
-		uci -q delete "wireless.$section"
+		uci -q delete "wireless.$section" || { write_failed; continue; }
 		changed
 		log "backhaul mode is off; removed $section"
 	done
@@ -242,21 +253,58 @@ clear_backhaul() {
 		device=$(radio_section_of "$band") || continue
 		iface=$(ap_iface_of "$device") || continue
 		[ "$(uci -q get "wireless.$iface.multi_ap" 2>/dev/null)" = 1 ] || continue
-		uci -q delete "wireless.$iface.multi_ap"
+		uci -q delete "wireless.$iface.multi_ap" || { write_failed; continue; }
 		changed
 		log "backhaul mode is off; cleared multi_ap on $iface"
 	done
 }
 
+validate_plan() {
+	local plan="$1" rows index=0 radio slot access ssid key beacon enabled hidden enc ssid_bytes
+	rows=$(sed -n 's/^rows=//p' "$plan" | head -n 1)
+	case "$rows" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$rows" -le 8 ] 2>/dev/null || return 1
+	while [ "$index" -lt "$rows" ]; do
+		radio=$(sed -n "s/^$index\.radio=//p" "$plan" | head -n 1)
+		slot=$(sed -n "s/^$index\.slot=//p" "$plan" | head -n 1)
+		access=$(sed -n "s/^$index\.access=//p" "$plan" | head -n 1)
+		case "$radio:${slot:-0}" in [01]:[0-3]) ;; *) return 1 ;; esac
+		case "${access:-0}" in *[!0-9]*) return 1 ;; esac
+		[ "${access:-0}" -le 255 ] 2>/dev/null || return 1
+		access=$(printf '%s' "${access:-0}" | sed 's/^0*//')
+		if { [ "${slot:-0}" = 0 ] && [ $(( ${access:-0} & 64 )) -eq 0 ]; } ||
+			{ [ "$BACKHAUL" = multi_ap ] && [ $(( ${access:-0} & 64 )) -ne 0 ]; }; then
+			ssid=$(sed -n "s/^$index\.ssid=//p" "$plan" | head -n 1)
+			key=$(sed -n "s/^$index\.key=//p" "$plan" | head -n 1)
+			beacon=$(sed -n "s/^$index\.beacon_type=//p" "$plan" | head -n 1)
+			enabled=$(sed -n "s/^$index\.enabled=//p" "$plan" | head -n 1)
+			hidden=$(sed -n "s/^$index\.hidden=//p" "$plan" | head -n 1)
+			ssid_bytes=$(utf8_bytes "$ssid")
+			[ "$ssid_bytes" -ge 1 ] && [ "$ssid_bytes" -le 31 ] && utf8_text "$ssid" || return 1
+			case "${enabled:-0}:${hidden:-0}" in [01]:[01]) ;; *) return 1 ;; esac
+			enc=$(encryption_of "${beacon:-3}") || return 1
+			if [ "$enc" != none ]; then
+				if [ "${#key}" -eq 64 ]; then
+					case "$key" in *[!0-9a-fA-F]*) return 1 ;; esac
+					case "$enc" in psk2|psk-mixed) ;; *) return 1 ;; esac
+				else
+					[ "${#key}" -ge 8 ] && [ "${#key}" -le 63 ] || return 1
+				fi
+			fi
+		fi
+		index=$((index + 1))
+	done
+	return 0
+}
+
 apply_plan() {
 	local plan="$1" rows=0 index radio slot ssid key enabled hidden beacon access
 	local iface device band enc is_backhaul
-	# Re-read on every pass: editing the UCI option takes effect on the next published plan, no restart.
 	BACKHAUL=$(backhaul_mode)
 	CHANGED=0
+	validate_plan "$plan" || { log "invalid or incomplete Wi-Fi plan; nothing applied"; return 1; }
 	[ "$BACKHAUL" = multi_ap ] || clear_backhaul
 	rows=$(sed -n 's/^rows=//p' "$plan" | head -n 1)
-	case "$rows" in ''|*[!0-9]*) log "plan has no row count"; return 1 ;; esac
 	[ "$rows" -gt 0 ] || return 0
 	index=0
 	while [ "$index" -lt "$rows" ]; do
@@ -274,6 +322,8 @@ apply_plan() {
 		# MapAccessAttr: bit 5 (32) is the fronthaul BSS, bit 6 (64) the hidden backhaul BSS. Older service
 		# builds publish no access field at all, and then every row is treated as it was before this mode.
 		case "${access:-}" in ''|*[!0-9]*) access=0 ;; esac
+		access=$(printf '%s' "$access" | sed 's/^0*//')
+		access=${access:-0}
 		is_backhaul=0
 		[ $((access & 64)) -eq 64 ] && is_backhaul=1
 		[ "$radio" = 0 ] && band=2g || band=5g
@@ -293,8 +343,8 @@ apply_plan() {
 		fi
 		[ -n "$ssid" ] || { log "radio $radio has no name in the plan; left alone"; continue; }
 		enc=$(encryption_of "${beacon:-3}") || { log "radio $radio: unknown security mode ${beacon:-?}; left alone"; continue; }
-		device=$(radio_section_of "$band") || { log "no usable $band radio; left alone"; continue; }
-		iface=$(ap_iface_of "$device") || { log "no AP interface on $device ($band); left alone"; continue; }
+		device=$(radio_section_of "$band") || { FAILED=1; log "no usable $band radio; left alone"; continue; }
+		iface=$(ap_iface_of "$device") || { FAILED=1; log "no AP interface on $device ($band); left alone"; continue; }
 		[ "$enabled" = 1 ] && enable_radio "$device" "$band"
 		set_opt "$iface" disabled "$([ "$enabled" = 1 ] && echo 0 || echo 1)"
 		set_opt "$iface" ssid "$ssid"
@@ -343,13 +393,14 @@ write_status() {
 apply_and_reload() {
 	APPLIED=""
 	TOUCHED=0
+	FAILED=0
 	apply_plan "$1" || { write_status error "the plan could not be applied"; return 1; }
-	if [ "$CHANGED" = 1 ]; then
+	[ "$FAILED" = 0 ] || { write_status error "wireless configuration could not be applied"; return 1; }
+	if [ "$CHANGED" = 1 ] || [ -e "$PENDING" ]; then
 		uci commit wireless || { log "uci commit failed"; write_status error "uci commit failed"; return 1; }
-		# wifi reload re-reads every radio; a full restart is not needed and would drop the backhaul.
-		if command -v wifi >/dev/null 2>&1; then
-			wifi reload >/dev/null 2>&1 || { log "wifi reload failed"; write_status error "wifi reload failed"; return 1; }
-		fi
+		command -v wifi >/dev/null 2>&1 || { write_status error "wifi command is missing"; return 1; }
+		wifi reload >/dev/null 2>&1 || { log "wifi reload failed"; write_status error "wifi reload failed"; return 1; }
+		rm -f "$PENDING" || { write_status error "pending marker could not be cleared"; return 1; }
 		log "applied; wireless committed and reloaded"
 	else
 		log "plan applied nothing new"
@@ -366,15 +417,23 @@ mark_band() {
 	return 0
 }
 
+input_stamp() {
+	printf '%s\n' "$(stamp "$PLAN")" "$(backhaul_mode)" \
+		"$(uci -q get zte_mesh.main.wifi_2g 2>/dev/null)" \
+		"$(uci -q get zte_mesh.main.wifi_5g 2>/dev/null)"
+}
+
 last=""
+result=0
 while :; do
 	if [ -r "$PLAN" ]; then
-		current=$(stamp "$PLAN")
+		current=$(input_stamp)
 		if [ "$current" != "$last" ]; then
-			apply_and_reload "$PLAN"
-			last=$current
+			result=0
+			apply_and_reload "$PLAN" || result=$?
+			[ "$result" = 0 ] && last=$current
 		fi
 	fi
-	[ "${ONCE:-0}" = 1 ] && exit 0
+	[ "${ONCE:-0}" = 1 ] && exit "$result"
 	sleep 2
 done

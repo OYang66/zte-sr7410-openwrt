@@ -34,23 +34,84 @@ var callLightNode = rpc.declare({
 	expect: { '': {} }
 });
 
-/* The controller answers a node action with a status code (see the plugin): null = the message for "sent", otherwise the reason. */
+/* Use elapsed time independently of adjustments to the browser's wall clock. */
+function statusTime() {
+	return typeof performance !== 'undefined' && typeof performance.now === 'function'
+		? performance.now() : Date.now();
+}
+
+/* Timestamp the status reply before host hints or other loading work can delay it. */
+function readStatus() {
+	return callStatus().then(function(info) {
+		return { info: info, receivedAt: statusTime() };
+	});
+}
+
+/* Zero means sent; neither it nor a timeout confirms execution on the child. */
 function actionProblem(res) {
 	var r = res ? res.result : undefined;
 	if (r === 0)
 		return null;
 	if (r === null || r === undefined)
-		return _('No answer from the controller yet.');
+		return _('控制器尚未返回有效结果，执行结果未知；请求可能稍后生效，请先查看状态。');
 	return {
 		'-2': _('The request was malformed.'),
 		'-3': _('That router is not online or is not a ZTE router.'),
-		'-4': _('The controller is restarting; try again in a moment.'),
-		'-5': _('The controller is not running.')
-	}[String(r)] || _('The controller could not send the request (%s).').format(r);
+		'-4': _('控制器状态尚未就绪或已过期，请刷新状态后重试。'),
+		'-5': _('控制器未运行或 Mesh 运行环境不完整，无法确认请求执行结果。'),
+		'3': _('控制器守护进程拒绝了请求。'),
+		'-1000': _('控制器无法启动请求助手。'),
+		'-1001': _('请求助手等待超时，执行结果未知，请先查看状态。'),
+		'127': _('请求助手无法正常运行。')
+	}[String(r)] || _('控制器返回错误（%s），无法确认请求执行结果。').format(r);
+}
+
+function utf8Value(section_id, value, maximum, optional) {
+	if (!value)
+		return optional || _('A network name is required.');
+	if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value))
+		return _('Control characters are not allowed.');
+	try {
+		var bytes = encodeURIComponent(value).replace(/%[0-9a-f]{2}/gi, 'x').length;
+		return bytes <= maximum || _('The name must not exceed %d UTF-8 bytes.').format(maximum);
+	} catch (e) {
+		return _('The name must be valid UTF-8 text.');
+	}
 }
 
 function normMac(mac) {
 	return (mac || '').toLowerCase();
+}
+
+function reportAge(info, receivedAt) {
+	if (!info || typeof info.age !== 'number' || !isFinite(info.age) || info.age < 0)
+		return -1;
+	var elapsed = typeof receivedAt === 'number' ? Math.max(0, statusTime() - receivedAt) / 1000 : 0;
+	return info.age + elapsed;
+}
+
+function meshRunning(info, receivedAt) {
+	var age = reportAge(info, receivedAt);
+	return info && info.installed === true && info.running === true &&
+		info.state && info.state.running === true && age >= 0 && age <= 10;
+}
+
+function nodeActionReady(info, node, receivedAt) {
+	return meshRunning(info, receivedAt) && info.role !== 'slave' && node.online === true && node.zte === true &&
+		typeof node.mac === 'string' && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(node.mac);
+}
+
+/* This is the child's protocol report, not a local GPIO readback or an action acknowledgement. */
+function lightReport(info, node, receivedAt) {
+	var age = reportAge(info, receivedAt);
+	if ((node.light !== 0 && node.light !== 1) || typeof node.light_age !== 'number' ||
+		!isFinite(node.light_age) || node.light_age < 0 || age < 0)
+		return _('未知（无有效子端上报）');
+	if (node.light_age + age > 10)
+		return node.light === 1 ? _('上次上报：开启（已过期）') : _('上次上报：关闭（已过期）');
+	if (!meshRunning(info, receivedAt) || node.online !== true)
+		return _('未知（节点或控制器状态不可确认）');
+	return node.light === 1 ? _('子端上报：开启') : _('子端上报：关闭');
 }
 
 /* Node 1905 AL MAC -> IPv4 address, using whatever the router has learned (luci-rpc keys its hosts by upper-case MAC). */
@@ -93,16 +154,19 @@ var ReportingGridSection = form.GridSection.extend({
 return view.extend({
 	load: function() {
 		return Promise.all([
-			callStatus(),
+			readStatus().catch(function() { return { info: { status_error: true }, receivedAt: statusTime() }; }),
 			network.getHostHints().catch(function() { return {}; }),
 			uci.load('zte_mesh')
-		]);
+		]).then(function(data) {
+			return [ data[0].info, data[1], data[2], data[0].receivedAt ];
+		});
 	},
 
-	renderStatus: function(info) {
+	renderStatus: function(info, receivedAt) {
 		var state = info.state;
 		var rows = [];
-		var stale = info.age < 0 || info.age > 10;
+		var age = reportAge(info, receivedAt);
+		var stale = age < 0 || age > 10;
 
 		function row(label, value) {
 			rows.push(E('div', { 'class': 'tr' }, [
@@ -111,6 +175,9 @@ return view.extend({
 			]));
 		}
 
+		if (info.status_error)
+			return E('div', { 'class': 'alert-message warning' }, _('Mesh 状态通信失败，当前状态未知。'));
+
 		if (!info.installed) {
 			return E('div', { 'class': 'alert-message warning' },
 				_('The ZTE Mesh runtime is not installed on this router.'));
@@ -118,7 +185,7 @@ return view.extend({
 
 		var child = info.role === 'slave';
 		var local = info.role === 'main';   /* controller that also puts the profile on the air (rpcd reports "auto" as this) */
-		var running = info.running && state && state.running && !stale;
+		var running = meshRunning(info, receivedAt);
 		row(child ? _('Child router') : local ? _('Main router') : _('Controller'), running
 			? badge(_('Running'), '#46a546')
 			: badge(info.running ? _('Starting or stalled') : _('Stopped'), '#b94a48'));
@@ -127,7 +194,7 @@ return view.extend({
 		else if (!local)
 			row(_('Device role'), _('Controller only: this router\'s own radios are not managed here'));
 
-		if (state && state.running) {
+		if (running) {
 			row(_('Controller address (AL MAC)'), state.al_mac || '-');
 			if (!child) {
 				row(_('Self-organizing network'), uci.get('zte_mesh', 'main', 'mesh_v2') === '1'
@@ -156,28 +223,49 @@ return view.extend({
 		if (state && state.restart_required)
 			row(_('Pending'), _('A setting changed that the controller reads only at start; restart the controller to apply it.'));
 		if (stale && info.running)
-			row(_('Report'), _('No fresh status for %d s').format(info.age));
+			row(_('Report'), age >= 0
+				? _('No fresh status for %d s').format(Math.floor(age)) : _('No status report is available yet.'));
 
 		return E('div', { 'class': 'table' }, rows);
 	},
 
 	/* Restart and LED buttons of one child router (ZTE routers only; the controller tunnels them to the router). */
 	renderNodeActions: function(node, title) {
+		var self = this;
+		/* A confirmation dialog may outlive the row that opened it. Recheck the latest poll before sending. */
+		var ready = function() {
+			var info = self.meshInfo, nodes = info && info.state && info.state.nodes;
+			if (Array.isArray(nodes) && nodes.some(function(current) {
+				return nodeActionReady(info, current, self.meshInfoReceivedAt) && normMac(current.mac) === normMac(node.mac);
+			}))
+				return true;
+			ui.addNotification(null, E('p', _('Cannot confirm that this router is online; refresh the status and try again.')), 'warning');
+			return false;
+		};
 		var done = function(res, okText) {
 			var problem = actionProblem(res);
 			ui.addNotification(null, E('p', problem || okText), problem ? 'warning' : 'info');
 		};
+		var failed = function() {
+			ui.addNotification(null, E('p', _('与控制器通信失败，执行结果未知；请求可能已发送，请先查看状态。')), 'warning');
+		};
 		var led = function(on) {
 			return ui.createHandlerFn(this, function() {
+				if (!ready())
+					return;
 				return callLightNode(node.mac, on).then(function(res) {
-					done(res, on ? _('Indicator light switched on.') : _('Indicator light switched off.'));
-				});
+					done(res, on
+						? _('开启指示灯请求已发送给控制器守护进程；子路由执行及实际灯状态尚未确认。')
+						: _('关闭指示灯请求已发送给控制器守护进程；子路由执行及实际灯状态尚未确认。'));
+				}).catch(failed);
 			});
 		};
 		return E('div', { 'class': 'cbi-section-actions' }, [
 			E('button', {
 				'class': 'btn cbi-button cbi-button-negative',
 				'click': ui.createHandlerFn(this, function() {
+					if (!ready())
+						return;
 					ui.showModal(_('Restart router'), [
 						E('p', _('Restart %s? Its Wi-Fi and the devices connected through it are offline for a few minutes.').format(title)),
 						E('div', { 'class': 'right' }, [
@@ -186,9 +274,11 @@ return view.extend({
 								'class': 'btn cbi-button cbi-button-negative important',
 								'click': ui.createHandlerFn(this, function() {
 									ui.hideModal();
+									if (!ready())
+										return;
 									return callRebootNode(node.mac).then(function(res) {
 										done(res, _('The restart request was sent.'));
-									});
+									}).catch(failed);
 								})
 							}, _('Restart'))
 						])
@@ -200,9 +290,14 @@ return view.extend({
 		]);
 	},
 
-	renderNodes: function(info, hints) {
+	renderNodes: function(info, hints, receivedAt) {
+		this.meshInfo = info;
+		this.meshInfoReceivedAt = receivedAt = typeof receivedAt === 'number' ? receivedAt : statusTime();
+		if (info.status_error)
+			return E('p', {}, _('无法确认节点在线状态，操作暂不可用。'));
 		var state = info.state;
-		var nodes = (state && state.nodes) || [];
+		var nodes = state && Array.isArray(state.nodes) ? state.nodes : [];
+		var running = meshRunning(info, receivedAt) && info.role !== 'slave';
 		var table = E('table', { 'class': 'table cbi-section-table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, _('Name')),
@@ -219,29 +314,38 @@ return view.extend({
 		]);
 		var self = this;
 
-		/* names the administrator gave to child routers (the controller keeps them, like the factory topology page; the router itself is not renamed) */
-		var aliases = {};
+		var identities = {};
 		uci.sections('zte_mesh', 'zte_mesh_node').forEach(function(sec) {
-			if (sec.mac && sec.name)
-				aliases[normMac(sec.mac)] = sec.name;
+			if (sec.mac)
+				identities[normMac(sec.mac)] = sec;
 		});
 
 		nodes.forEach(function(node) {
+			var identity = identities[normMac(node.mac)] || {};
+			var reportedName = node.name === 'zte-shim-public-lab' ? null : node.name;
+			var title = identity.name || reportedName || _('Child router') + ' · ' + node.mac;
+			var model = identity.model || _('未核实（兼容型号：%s）').format(node.model || '-');
 			var ip = lookupAddress(hints, node.mac);
-			var title = aliases[normMac(node.mac)] || node.name || node.model || node.mac;
+			var statusBadge;
+			if (!running)
+				statusBadge = badge(_('Unknown'), '#999');
+			else if (node.online)
+				statusBadge = badge(_('Online'), '#46a546');
+			else
+				statusBadge = badge(_('Offline'), '#999');
 			table.appendChild(E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, title),
-				E('td', { 'class': 'td' }, node.model || '-'),
+				E('td', { 'class': 'td', 'title': _('兼容协议型号：%s').format(node.model || '-') }, model),
 				E('td', { 'class': 'td' }, ip
 					? E('a', { 'href': 'http://' + ip + '/', 'target': '_blank', 'rel': 'noreferrer' }, ip)
 					: '-'),
 				E('td', { 'class': 'td' }, node.mac),
 				E('td', { 'class': 'td' }, node.software || '-'),
 				E('td', { 'class': 'td' }, node.zte ? 'ZTE' : _('Standard')),
-				E('td', { 'class': 'td' }, node.light === 1 ? _('On') : (node.light === 0 ? _('Off') : '-')),
-				E('td', { 'class': 'td' }, (node.online && node.stations >= 0) ? String(node.stations) : '-'),
-				E('td', { 'class': 'td' }, node.online ? badge(_('Online'), '#46a546') : badge(_('Offline'), '#999')),
-				E('td', { 'class': 'td' }, (node.online && node.zte) ? self.renderNodeActions(node, title) : '-')
+				E('td', { 'class': 'td' }, lightReport(info, node, receivedAt)),
+				E('td', { 'class': 'td' }, (running && node.online && node.stations >= 0) ? String(node.stations) : '-'),
+				E('td', { 'class': 'td' }, statusBadge),
+				E('td', { 'class': 'td' }, nodeActionReady(info, node, receivedAt) ? self.renderNodeActions(node, title) : '-')
 			]));
 		});
 
@@ -255,18 +359,19 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var info = data[0], hints = data[1];
-		var statusBox = E('div', { 'id': 'zte-mesh-status' }, this.renderStatus(info));
-		var nodesBox = E('div', { 'id': 'zte-mesh-nodes' }, this.renderNodes(info, hints));
+		var info = data[0], hints = data[1], receivedAt = data[3];
+		var statusBox = E('div', { 'id': 'zte-mesh-status' }, this.renderStatus(info, receivedAt));
+		var nodesBox = E('div', { 'id': 'zte-mesh-nodes' }, this.renderNodes(info, hints, receivedAt));
 		var self = this;
 
 		poll.add(function() {
-			return Promise.all([ callStatus(), network.getHostHints().catch(function() { return {}; }) ]).then(function(res) {
-				dom.content(statusBox, self.renderStatus(res[0]));
-				dom.content(nodesBox, self.renderNodes(res[0], res[1]));
+			return Promise.all([ readStatus(), network.getHostHints().catch(function() { return {}; }) ]).then(function(res) {
+				dom.content(statusBox, self.renderStatus(res[0].info, res[0].receivedAt));
+				dom.content(nodesBox, self.renderNodes(res[0].info, res[1], res[0].receivedAt));
 			}).catch(function() {
-				dom.content(statusBox, E('div', { 'class': 'alert-message warning' }, _('Mesh 状态通信失败，当前状态未知。')));
-				dom.content(nodesBox, E('p', {}, _('无法确认节点在线状态，操作暂不可用。')));
+				var unknown = { status_error: true };
+				dom.content(statusBox, self.renderStatus(unknown));
+				dom.content(nodesBox, self.renderNodes(unknown, {}));
 			});
 		}, 5);
 
@@ -314,16 +419,22 @@ return view.extend({
 		o.value('slave', _('Child router'));
 		o.default = 'master';
 		o.optional = true;
+		/* Display the legacy role as main and migrate it on save, even if the selection is unchanged. */
+		o.forcewrite = role === 'auto';
+		o.cfgvalue = function(section_id) {
+			var value = this.super('cfgvalue', [ section_id ]);
+			return value === 'auto' ? 'main' : value;
+		};
 		o.description = _('Controller only: this router manages the child routers and gives them the Wi-Fi profile, but its own radios are left exactly as they are. That is the shape of most wired OpenWrt boxes at the head of a mesh, so it is the default. Main router: the same controller that also broadcasts the profile itself -- pick this when the box has Wi-Fi and should put the network on the air too. Child router: this router is a mesh agent, it hands nothing out and the controller gives it the Wi-Fi name, key and security. A child starts from the wireless network this router already broadcasts until the controller sends its own, so nothing has to be filled in here: the Wi-Fi, roaming and extra-network settings are hidden while the child role is selected. On the two roles that apply a profile here, a radio device that was switched off is switched on when the band is enabled, because a disabled radio puts nothing on the air; a radio switched off afterwards stays off until a different profile arrives. Changing the role restarts the service and reloads this page, and the child routers drop out of the topology for a short while.');
 
-		/* Only a child has a controller to reach over the radio. */
+		/* This configures AP BSS markings only, not an upstream station connection. */
 		if (child) {
-		o = s.taboption('general', form.ListValue, 'backhaul', _('Backhaul to the controller'));
+		o = s.taboption('general', form.ListValue, 'backhaul', _('Multi-AP backhaul BSS'));
 		o.value('off', _('Off (main SSIDs only)'));
 		o.value('multi_ap', _('Multi-AP (4-address)'));
 		o.default = 'off';
 		o.optional = true;
-		o.description = _('How the child role reaches the controller over the radio. Off: only the main SSIDs are applied, as before. Multi-AP: the hidden backhaul network the controller sends becomes its own BSS marked as a Multi-AP backhaul, and the main SSIDs are marked as fronthaul, so the mesh control traffic crosses the radio as 4-address Ethernet. Requires a hostapd built with Multi-AP support (the full wpad, not wpad-basic); nothing is created until the controller has sent a backhaul network.');
+		o.description = _('Off: only the main SSIDs are applied. Multi-AP: when the controller sends a backhaul network, wlan-sync creates an AP BSS marked multi_ap=2 and marks the main AP BSSs as fronthaul. This does not create a station (STA) connection to the controller and does not automatically establish wireless backhaul. Requires hostapd with Multi-AP support (full wpad, not wpad-basic). Use an existing wired link or a separately configured, compatible upstream connection.');
 
 		}
 
@@ -358,15 +469,16 @@ return view.extend({
 
 			o = s.taboption('wifi', form.Value, id + '_ssid', _('%s network name (SSID)').format(label));
 			o.datatype = 'and(minlength(1),maxlength(31))';
+			o.validate = function(section_id, value) { return utf8Value(section_id, value, 31, five); };
 			if (five) {
 				o.rmempty = true;
 				o.depends('wifi_dual_band_sync', '0');
 				o.placeholder = _('2.4 GHz name + suffix');
-				o.description = _('1 to 31 characters. Empty: the 2.4 GHz name plus the suffix below.');
+				o.description = _('1 to 31 UTF-8 bytes. Empty: the 2.4 GHz name plus the suffix below.');
 			} else {
 				o.rmempty = false;
 				o.default = 'ImmortalWrt';
-				o.description = _('1 to 31 characters. Required.');
+				o.description = _('1 to 31 UTF-8 bytes. Required.');
 			}
 
 			o = s.taboption('wifi', form.Value, id + '_key', _('%s password').format(label));
@@ -387,6 +499,7 @@ return view.extend({
 			if (five) {
 				o = s.taboption('wifi', form.Value, 'wifi_5g_suffix', _('5 GHz name suffix'));
 				o.datatype = 'and(minlength(1),maxlength(8))';
+					o.validate = function(section_id, value) { return utf8Value(section_id, value, 8, true); };
 				o.default = '-5G';
 				o.optional = true;
 				o.depends('wifi_dual_band_sync', '0');
@@ -502,9 +615,10 @@ return view.extend({
 
 		o = b.option(form.Value, 'ssid', _('Network name (SSID)'));
 		o.datatype = 'and(minlength(1),maxlength(31))';
+		o.validate = function(section_id, value) { return utf8Value(section_id, value, 31, false); };
 		o.rmempty = false;
 		o.placeholder = _('1 to 31 characters');
-		o.description = _('1 to 31 characters. Required.');
+		o.description = _('1 to 31 UTF-8 bytes. Required.');
 
 		o = b.option(form.Value, 'key', _('Password'));
 		o.password = true;
@@ -549,7 +663,7 @@ return view.extend({
 		o.modalonly = true;
 
 		var nm = m.section(ReportingGridSection, 'zte_mesh_node', _('Router names'),
-			_('Names for child routers, shown in the list above instead of the name the router reports. They are kept on this router only; the child routers keep their own names.'));
+			_('设置子路由的显示名称和已核实的实际型号。信息只保存在本机，不修改子路由名称、无线 MAC 或厂商协议标识；未核实的协议型号会明确标注。'));
 		nm.addremove = true;
 		nm.anonymous = true;
 		nm.nodescriptions = true;
@@ -564,6 +678,14 @@ return view.extend({
 		o.datatype = 'and(minlength(1),maxlength(63))';
 		o.rmempty = false;
 		o.description = _('1 to 63 characters.');
+
+		o = nm.option(form.Value, 'model', _('实际型号（已核实）'));
+		o.optional = true;
+		o.datatype = 'maxlength(63)';
+		o.description = _('填写系统或设备铭牌确认的型号；留空时不会把厂商兼容协议型号当成实际型号。');
+		o.validate = function(section_id, value) {
+			return utf8Value(section_id, value, 63, true);
+		};
 
 		var t = m.section(ReportingGridSection, 'zte_mesh_timer', _('Wi-Fi schedule'),
 			_('Switch Wi-Fi off during these windows on every child router. "All Wi-Fi" turns off the main networks and the guest and spare networks (the hidden backhaul network stays on); "Guest network" turns off guest network 1 only. A window that ends before it starts runs past midnight. Times are in the router\'s time zone (the zone in effect when the settings were saved).'));
@@ -643,8 +765,11 @@ return view.extend({
 		var restart = E('button', {
 			'class': 'btn cbi-button cbi-button-action',
 			'click': ui.createHandlerFn(this, function() {
-				return callRestart().then(function() {
-					ui.addNotification(null, E('p', _('The controller is restarting.')), 'info');
+				return callRestart().then(function(res) {
+					var problem = actionProblem(res);
+					ui.addNotification(null, E('p', problem || _('控制器重启请求已发送；是否完成尚未确认。')), problem ? 'warning' : 'info');
+				}).catch(function() {
+					ui.addNotification(null, E('p', _('与控制器通信失败，执行结果未知；请求可能已发送，请先查看状态。')), 'warning');
 				});
 			})
 		}, _('Restart controller'));

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+utf8_bytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
+
+utf8_text() {
+	local bytes
+	bytes=$(printf '%s' "$1" | hexdump -v -e '1/1 "%u\n"') || return 1
+	printf '%s\n' "$bytes" | awk '
+		BEGIN { need = 0; code = 0; minimum = 0; invalid = 0 }
+		{
+			if ($0 == "") next
+			if ($0 !~ /^[0-9]+$/) { invalid = 1; next }
+			byte = $1 + 0
+			if (need == 0) {
+				if (byte < 128) {
+					if (byte < 32 || byte == 127) invalid = 1
+				} else if (byte >= 194 && byte <= 223) {
+					need = 1; code = byte - 192; minimum = 128
+				} else if (byte >= 224 && byte <= 239) {
+					need = 2; code = byte - 224; minimum = 2048
+				} else if (byte >= 240 && byte <= 244) {
+					need = 3; code = byte - 240; minimum = 65536
+				} else invalid = 1
+			} else {
+				if (byte < 128 || byte > 191) invalid = 1
+				code = code * 64 + byte - 128
+				need--
+				if (need == 0 && (code < minimum || code > 1114111 ||
+					(code >= 55296 && code <= 57343) ||
+					(code >= 128 && code <= 159) || code == 8232 || code == 8233)) invalid = 1
+			}
+		}
+		END { exit (invalid || need != 0) ? 1 : 0 }
+	'
+}

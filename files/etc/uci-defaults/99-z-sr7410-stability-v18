@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# A new filename is needed because keep-overlay upgrades retain old uci-defaults whiteouts.
+[ -z "$(uci changes network)" ] && [ -z "$(uci changes nlbwmon)" ] || exit 1
+
+globals="$(uci -q show network | sed -n 's/^network\.\([^.=]*\)=globals$/\1/p' | head -n 1)"
+if [ -z "$globals" ]; then
+	globals=globals
+	uci set network.globals=globals || exit 1
+fi
+network_changed=0
+if [ "$(uci -q get "network.$globals.packet_steering")" != 2 ]; then
+	uci set "network.$globals.packet_steering=2" || { uci -q revert network; exit 1; }
+	network_changed=1
+fi
+if [ "$(uci -q get "network.$globals.steering_flows")" != 2048 ]; then
+	uci set "network.$globals.steering_flows=2048" || { uci -q revert network; exit 1; }
+	network_changed=1
+fi
+if [ "$network_changed" = 1 ] && ! uci commit network; then
+	uci -q revert network
+	exit 1
+fi
+if uci -q get 'nlbwmon.@nlbwmon[0]' >/dev/null && [ "$(uci -q get 'nlbwmon.@nlbwmon[0].netlink_buffer_size')" != 2097152 ]; then
+	uci set 'nlbwmon.@nlbwmon[0].netlink_buffer_size=2097152' || { uci -q revert nlbwmon; exit 1; }
+	if ! uci commit nlbwmon; then
+		uci -q revert nlbwmon
+		exit 1
+	fi
+fi
+ROM_HOOK=/rom/etc/hotplug.d/iface/99-sr7410-openclash-wan
+LIVE_HOOK=/etc/hotplug.d/iface/99-sr7410-openclash-wan
+if [ -f "$ROM_HOOK" ] && ! cmp -s "$ROM_HOOK" "$LIVE_HOOK"; then
+	cp -p "$ROM_HOOK" "$LIVE_HOOK" || exit 1
+fi
+/usr/sbin/sr7410-wifi-mac-auto

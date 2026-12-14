@@ -1,11 +1,18 @@
 # 中兴 SR7410（BE7200 Pro+）ImmortalWrt 25.12.1 最终优化修复版
 
+> **⭐ V5R20 综合更新（2026-12-14）**
+> - **后台安全刷写固件 + GitHub 仓库在线更新（不死 U-Boot 内核围栏保护）**：已直接整合进 **「系统 → 备份与升级」**（无重复菜单），支持一键检测本仓库 GitHub Releases 并自动匹配本机 `6B3`/`7B4` 单文件固件、异步下载校验、本地上传刷写，以及常驻 **「刷写固件时保留本机配置」** 选项（保留网口/WAN/PPPoE/光猫口/IPTV、Wi-Fi、EasyMesh、OpenClash、全锥 NAT、DHCP、SSH 密钥与密码，并屏蔽旧默认脚本防覆盖）。底层通过 RAMFS `stage2` + 内核围栏模块 `sr7410_bfw.ko`（仅开放 `0x05980000` 之后 B 槽区间）与 Header-Last 原子提交，**全程物理隔离 1.5 MiB 不死 Web U-Boot 与原厂 A 槽**。
+> - **外挂内核模块全结构体 ABI 对齐修复（彻底解决 U 盘挂载 Oops 重启）**：对齐 `#2258` 内核 26/26 核心结构体尺寸与偏移（含 `inode`/`bio`/`task_struct`/`cred`/`stack_canary`），彻底修复 FAT32 挂载重启问题，并加固 `sr7410-usb` 软链锁与子路由动态 `lan_ip` 回显。
+> - **Fullcone NAT 全链路加固与光猫管理口兼容**：独立表原子应用与失败回退、有界并发锁、放行 `wan` 区域 `defaultroute='0'` 的光猫管理口（如 `modem`）而不误判为多 WAN。
+> - **ZTE EasyMesh 深度优化**：中文 UTF-8 SSID 全链路兼容、实际型号展示、从节点 LAN 状态灯修复及子路由指示灯远程开关闭环，详见 [docs/MESH-OPTIMIZATION.md](docs/MESH-OPTIMIZATION.md)。
+> - **V5R18 自动 DNS/DHCP 与每机派生无线 MAC**：多设备刷同一固件自动按本机永久有线 MAC 派生唯一无线 MAC，`sr7410.lan` 跟随实际 LAN 接口地址。详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
+
 [![Target](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#硬件规格与实测支持状态)
 [![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#v5r16-原厂高级功能移植与满速测速图文介绍)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R17-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r17-2258-full)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R20-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
-面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R17`）** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
+面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R20`）** + **LuCI 后台安全在线更新** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
 
 本仓库完整收录最新最终版的 **不死 Web 恢复 U-Boot（Reset 按键触发 + 内置 DHCP + 中文 Web 刷机/双系统无损切换）**、内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**。
 
@@ -95,9 +102,9 @@
 
 ### 3. USB 3.0 存储管理 + Samba（ksmbd）+ FTP（vsftpd）文件共享
 路径：**服务 → USB 与文件共享**
-- **全文件系统即插即用**：内置 `usb-storage` / `uas` / `ext4` + 外挂 `vfat` / `exfat` / `ntfs3` + 中文字符集 `nls_utf8` / `nls_cp936`，支持一键挂载与安全弹出，不乱码。
-- **内核级 Samba（`ksmbd.ko`）**：零拷贝内核态 SMB 服务，一键开启共享 `\\192.168.5.1\SR7410-USB`，支持只读/读写权限切换。
-- **FTP 服务（`vsftpd`）**：一键开启 `ftp://192.168.5.1`，局域网多端极速互传。
+- **USB 存储管理**：提供 ext4 / FAT32 / exFAT / NTFS3 管理入口。新源码只读状态、不自动探测，显式挂载/卸载由互斥任务处理；“卸载分区”不等于整盘可安全拔出。当前实机未确认 UAS 可用，测试者硬盘尚未完成真实挂载/持续读写验收。
+- **内核级 Samba（`ksmbd.ko`）**：共享地址跟随实际 LAN IP，支持只读/读写权限设置；命令与进程状态反馈不替代客户端访问验证。
+- **FTP 服务（`vsftpd`）**：共享地址跟随实际 LAN IP，错误写入/服务命令不再假报成功；访问与吞吐仍须实际验收。
 
 ![USB 与文件共享界面预览](docs/images/16-v5r16-usb-samba-ftp.png)
 
@@ -398,8 +405,8 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 .
 ├── README.md                          # 项目总览、默认地址密码、优化亮点与快速刷机指南
 ├── LICENSE                            # GPL-2.0-only 开源协议
-├── MANIFEST-V5R13-2258.json           # 最新最终版 #2258 V5R13 构建摘要与分区校验清单
-├── MANIFEST-V5R10-2258.json           # V5R10 历史基线构建摘要与分区校验清单
+├── MANIFEST-V5R15-2258.json           # #2258 6B3 历史基线构建摘要与分区校验清单
+├── MANIFEST-V5R15-2258-7B4.json       # #2258 7B4 历史基线构建摘要与分区校验清单
 ├── configs/
 │   └── sr7410-packages.config         # 中文语言包与推荐功能包配置
 ├── dts/
@@ -414,13 +421,15 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 │   │   └── phy/zte/                   # PON/UNI SerDes PHY 驱动
 │   └── firmware/zte/zx279133/
 │       └── mcode_intel.bin            # ZX279133 PPU 微码
-├── files/                             # V5R13 完整用户态优化叠加层（已脱敏，含公共默认配置）
+├── files/                             # V5R20 完整用户态优化叠加层（已脱敏，含公共默认配置）
 │   ├── bin/genwancfg                  # 修复版 SyncDial 多线多拨配置生成器
-│   ├── etc/                           # board.json、公共默认 UCI、init.d、sysctl、hotplug、uci-defaults
-│   ├── lib/preinit/                   # MTD 分区严格准入（放行 mtd6 b_header + mtd7 rootfs_data）+ ath12k 绑定护栏
-│   ├── sbin/tempinfo                  # SoC 温度采集
-│   ├── usr/                           # sr7410-switch-stock、wan_ports、LuCI 硬件/双系统切换 RPC、uci.uc 修复、SyncDial/TurboACC/Mesh
-│   └── www/                           # LuCI 首页硬件监控卡片、网口状态视图与切回原厂系统页面
+│   ├── etc/                           # board.json、公共默认 UCI、init.d、sysctl、hotplug、uci-defaults、sr7410-version
+│   ├── lib/
+│   │   ├── preinit/                   # MTD 分区严格准入（放行 mtd6 b_header + mtd7 rootfs_data）+ ath12k 绑定护栏
+│   │   └── upgrade/                   # SR7410 原生 sysupgrade 平台脚本（RAMFS stage2 + 内核围栏）与保留配置清单
+│   ├── sbin/                          # fw4 包装器、tempinfo SoC 温度采集
+│   ├── usr/                           # sr7410-webflash、sr7410-ota、sr7410-usb、sr7410-fullcone-apply、sr7410-switch-stock、ZTE EasyMesh、LuCI RPC
+│   └── www/                           # LuCI 首页硬件监控卡片、整合版「备份与升级」页面、NAT/IPTV、USB 共享与 EasyMesh 页面
 ├── uboot/
 │   ├── UBOOT-B-PREFIX-WEB-6B3.bin     # 6B3 不死 Web 恢复 U-Boot 前缀 (1.5 MiB, CRC32=c605f32e)
 │   ├── UBOOT-B-PREFIX-WEB-7B4.bin     # 7B4 不死 Web 恢复 U-Boot 前缀 (1.5 MiB, CRC32=a8c44231)
@@ -428,21 +437,33 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 │   ├── DIFF.json                      # 原厂 U-Boot B 前缀差异清单
 │   └── src/                           # 不死 Web 恢复 U-Boot (`web_recovery/`) 与 TFTP 救援 C 源码
 ├── tools/
-│   └── sr7410-ssh-flasher/            # Windows 图形化刷机工具 v1.3.0（一键刷入不死 Web U-Boot + SSH 刷写 + 版本采集）
+│   ├── sr7410-ssh-flasher/            # Windows 图形化刷机工具 v1.3.0（一键刷入不死 Web U-Boot + SSH 刷写 + 版本采集）
+│   └── taier-speedtest/               # 中国信通院·全球网测 Go 源码
 ├── src/
-│   └── ledgpio/ledgpio.c              # SR7410 双色 LED GPIO-v2 守护源码
+│   ├── ledgpio/ledgpio.c              # SR7410 双色 LED GPIO-v2 守护源码
+│   ├── mesh-led/                      # ZTE EasyMesh 子路由指示灯远程开关源码
+│   ├── mesh-utf8/                     # ZTE EasyMesh 中文 UTF-8 SSID 校验与运行时补丁源码
+│   └── webflash/                      # 内核硬围栏模块 (`sr7410_bfw.c`) 与静态原子刷写引擎 (`sr7410_webflash.c`)
 ├── scripts/
 │   ├── apply_overlay.sh               # RootFS 叠加与权限/语法自动门禁脚本
+│   ├── repack_optimized_rootfs.sh     # RootFS 重包与隐私/权限/ELF 校验脚本
+│   ├── package_stable_firmware.py     # 6B3/7B4 单文件 SR74WEB1 固件打包与交叉校验器
+│   ├── patch_mesh_utf8.py             # EasyMesh UTF-8 补丁应用脚本
 │   ├── flash_b_slot_reference.sh      # U-Boot 刷写 B 槽参考命令清单
 │   ├── mkfit_lzma.py                  # 纯 Python FIT 镜像构建器
 │   └── validate_fit.py                # 严格只读 FIT/FDT 校验门禁
+├── tests/                             # 全链路自动化回归测试套件（UI / RPC / Runtime / FIT / C 夹具）
 └── docs/
     ├── WEB-UBOOT-GUIDE.md             # ⭐ 不死 Web U-Boot 刷机、Reset 救砖与双系统切换完整图文教程
     ├── SSH-FLASHER-GUIDE.md           # 免拆机 SSH 图形刷机工具教程
     ├── STOCK-COLLECT-GUIDE.md         # 多版本原厂固件只读适配采集教程
+    ├── MESH-OPTIMIZATION.md           # ZTE EasyMesh 中文/型号/灯控优化说明
+    ├── USB-MANAGEMENT-FIX.md          # USB 管理与内核模块 ABI 修复说明
+    ├── OPTIMIZATION-V5R19-NAT.md      # Fullcone NAT 启动隔离与状态校验说明
+    ├── OPTIMIZATION-V5R18.md          # 自动 DNS/DHCP 与每机无线 MAC 说明
     ├── FLASHING-GUIDE.md              # 传统 TTL 串口刷机、首次配置与救砖手册
     ├── UBOOT-TFTP-GUIDE.md            # 串口 TFTP RAM 救援使用教程
-    ├── CHANGELOG.md                   # V5 → V5R15 Rev4 完整变更记录
+    ├── CHANGELOG.md                   # V5 → V5R20 完整变更记录
     └── images/                        # 不死 Web U-Boot 界面截图、LuCI 截图、测速对比图与 TTL 接线图
 ```
 
@@ -450,7 +471,7 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 
 ## 校验清单与版本历史
 
-- 当前最新公开最终版发布页见 **[GitHub Releases · v5r15-rev4-webuboot](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)**（含不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0` + ImmortalWrt 25.12.1 `V5R15 Rev4`）；历史构建清单保留于 [`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json)、[`MANIFEST-V5R13-2258.json`](MANIFEST-V5R13-2258.json) 与 [`MANIFEST-V5R10-2258.json`](MANIFEST-V5R10-2258.json)。
+- 最新公开发布页见 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)**（含不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0` + `SR7410-WEB-6B3/7B4-*.bin`，支持路由器后台「系统 → 备份与升级」直接检测在线更新）；基线校验清单保留于 [`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json) 与 [`MANIFEST-V5R15-2258-7B4.json`](MANIFEST-V5R15-2258-7B4.json)。
 - 详细演进与修复说明见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
 ---

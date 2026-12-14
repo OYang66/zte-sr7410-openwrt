@@ -5,6 +5,9 @@
 # sandbox's wire attached to the LAN bridge.
 
 USE_PROCD=1
+LC_ALL=C
+export LC_ALL
+. /usr/libexec/zte-mesh/utf8-text
 START=96
 STOP=09
 
@@ -145,7 +148,7 @@ emit_band_options() {
 # config_foreach callback for 'config zte_mesh_bss': one extra SSID slot of a band
 BSS_SEEN=""
 bss_section() {
-	local sec="$1" band slot en ssid key hid sec_name acl radio code
+	local sec="$1" band slot en ssid key hid sec_name acl radio code ssid_bytes
 	config_get band "$sec" band ""
 	case "$band" in 24g) radio=0 ;; 5g) radio=1 ;; *) bad "zte_mesh_bss '$sec': band must be 24g or 5g"; BSS_FAIL=1; return 1 ;; esac
 	config_get slot "$sec" slot ""
@@ -156,9 +159,10 @@ bss_section() {
 	config_get ssid "$sec" ssid ""
 	config_get key "$sec" key ""
 	en=$(bool01 "$en") || { bad "zte_mesh_bss '$sec': enabled must be 0 or 1"; BSS_FAIL=1; return 1; }
-	[ "${#ssid}" -ge 1 ] && [ "${#ssid}" -le 31 ] && plain "$ssid" &&
+	ssid_bytes=$(utf8_bytes "$ssid")
+	[ "$ssid_bytes" -ge 1 ] && [ "$ssid_bytes" -le 31 ] && utf8_text "$ssid" &&
 	[ "${#key}" -ge 8 ] && [ "${#key}" -le 63 ] && plain "$key" ||
-		{ bad "zte_mesh_bss '$sec': ssid (1-31) and key (8-63) are required, printable ASCII"; BSS_FAIL=1; return 1; }
+		{ bad "zte_mesh_bss '$sec': SSID needs 1-31 UTF-8 bytes and key needs 8-63 printable ASCII bytes"; BSS_FAIL=1; return 1; }
 	emit "radio$radio.bss$slot.enabled" "$en"
 	emit "radio$radio.bss$slot.ssid" "$ssid"
 	emit "radio$radio.bss$slot.key" "$key"
@@ -350,7 +354,7 @@ write_local_plan() {
 
 # Writes $RUNDIR/config atomically (0600). Returns non-zero when incomplete or invalid.
 write_config() {
-	local e0 s0 k0 e1 s1 k1 sync suffix v radio key a b role h0 b0 h1 b1 s1_air k1_air
+	local e0 s0 k0 e1 s1 k1 sync suffix v radio key a b role h0 b0 h1 b1 s1_air k1_air launch_opt n0 n1 suffix_bytes
 	config_load zte_mesh
 	config_get role main mesh_role ""
 	config_get e0 main wifi_24g_enabled 1
@@ -380,27 +384,31 @@ write_config() {
 	# the 5 GHz name is not derived: with wifi_dual_band_sync 0, an empty wifi_5g_ssid becomes the 2.4 GHz name plus
 	# wifi_5g_suffix (default -5G, the factory rule) and an empty wifi_5g_key is the 2.4 GHz key. With sync on, the
 	# 5 GHz name and key are the 2.4 GHz ones and any wifi_5g_ssid / wifi_5g_key is ignored.
-	[ "${#s0}" -ge 1 ] && [ "${#s0}" -le 31 ] && [ "${#k0}" -ge 8 ] && [ "${#k0}" -le 63 ] && plain "$s0" && plain "$k0" || {
+	n0=$(utf8_bytes "$s0")
+	[ "$n0" -ge 1 ] && [ "$n0" -le 31 ] && [ "${#k0}" -ge 8 ] && [ "${#k0}" -le 63 ] && utf8_text "$s0" && plain "$k0" || {
 		if [ "$role" = slave ]; then
 			log "child role: no Wi-Fi profile and none to borrow (this router broadcasts no wireless network); set wifi_24g_ssid and wifi_24g_key"
 		else
-			log "Wi-Fi profile incomplete (2.4 GHz SSID of 1-31 and a key of 8-63 printable characters); not starting"
+			log "Wi-Fi profile incomplete (SSID needs 1-31 UTF-8 bytes and key needs 8-63 printable ASCII bytes); not starting"
 		fi
 		return 1
 	}
 	if [ "$sync" = 0 ]; then
 		if [ -n "$s1" ]; then
-			[ "${#s1}" -le 31 ] && plain "$s1" || { bad "wifi_5g_ssid must be 1-31 printable characters"; return 1; }
+			n1=$(utf8_bytes "$s1")
+			[ "$n1" -le 31 ] && utf8_text "$s1" || { bad "wifi_5g_ssid must be 1-31 bytes of valid UTF-8 text"; return 1; }
 		else
 			v=${suffix:--5G}
-			[ "${#v}" -ge 1 ] && [ "${#v}" -le 8 ] && plain "$v" || { bad "wifi_5g_suffix must be 1-8 printable characters"; return 1; }
-			[ $(( ${#s0} + ${#v} )) -le 31 ] || { bad "the derived 5 GHz name (2.4 GHz name + suffix) is longer than 31 characters"; return 1; }
+			suffix_bytes=$(utf8_bytes "$v")
+			[ "$suffix_bytes" -ge 1 ] && [ "$suffix_bytes" -le 8 ] && utf8_text "$v" || { bad "wifi_5g_suffix must be 1-8 bytes of valid UTF-8 text"; return 1; }
+			[ $(( n0 + suffix_bytes )) -le 31 ] || { bad "the derived 5 GHz name (2.4 GHz name + suffix) is longer than 31 characters"; return 1; }
 		fi
 		if [ -n "$k1" ]; then
 			[ "${#k1}" -ge 8 ] && [ "${#k1}" -le 63 ] && plain "$k1" || { bad "wifi_5g_key must be 8-63 printable characters"; return 1; }
 		fi
 	elif [ -n "$suffix" ]; then
-		plain "$suffix" && [ "${#suffix}" -le 8 ] || { bad "wifi_5g_suffix must be 1-8 printable characters"; return 1; }
+		suffix_bytes=$(utf8_bytes "$suffix")
+		utf8_text "$suffix" && [ "$suffix_bytes" -le 8 ] || { bad "wifi_5g_suffix must be 1-8 bytes of valid UTF-8 text"; return 1; }
 	fi
 
 	mkdir -p "$RUNDIR" && chmod 0700 "$RUNDIR" || return 1
@@ -510,9 +518,19 @@ write_config() {
 	*) rm -f "$RUNDIR/wlan-plan" ;;
 	esac
 
-	# Which optional policy keys exist (names only): a key that appears or disappears needs a restart, a changed value does not
-	{ grep -E '^(mesh\.role|wifi\.dual_band_sync|band_steer\.|roam\.|mlo\.enable)' "$RUNDIR/config" | cut -d= -f1 | sort
-	  echo "$VERSION_MODE"; } | tr '\n' ' ' > "$RUNDIR/restart.sig"
+	# Policy values are live; roles and launcher options determine the procd instances and only take effect at start.
+	{
+		grep -E '^(mesh\.role|wifi\.dual_band_sync|band_steer\.|roam\.|mlo\.enable)' "$RUNDIR/config" | cut -d= -f1 | sort
+		printf 'version=%s\n' "$VERSION_MODE"
+		case "$role" in main|auto) v=main ;; slave) v=slave ;; *) v=master ;; esac
+		printf 'role=%s\n' "$v"
+		for launch_opt in bridge emulator al_last mesh_v2; do
+			case "$launch_opt" in bridge) v=br-lan ;; mesh_v2) v=0 ;; *) v="" ;; esac
+			config_get v main "$launch_opt" "$v"
+			[ "$launch_opt" != mesh_v2 ] || v=$(bool01 "$v")
+			printf '%s=%s\n' "$launch_opt" "$v"
+		done
+	} > "$RUNDIR/restart.sig"
 }
 
 start_service() {
@@ -671,7 +689,7 @@ if [ "$role" != slave ] && [ -x "$MESH_SEARCH" ]; then
 reload_service() {
 	local old new
 	config_load zte_mesh
-	config_get_bool enabled main enabled 1
+	config_get_bool enabled main enabled 0
 	if [ "$enabled" != 1 ]; then
 		stop
 		return 0

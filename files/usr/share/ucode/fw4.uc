@@ -1944,6 +1944,13 @@ return {
 		push(this.state.helpers ||= [], helper);
 	},
 
+	check_fullcone_table: function() {
+		let p = fs.popen('/usr/sbin/nft list table ip sr7410_fullcone 2>/dev/null', 'r');
+		if (!p) return false;
+		let data = p.read('all') || '';
+		return p.close() == 0 && index(data, 'comment "!sr7410: Fullcone managed"') >= 0;
+	},
+
 	parse_defaults: function(data) {
 		if (this.state.defaults) {
 			this.warn_section(data, ": ignoring duplicate defaults section");
@@ -1976,6 +1983,7 @@ return {
 			disable_ipv6: [ "bool", null, UNSUPPORTED ],
 			flow_offloading: [ "bool", "0" ],
 			flow_offloading_hw: [ "bool", "0" ],
+			sr7410_fullcone: [ "bool", "0" ],
 
 			auto_includes: [ "bool", "1" ]
 		});

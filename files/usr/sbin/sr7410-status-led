@@ -2,9 +2,43 @@
 set -e
 [ "$(cat /proc/device-tree/model)" = 'ZTE SR7410' ] || exit 1
 LOCK=/var/run/sr7410-status-led.lock
-rm -rf "$LOCK" 2>/dev/null || true
-mkdir "$LOCK" 2>/dev/null || exit 1
+if command -v flock >/dev/null 2>&1; then
+    exec 9> "$LOCK"
+    flock -n 9 || exit 1
+else
+    mkdir "$LOCK" 2>/dev/null || exit 1
+fi
 STATE=/var/run/sr7410-status-led.state
+CONTROL=/run/zte-mesh/led-control
+umask 077
+[ ! -L "$CONTROL" ] || exit 1
+mkdir -p "$CONTROL"
+chmod 700 "$CONTROL"
+light_id=0
+light_on=1
+load_light_request() {
+    local key value seen_id=0 seen_on=0 invalid=0
+    request_id=''; request_on=''
+    [ -f "$CONTROL/request" ] && [ ! -L "$CONTROL/request" ] || return 1
+    [ "$(wc -c < "$CONTROL/request")" -lt 96 ] || return 1
+    while IFS='=' read -r key value || [ -n "$key$value" ]; do
+        case "$key" in
+            request) [ "$seen_id" = 0 ] || invalid=1; seen_id=1; request_id=$value ;;
+            on) [ "$seen_on" = 0 ] || invalid=1; seen_on=1; request_on=$value ;;
+            *) invalid=1 ;;
+        esac
+    done < "$CONTROL/request"
+    [ "$invalid" = 0 ] && [ "$seen_id" = 1 ] && [ "$seen_on" = 1 ] || return 1
+    case "$request_id" in ''|*[!0-9-]*) return 1 ;; esac
+    [ "${#request_id}" -lt 64 ] || return 1
+    case "$request_id" in *[0-9]*) ;; *) return 1 ;; esac
+    case "$request_on" in 0|1) ;; *) return 1 ;; esac
+}
+publish_light_applied() {
+    [ "$uplink" = lan ] || return 0
+    printf 'request=%s\non=%s\n' "$light_id" "$light_on" > "$CONTROL/applied.$$.tmp"
+    mv -f "$CONTROL/applied.$$.tmp" "$CONTROL/applied"
+}
 echo boot > "$STATE"
 /usr/sbin/sr7410-ledgpio "$STATE" &
 OWNER=$!
@@ -12,22 +46,60 @@ cleanup() {
     trap - EXIT INT TERM
     kill -TERM "$OWNER" 2>/dev/null || true
     wait "$OWNER" 2>/dev/null || true
-    rm -f "$STATE"
-    rmdir "$LOCK" 2>/dev/null || true
+    rm -f "$STATE" "$CONTROL/ready" "$CONTROL/applied" "$CONTROL/observed" \
+        "$CONTROL/ready.$$.tmp" "$CONTROL/applied.$$.tmp"
+    [ -d "$LOCK" ] && rmdir "$LOCK" 2>/dev/null || rm -f "$LOCK" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 . /usr/share/libubox/jshn.sh
 bad=0
+last_uplink=''
 while kill -0 "$OWNER" 2>/dev/null; do
-    status="$(ubus call network.interface.wan status 2>/dev/null || echo '{}')"
+    uplink=wan
+    role=$(uci -q get zte_mesh.main.mesh_role 2>/dev/null || true)
+    enabled=$(uci -q get zte_mesh.main.enabled 2>/dev/null || true)
+    if [ "$role" = slave ]; then
+        case "$enabled" in 1|true|yes|on|enabled) uplink=lan ;; esac
+    fi
+    if [ "$uplink" != "$last_uplink" ]; then
+        bad=0
+        last_uplink=$uplink
+        printf 'UPLINK interface=%s\n' "$uplink"
+    fi
+    if [ "$uplink" = lan ]; then
+        if load_light_request; then
+            [ "$light_on" = "$request_on" ] || bad=0
+            light_id=$request_id
+            light_on=$request_on
+        fi
+        printf 'slave\n' > "$CONTROL/ready.$$.tmp"
+        mv -f "$CONTROL/ready.$$.tmp" "$CONTROL/ready"
+        if [ "$light_on" = 0 ]; then
+            echo off > "$STATE"
+            publish_light_applied
+            sleep 1
+            continue
+        fi
+    else
+        light_id=0
+        light_on=1
+        rm -f "$CONTROL/ready" "$CONTROL/applied"
+    fi
+    status="$(ubus call "network.interface.$uplink" status 2>/dev/null || echo '{}')"
     up=''; l3_device=''
-    json_load "$status" || true
-    json_get_vars up l3_device || true
+    if json_load "$status"; then
+        json_get_vars up l3_device || true
+    fi
     ok=0
     if [ "$up" = 1 ] && [ -n "$l3_device" ]; then
         gw="$(ip -4 route show default dev "$l3_device" 2>/dev/null | awk '/via/ {print $3; exit}')"
-        for target in 223.5.5.5 119.29.29.29 "$gw"; do
-            [ -n "$target" ] || continue
+        targets="223.5.5.5 119.29.29.29 $gw"
+        if [ "$uplink" = lan ]; then
+            # A reachable LAN gateway alone does not establish Internet access.
+            targets=''
+            [ -z "$gw" ] || targets='223.5.5.5 119.29.29.29 1.1.1.1'
+        fi
+        for target in $targets; do
             if ping -c 1 -W 1 -I "$l3_device" "$target" >/dev/null 2>&1; then
                 ok=1
                 break
@@ -47,6 +119,7 @@ while kill -0 "$OWNER" 2>/dev/null; do
     else
         echo boot > "$STATE"
     fi
-    sleep 3
+    publish_light_applied
+    sleep 2
 done
 exit 1

@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Kept overlay scripts must be updated before firewall starts at S19.
+START=18
+
+start() {
+    for path in usr/sbin/sr7410-fullcone-apply sbin/fw4 usr/share/ucode/fw4.uc usr/share/firewall4/templates/ruleset.uc usr/share/rpcd/ucode/sr7410_extra www/luci-static/resources/view/network/sr7410-nat-iptv.js; do
+        [ ! -f "/rom/$path" ] || cmp -s "/rom/$path" "/$path" || cp -p "/rom/$path" "/$path" || return 1
+    done
+    /usr/sbin/sr7410-fullcone-apply prepare
+}

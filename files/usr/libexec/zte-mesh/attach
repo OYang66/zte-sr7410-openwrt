@@ -2,14 +2,21 @@
 # SPDX-License-Identifier: GPL-2.0-only
 BR=${1:-br-lan}
 PORT=zmesh0
+ready=0
 while :; do
 	if [ -d "/sys/class/net/lab-peer" ]; then
 		ip link set dev lab-peer name "$PORT" 2>/dev/null
 	fi
 	if [ -d "/sys/class/net/$PORT" ] && [ ! -e "/sys/class/net/$BR/brif/$PORT" ]; then
-		ip link set dev "$PORT" master "$BR" 2>/dev/null &&
-			ip link set dev "$PORT" up 2>/dev/null &&
-			logger -t zte-mesh "attached $PORT to $BR"
+		ip link set dev "$PORT" master "$BR" 2>/dev/null
 	fi
-	if [ -e "/sys/class/net/$BR/brif/$PORT" ]; then sleep 15; else sleep 1; fi
+	if [ -d "/sys/class/net/$PORT" ] && [ -e "/sys/class/net/$BR/brif/$PORT" ] &&
+		ip link set dev "$PORT" up 2>/dev/null; then
+		[ "$ready" = 1 ] || logger -t zte-mesh "attached $PORT to $BR"
+		ready=1
+		sleep 15
+	else
+		ready=0
+		sleep 1
+	fi
 done

@@ -11,16 +11,51 @@
 # reboot_node / light_node hand a one-line request to the running controller service (a file in
 # /run/zte-mesh/actions, consumed within a second) and wait a few seconds for its answer in state.json:
 # {"result": 0} = sent to the daemon, -3 = no such online ZTE node, -4 = daemon not ready, -2 = malformed,
-# -5 = the controller is not running, null = no answer yet.
+# -5 = the controller is not running or runtime dependencies are missing, null = no valid answer yet.
+# Other integer results are terminal helper/daemon errors (e.g. 3, -1000, -1001).
+# Neither 0 nor null confirms execution or the child's actual indicator state.
 
 RUNDIR=${ZTE_MESH_RUNDIR:-/run/zte-mesh}
 STATE="$RUNDIR/state.json"
 ACTIONS="$RUNDIR/actions"
 
+runtime_installed() {
+	[ -d /usr/lib/zte-mesh/root ] && [ -x /usr/libexec/zte-mesh/ns-run ] &&
+		[ -x /etc/init.d/zte-mesh ] && command -v ubus >/dev/null 2>&1 &&
+		command -v jsonfilter >/dev/null 2>&1 && command -v uci >/dev/null 2>&1
+}
+
+controller_running() {
+	local services
+	services=$(ubus call service list '{"name":"zte-mesh"}' 2>/dev/null) || return 1
+	[ "$(jsonfilter -s "$services" -e '@["zte-mesh"].instances.controller.running' 2>/dev/null)" = true ]
+}
+
+# Read one valid snapshot. Corrupt or absent state must not break the RPC JSON reply.
+load_state() {
+	local now mtime
+	state=null
+	age=-1
+	[ -s "$STATE" ] || return 0
+	state=$(jsonfilter -i "$STATE" -e '@' 2>/dev/null) || state=null
+	case "$state" in \{*) ;; *) state=null; return 0 ;; esac
+	now=$(date +%s)
+	mtime=$(date -r "$STATE" +%s 2>/dev/null || echo 0)
+	age=$((now - mtime))
+}
+
 # node_action VERB MAC [ARG]: writes the request, waits up to 8 s for its result, prints the JSON reply
 node_action() {
-	local id req i res
-	[ -d "$ACTIONS" ] && [ -s "$STATE" ] || { printf '{ "result": -5 }\n'; return; }
+	local id req i res state age role
+	runtime_installed && controller_running || { printf '{ "result": -5 }\n'; return; }
+	role=$(uci -q get zte_mesh.main.mesh_role 2>/dev/null)
+	load_state
+	[ "$role" != slave ] && [ -d "$ACTIONS" ] && [ "$age" -ge 0 ] && [ "$age" -le 10 ] &&
+		[ "$(jsonfilter -s "$state" -e '@.running' 2>/dev/null)" = true ] ||
+		{ printf '{ "result": -4 }\n'; return; }
+	[ "$(jsonfilter -s "$state" -e "@.nodes[@.mac='$2'].online" 2>/dev/null)" = true ] &&
+		[ "$(jsonfilter -s "$state" -e "@.nodes[@.mac='$2'].zte" 2>/dev/null)" = true ] ||
+		{ printf '{ "result": -3 }\n'; return; }
 	id="$(date +%s)-$$"
 	req="$1 $2"
 	[ -n "$3" ] && req="$req $3"
@@ -30,8 +65,24 @@ node_action() {
 	while [ "$i" -lt "${ZTE_MESH_ACTION_WAIT:-8}" ]; do
 		sleep 1
 		i=$((i + 1))
+		controller_running || {
+			rm -f "$ACTIONS/$id.act"
+			printf '{ "result": -5 }\n'
+			return
+		}
 		res=$(jsonfilter -i "$STATE" -e "@.actions[@.id='$id'].status" 2>/dev/null)
-		[ -n "$res" ] && { printf '{ "result": %s }\n' "$res"; return; }
+		# Return every terminal integer, but never interpolate malformed or multiple replies into JSON.
+		case "$res" in
+		0|-0)
+			printf '{ "result": 0 }\n'; return
+			;;
+		[1-9]*|-[1-9]*)
+			case "${res#-}" in
+			*[!0-9]*) ;;
+			*) printf '{ "result": %s }\n' "$res"; return ;;
+			esac
+			;;
+		esac
 	done
 	printf '{ "result": null }\n'
 }
@@ -52,18 +103,10 @@ call)
 	case "$2" in
 	status)
 		installed=false
-		[ -x /usr/libexec/zte-mesh/ns-run ] && installed=true
+		runtime_installed && installed=true
 		running=false
-		ubus call service list '{"name":"zte-mesh"}' 2>/dev/null | grep -q '"running": true' && running=true
-		age=-1
-		if [ -s "$STATE" ]; then
-			now=$(date +%s)
-			mtime=$(date -r "$STATE" +%s 2>/dev/null || echo 0)
-			age=$((now - mtime))
-			state=$(cat "$STATE")
-		else
-			state=null
-		fi
+		controller_running && running=true
+		load_state
 		attached=false
 		[ -e /sys/class/net/zmesh0/master ] && attached=true
 		role=$(uci -q get zte_mesh.main.mesh_role 2>/dev/null)
@@ -84,16 +127,18 @@ call)
 			sync=$(printf '{ "epoch": %s, "result": "%s", "bands": "%s", "message": "%s" }' \
 				"$sy_epoch" "$sy_result" \
 				"$(printf '%s' "$sy_bands" | tr -cd '0-9a-zA-Z _,-')" \
-				"$(printf '%s' "$sy_message" | tr -cd '0-9a-zA-Z _,-.:')")
+				"$(printf '%s' "$sy_message" | tr -d '"\\\000-\037\177')")
 		fi
 		printf '{ "installed": %s, "running": %s, "attached": %s, "role": "%s", "sync": %s, "age": %d, "state": %s }\n' \
 			"$installed" "$running" "$attached" "$role" "$sync" "$age" "$state"
 		;;
 	restart)
+		runtime_installed || { printf '{ "result": -5 }\n'; exit 0; }
 		( /etc/init.d/zte-mesh restart >/dev/null 2>&1 </dev/null & )
 		printf '{ "result": 0 }\n'
 		;;
 	reboot_node|light_node)
+		runtime_installed || { printf '{ "result": -5 }\n'; exit 0; }
 		read -r input
 		mac=$(jsonfilter -s "$input" -e '@.mac' 2>/dev/null | tr 'A-F' 'a-f')
 		valid_mac "$mac" || { printf '{ "result": -2 }\n'; exit 0; }

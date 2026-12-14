@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Only the old firmware's literal defaults are migrated; custom routes and DNS remain untouched.
+. /lib/functions.sh
+
+changed=0
+failed=0
+replace_alias=0
+
+remove_legacy_address() {
+	local value="$1" section="$2"
+	[ "$value" = '/sr7410.lan/192.168.5.1' ] || return 0
+	if uci -q del_list "dhcp.$section.address=$value"; then
+		changed=1
+		replace_alias=1
+	else
+		failed=1
+	fi
+}
+
+migrate_dnsmasq() {
+	config_list_foreach "$1" address remove_legacy_address "$1"
+}
+
+remove_legacy_option() {
+	local value="$1" section="$2" option="$3"
+	case "$value" in
+		3,192.168.5.1|6,192.168.5.1) ;;
+		*) return 0 ;;
+	esac
+	if uci -q del_list "dhcp.$section.$option=$value"; then
+		changed=1
+	else
+		failed=1
+	fi
+}
+
+migrate_lan() {
+	local section="$1" interface aliases
+	config_get interface "$section" interface
+	[ "$interface" = lan ] || return 0
+	config_list_foreach "$section" dhcp_option remove_legacy_option "$section" dhcp_option
+	config_list_foreach "$section" dhcp_option_force remove_legacy_option "$section" dhcp_option_force
+	[ "$replace_alias" = 1 ] || return 0
+	config_get aliases "$section" interface_name
+	case " $aliases " in
+		*' sr7410.lan '*) return 0 ;;
+	esac
+	if uci -q add_list "dhcp.$section.interface_name=sr7410.lan"; then
+		changed=1
+	else
+		failed=1
+	fi
+}
+
+[ -z "$(uci changes dhcp)" ] || exit 1
+config_load dhcp || exit 1
+config_foreach migrate_dnsmasq dnsmasq
+config_foreach migrate_lan dhcp
+[ "$failed" = 0 ] || { uci -q revert dhcp; exit 1; }
+[ "$changed" = 1 ] || exit 0
+if ! uci commit dhcp; then
+	uci -q revert dhcp
+	exit 1
+fi

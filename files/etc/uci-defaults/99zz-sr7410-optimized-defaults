@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Guarded one-shot defaults installer: never overwrites user settings restored
+# via sysupgrade keep-config upgrades.
+set -eu
+[ ! -f /etc/sr7410-defaults-installed ] || exit 0
+[ ! -f /sysupgrade.tgz ] || exit 0
+[ -f /usr/share/sr7410-defaults/settings.sha256 ] || exit 0
+[ -f /usr/share/sr7410-defaults/settings.tar.gz ] || exit 0
+sha256sum -c /usr/share/sr7410-defaults/settings.sha256 >/dev/null
+tar -xzf /usr/share/sr7410-defaults/settings.tar.gz -C /
+chmod 0700 /etc/dropbear
+chmod 0600 /etc/dropbear/* /etc/config/wireless /etc/config/zte_mesh /etc/shadow
+/etc/init.d/sr7410-cpufreq enable
+/etc/init.d/sr7410-irq-balance enable
+/etc/init.d/sr7410-status-led enable
+/etc/init.d/zte-mesh enable
+/etc/init.d/nlbwmon enable
+/etc/init.d/turboacc enable
+rm -f /etc/rc.d/S99sr1010-netled
+printf '%s\n' '20261130-v5 optimized settings installed as immutable defaults' > /etc/sr7410-defaults-installed
+sync
+exit 0

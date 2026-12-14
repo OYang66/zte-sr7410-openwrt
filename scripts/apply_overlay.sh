@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Apply SR7410 V5R13 userspace overlay to a target rootfs directory and
+# Apply SR7410 userspace overlay to a target rootfs directory and
 # enforce strict file permissions (zero world-writable files so rpcd/ucode.so
 # never rejects LuCI scripts).
 set -eu
@@ -17,8 +17,56 @@ SRC="$REPO_DIR/files"
 
 cp -a "$SRC/." "$ROOT/"
 
-# Enforce executable permissions on scripts/init/hotplug/uci-defaults
-for rel in     bin/genwancfg     sbin/tempinfo     lib/netifd/proto/ppp.sh     usr/libexec/zx279133-wan-ports     usr/libexec/zte-mesh/attach     usr/libexec/zte-mesh/wlan-sync     usr/libexec/rpcd/luci.zte-mesh     usr/sbin/sr7410-status-led     usr/sbin/sr7410-switch-stock     usr/sbin/sr7410-wifi-watchdog     usr/sbin/sr7410-wan-speedtest     etc/board.d/99-z-sr7410-physical-ports     etc/uci-defaults/98-sr7410-ppu5-eth0-migrate     etc/uci-defaults/99-sr7410-opt-defaults     etc/hotplug.d/iface/01-dialcheck     etc/hotplug.d/iface/01-mvifcreate     etc/hotplug.d/iface/95-sr7410-pppoe-rps     etc/hotplug.d/iface/99-sr7410-openclash-wan     etc/init.d/done     etc/init.d/sr7410-cpufreq     etc/init.d/sr7410-feature-guard     etc/init.d/sr7410-irq-balance     etc/init.d/sr7410-status-led     etc/init.d/sr7410-wifi-watchdog     etc/init.d/syncdial     etc/init.d/turboacc     etc/init.d/zte-mesh     etc/rc.local
+# Enforce executable permissions on scripts/init/hotplug/uci-defaults and compiled binaries
+for rel in \
+    usr/sbin/sr7410-ledgpio \
+    usr/sbin/sr7410-webflash \
+    usr/sbin/sr7410-ota \
+    usr/lib/zte-mesh/root/lib/libzte_agent_mm.so \
+    usr/lib/zte-mesh/root/bin/db-engine-probe \
+    usr/sbin/sr7410-usb \
+    etc/init.d/sr7410-usb \
+    etc/uci-defaults/99-z-sr7410-usb-v20 \
+    sbin/fw4 \
+    usr/sbin/sr7410-fullcone-apply \
+    etc/init.d/sr7410-nat \
+    etc/uci-defaults/99-z-sr7410-nat-v19 \
+    bin/genwancfg \
+    sbin/tempinfo \
+    lib/netifd/proto/ppp.sh \
+    usr/libexec/zx279133-wan-ports \
+    usr/libexec/zte-mesh/utf8-text \
+    usr/libexec/zte-mesh/attach \
+    usr/libexec/zte-mesh/wlan-sync \
+    usr/libexec/rpcd/luci.zte-mesh \
+    usr/sbin/sr7410-status-led \
+    usr/sbin/sr7410-switch-stock \
+    usr/sbin/sr7410-ota \
+    lib/upgrade/platform.sh \
+    usr/sbin/sr7410-wifi-watchdog \
+    usr/sbin/sr7410-wan-speedtest \
+    etc/board.d/99-z-sr7410-physical-ports \
+    etc/uci-defaults/98-sr7410-ppu5-eth0-migrate \
+    etc/uci-defaults/99-sr7410-opt-defaults \
+    etc/uci-defaults/99zz-sr7410-optimized-defaults \
+    etc/uci-defaults/99-z-sr7410-auto-dns-dhcp \
+    etc/uci-defaults/99-z-sr7410-stability-v18 \
+    usr/sbin/sr7410-wifi-mac-auto \
+    etc/init.d/sr7410-wifi-mac \
+    etc/hotplug.d/iface/01-dialcheck \
+    etc/hotplug.d/iface/01-mvifcreate \
+    etc/hotplug.d/iface/95-sr7410-pppoe-rps \
+    etc/hotplug.d/iface/99-sr7410-openclash-wan \
+    etc/init.d/done \
+    etc/init.d/sr7410-cpufreq \
+    etc/init.d/sr7410-feature-guard \
+    etc/init.d/sr7410-irq-balance \
+    etc/init.d/sr7410-status-led \
+    etc/init.d/sr7410-wifi-watchdog \
+    etc/init.d/syncdial \
+    etc/init.d/turboacc \
+    etc/init.d/zte-mesh \
+    etc/rc.local
 do
     [ -f "$ROOT/$rel" ] && chmod 0755 "$ROOT/$rel"
 done
@@ -33,6 +81,21 @@ if [ -f "$ROOT/etc/init.d/sr7410-wifi-watchdog" ]; then
     ln -sf "../init.d/sr7410-wifi-watchdog" "$ROOT/etc/rc.d/S99sr7410-wifi-watchdog"
 fi
 
+if [ -f "$ROOT/etc/init.d/sr7410-wifi-mac" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-wifi-mac" "$ROOT/etc/rc.d/S19sr7410-wifi-mac"
+fi
+
+if [ -f "$ROOT/etc/init.d/sr7410-nat" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-nat" "$ROOT/etc/rc.d/S18sr7410-nat"
+fi
+
+if [ -f "$ROOT/etc/init.d/sr7410-usb" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-usb" "$ROOT/etc/rc.d/S18sr7410-usb"
+fi
+
 # Restrict sensitive config files
 for rel in     etc/config/wireless     etc/config/network
 do
@@ -40,7 +103,44 @@ do
 done
 
 # Enforce 0644 on LuCI/rpcd/ucode assets
-for rel in     lib/preinit/80_mount_root     etc/board.json     etc/sr7410-feature-kernel.json     usr/share/rpcd/ucode/sr7410_hw     usr/share/rpcd/ucode/sr7410_system     usr/share/rpcd/ucode/luci     usr/share/ucode/luci/controller/admin/uci.uc     usr/share/rpcd/acl.d/luci-mod-status-index-sr7410.json     usr/share/rpcd/acl.d/luci-app-zte-mesh.json     usr/share/rpcd/acl.d/luci-app-sr7410-system.json     usr/share/luci/menu.d/luci-app-sr7410-system.json     usr/share/ucitrack/luci-app-syncdial.json     www/luci-static/resources/view/status/include/15_sr7410_hw.js     www/luci-static/resources/view/status/include/29_ports.js     www/luci-static/resources/view/network/zte-mesh.js     www/luci-static/resources/view/system/switch-stock.js
+for rel in \
+    usr/share/ucode/fw4.uc \
+    usr/share/firewall4/templates/ruleset.uc \
+    usr/share/rpcd/ucode/sr7410_extra \
+    www/luci-static/resources/view/network/sr7410-nat-iptv.js \
+    www/luci-static/resources/view/services/sr7410-usb-share.js \
+    lib/preinit/80_mount_root \
+    etc/board.json \
+    etc/sr7410-feature-kernel.json \
+    usr/share/rpcd/ucode/sr7410_hw \
+    usr/share/rpcd/ucode/sr7410_system \
+    usr/share/rpcd/ucode/luci \
+    usr/share/ucode/luci/controller/admin/uci.uc \
+    usr/share/rpcd/acl.d/luci-mod-status-index-sr7410.json \
+    usr/share/rpcd/acl.d/luci-app-zte-mesh.json \
+    usr/share/rpcd/acl.d/luci-app-sr7410-system.json \
+    usr/share/luci/menu.d/luci-app-sr7410-system.json \
+    usr/share/ucitrack/luci-app-syncdial.json \
+    www/luci-static/resources/view/status/include/15_sr7410_hw.js \
+    www/luci-static/resources/view/status/include/29_ports.js \
+    www/luci-static/resources/view/network/zte-mesh.js \
+    www/luci-static/resources/view/system/switch-stock.js \
+    www/luci-static/resources/view/system/flash.js \
+    lib/upgrade/platform.sh \
+    lib/upgrade/keep.d/sr7410-extra \
+    etc/sr7410-version \
+    lib/modules/6.18.38+/sr7410_bfw.ko \
+    lib/modules/6.18.38+/exfat.ko \
+    lib/modules/6.18.38+/fat.ko \
+    lib/modules/6.18.38+/ksmbd.ko \
+    lib/modules/6.18.38+/nft_fullcone.ko \
+    lib/modules/6.18.38+/nls_cp437.ko \
+    lib/modules/6.18.38+/nls_cp936.ko \
+    lib/modules/6.18.38+/nls_iso8859-1.ko \
+    lib/modules/6.18.38+/nls_ucs2_utils.ko \
+    lib/modules/6.18.38+/nls_utf8.ko \
+    lib/modules/6.18.38+/ntfs3.ko \
+    lib/modules/6.18.38+/vfat.ko
 do
     [ -f "$ROOT/$rel" ] && chmod 0644 "$ROOT/$rel"
 done
@@ -49,9 +149,51 @@ done
 find "$ROOT" -type f -perm -0002 -exec chmod go-w {} +
 
 # Verify shell syntax on core scripts
-for rel in     bin/genwancfg     sbin/tempinfo     lib/netifd/proto/ppp.sh     usr/libexec/zx279133-wan-ports     usr/sbin/sr7410-switch-stock     usr/sbin/sr7410-wifi-watchdog     usr/sbin/sr7410-wan-speedtest     lib/preinit/80_mount_root     etc/init.d/sr7410-feature-guard     etc/init.d/sr7410-wifi-watchdog     etc/board.d/99-z-sr7410-physical-ports     etc/uci-defaults/98-sr7410-ppu5-eth0-migrate     etc/uci-defaults/99-sr7410-opt-defaults     etc/init.d/done     etc/init.d/syncdial
+for rel in \
+    usr/sbin/sr7410-usb \
+    etc/init.d/sr7410-usb \
+    etc/uci-defaults/99-z-sr7410-usb-v20 \
+    sbin/fw4 \
+    usr/sbin/sr7410-fullcone-apply \
+    etc/init.d/sr7410-nat \
+    etc/uci-defaults/99-z-sr7410-nat-v19 \
+    usr/sbin/sr7410-status-led \
+    etc/init.d/zte-mesh \
+    usr/libexec/zte-mesh/utf8-text \
+    usr/libexec/zte-mesh/attach \
+    usr/libexec/zte-mesh/wlan-sync \
+    usr/libexec/rpcd/luci.zte-mesh \
+    etc/hotplug.d/iface/99-sr7410-openclash-wan \
+    bin/genwancfg \
+    sbin/tempinfo \
+    lib/netifd/proto/ppp.sh \
+    usr/libexec/zx279133-wan-ports \
+    usr/sbin/sr7410-switch-stock \
+    usr/sbin/sr7410-ota \
+    lib/upgrade/platform.sh \
+    usr/sbin/sr7410-wifi-watchdog \
+    usr/sbin/sr7410-wan-speedtest \
+    lib/preinit/80_mount_root \
+    etc/init.d/sr7410-feature-guard \
+    etc/init.d/sr7410-wifi-watchdog \
+    etc/board.d/99-z-sr7410-physical-ports \
+    etc/uci-defaults/98-sr7410-ppu5-eth0-migrate \
+    etc/uci-defaults/99-sr7410-opt-defaults \
+    etc/uci-defaults/99zz-sr7410-optimized-defaults \
+    etc/uci-defaults/99-z-sr7410-auto-dns-dhcp \
+    etc/uci-defaults/99-z-sr7410-stability-v18 \
+    usr/sbin/sr7410-wifi-mac-auto \
+    etc/init.d/sr7410-wifi-mac \
+    etc/init.d/done \
+    etc/init.d/syncdial
 do
-    [ -f "$ROOT/$rel" ] && sh -n "$ROOT/$rel"
+    if [ -f "$ROOT/$rel" ]; then
+        case "$rel" in
+            # dash cannot parse ash's multi-digit file descriptor redirections.
+            sbin/fw4) bash -n "$ROOT/$rel" ;;
+            *) sh -n "$ROOT/$rel" ;;
+        esac
+    fi
 done
 
 WW_COUNT="$(find "$ROOT" -type f -perm -0002 | wc -l)"
@@ -60,4 +202,4 @@ if [ "$WW_COUNT" -ne 0 ]; then
     exit 1
 fi
 
-echo "SR7410 V5R13 overlay applied and verified cleanly."
+echo "SR7410 overlay applied and verified cleanly."

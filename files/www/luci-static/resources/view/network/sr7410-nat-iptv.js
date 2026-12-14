@@ -30,6 +30,50 @@ return view.extend({
 		natStd.checked = !st.fullcone;
 		natFc.checked  = !!st.fullcone;
 
+		var natStatus = E('div', { 'id': 'sr-nat-status', 'role': 'status', 'aria-live': 'polite' });
+		function showNatStatus(data) {
+			var phase = data.nat_phase || 'unknown';
+			var phases = {
+				active: _('Fullcone IPv4 UDP 规则已运行'),
+				standard: _('标准 NAT 规则已运行'),
+				pending: _('等待 WAN / 防火墙就绪；暂用标准 NAT'),
+				fallback: _('Fullcone 未生效，已回退标准 NAT'),
+				error: _('NAT 配置或运行状态异常'),
+				unknown: _('未取得 NAT 运行状态')
+			};
+			natStatus.replaceChildren(
+				E('p', {}, phases[phase] || phases.unknown),
+				E('p', {}, _('内核模块：') + (data.fullcone_mod ? _('已加载（不等于 NAT1 验证成功）') : _('未加载'))),
+				E('p', {}, _('软件流表：') + (data.flow_active ? _('运行中') : _('未运行')) + _('；硬件流表：') + (data.flow_hw_active ? _('已启用') : _('未启用'))),
+				E('p', { 'class': 'warning' }, data.nat_error || '')
+			);
+		}
+		showNatStatus(st);
+		var natBusy = false;
+		var natButton = E('button', { 'id': 'sr-nat-submit', 'class': 'btn', 'click': function() {
+			if (natBusy) return;
+			natBusy = true;
+			natButton.disabled = natStd.disabled = natFc.disabled = true;
+			return callSetNat(natFc.checked).then(function(result) {
+				if (!result || result.ok !== true)
+					throw new Error(result && result.nat_error || _('NAT 应用失败，请检查运行状态和系统日志。'));
+				ui.addNotification(null, E('p', {}, _('NAT 选择已保存并应用；无需为保存配置而重启路由器。')), 'info');
+			}).catch(function(error) {
+				ui.addNotification(null, E('p', {}, error.message || String(error)), 'error');
+			}).then(function() {
+				return callStatus().then(function(data) {
+					showNatStatus(data);
+					natStd.checked = !data.fullcone;
+					natFc.checked = !!data.fullcone;
+				}).catch(function(error) {
+					showNatStatus({ nat_phase: 'unknown', nat_error: _('读取 NAT 状态失败：') + (error.message || String(error)) });
+				});
+			}).finally(function() {
+				natBusy = false;
+				natButton.disabled = natStd.disabled = natFc.disabled = false;
+			});
+		} }, _('提交'));
+
 		var tgIgmpProxy = mkToggle(st.igmp_proxy);
 		var tgIgmpSnoop = mkToggle(st.igmp_snooping);
 		var tgMldProxy  = mkToggle(st.mld_proxy);
@@ -45,6 +89,8 @@ return view.extend({
 
 		var btnStyle = 'min-width:130px;height:36px;border-radius:18px;background:#2593fc;border-color:#2593fc;color:#fff;font-weight:600;cursor:pointer;';
 
+		natButton.style.cssText = btnStyle;
+
 		return E('div', { 'class': 'cbi-map', 'style': 'max-width:860px;' }, [
 			E('h2', {}, _('NAT 类型、组播与 IPTV 配置')),
 
@@ -55,15 +101,9 @@ return view.extend({
 					E('label', { 'style': 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;' }, [natStd, _('端口受限 NAT (默认)')]),
 					E('label', { 'style': 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;' }, [natFc,  _('全锥型 NAT (FullCone / NAT1)')])
 				]),
-				E('p', { 'style': 'font-size:12px;opacity:.8;' }, _('nft_fullcone 内核模块状态：') + (st.fullcone_mod ? '✅ 已加载 (NAT1 就绪)' : 'ℹ️ 开启后自动加载')),
-				E('div', { 'style': 'text-align:center;margin-top:12px;' }, [
-					E('button', { 'class': 'btn', 'style': btnStyle, 'click': function() {
-						callSetNat(natFc.checked).then(function() {
-							ui.addNotification(null, E('p', {}, _('NAT 类型已保存并重载防火墙。')), 'info');
-							setTimeout(function() { location.reload(); }, 1500);
-						});
-					} }, _('提交'))
-				])
+				natStatus,
+				E('p', { 'style': 'font-size:12px;opacity:.8;' }, _('Fullcone 仅支持无 masquerade 范围限制的主 WAN IPv4 UDP；多 WAN/自定义 SNAT 保留标准 NAT。TCP/IPv6 保留原有加速策略，IPv4 UDP 不进入流表。上级路由器或运营商 NAT 仍可能限制端到端 NAT1。')),
+				E('div', { 'style': 'text-align:center;margin-top:12px;' }, [natButton])
 			]),
 
 			E('div', { 'class': 'cbi-section', 'style': 'padding:20px 24px;margin-top:16px;' }, [

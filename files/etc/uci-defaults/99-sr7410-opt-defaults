@@ -31,12 +31,9 @@ if uci -q get nlbwmon.@nlbwmon[0] >/dev/null; then
 	uci commit nlbwmon
 fi
 
-# 4. Prevent dnsmasq rebind false drops (Fake-IP/CDN); only force LAN DHCPv4 when not in bridge/ignore mode
+# 4. Prevent dnsmasq rebind false drops (Fake-IP/CDN) without forcing DHCP on bridged networks
 if uci -q get dhcp.@dnsmasq[0] >/dev/null; then
 	uci set dhcp.@dnsmasq[0].rebind_protection='0'
-fi
-if uci -q get dhcp.lan >/dev/null && [ "$(uci -q get dhcp.lan.ignore)" != "1" ]; then
-	uci set dhcp.lan.force='1'
 fi
 uci commit dhcp
 
@@ -58,6 +55,7 @@ done
 for f in \
 	/etc/sysctl.d/99-sr7410-opt.conf \
 	/etc/hotplug.d/iface/95-sr7410-pppoe-rps \
+	/etc/hotplug.d/iface/99-sr7410-openclash-wan \
 	/etc/init.d/sr7410-wifi-watchdog \
 	/usr/sbin/sr7410-wifi-watchdog \
 	/bin/genwancfg \

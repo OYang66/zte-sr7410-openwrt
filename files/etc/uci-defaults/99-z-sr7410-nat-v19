@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Keep-overlay upgrades may retain whiteouts for previous defaults filenames.
+[ ! -f /rom/etc/init.d/sr7410-nat ] || cmp -s /rom/etc/init.d/sr7410-nat /etc/init.d/sr7410-nat || cp -p /rom/etc/init.d/sr7410-nat /etc/init.d/sr7410-nat || exit 1
+/etc/init.d/sr7410-nat enable || exit 1
+/etc/init.d/sr7410-nat start

@@ -1,0 +1,463 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# SR7410 Online Update (GitHub Releases) & Local Firmware Staging Controller.
+#
+# Never touches SPI-NAND directly: validates every image with sr7410-webflash
+# and delegates actual flashing to OpenWrt native sysupgrade (RAMFS stage2 +
+# kernel-fenced sr7410_bfw.ko protecting 1.5 MiB Immortal Web U-Boot).
+
+set -eu
+
+RUN=/tmp/sr7410-ota
+LOCK="$RUN/work.lock"
+STATE="$RUN/state.json"
+PKG="$RUN/firmware.bin"
+LOG="$RUN/worker.log"
+WEBFLASH=/usr/sbin/sr7410-webflash
+DEFAULT_REPO="OYang66/zte-sr7410-openwrt"
+
+mkdir -p "$RUN"
+umask 077
+
+. /usr/share/libubox/jshn.sh
+
+get_repo() {
+	local r
+	r="$(uci -q get system.sr7410_ota.repo 2>/dev/null || true)"
+	[ -n "$r" ] && printf '%s' "$r" || printf '%s' "$DEFAULT_REPO"
+}
+
+get_mirror() {
+	uci -q get system.sr7410_ota.mirror 2>/dev/null || true
+}
+
+valid_repo() {
+	printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+}
+
+valid_mirror() {
+	[ -z "$1" ] && return 0
+	printf '%s\n' "$1" | grep -Eq '^https://[A-Za-z0-9._:/-]+$'
+}
+
+valid_download_url() {
+	local url="$1" repo="$2" mirror="$3"
+	case "$url" in
+		"https://github.com/${repo}/releases/download/"*) return 0 ;;
+	esac
+	if [ -n "$mirror" ]; then
+		local m="${mirror%/}"
+		case "$url" in
+			"${m}/https://github.com/${repo}/releases/download/"*) return 0 ;;
+		esac
+	fi
+	return 1
+}
+
+write_state() {
+	# phase source tag asset_name total_bytes done_bytes sha256 profile_id build_date soft_ver pkg_path error
+	local tmp
+	tmp="$(mktemp "$RUN/state.XXXXXX")" || return 1
+	json_init
+	json_add_string phase "$1"
+	json_add_string source "$2"
+	json_add_string tag "$3"
+	json_add_string asset_name "$4"
+	json_add_int total_bytes "${5:-0}"
+	json_add_int done_bytes "${6:-0}"
+	json_add_string sha256 "${7:-}"
+	json_add_string profile_id "${8:-}"
+	json_add_string build_date "${9:-}"
+	json_add_string soft_version "${10:-}"
+	json_add_string pkg_path "${11:-}"
+	json_add_string error "${12:-}"
+	json_dump > "$tmp" && mv -f "$tmp" "$STATE" || { rm -f "$tmp"; return 1; }
+}
+
+is_worker_busy() {
+	[ -f "$LOCK" ] || return 1
+	(flock -n 9) 9<"$LOCK" 2>/dev/null && return 1 || return 0
+}
+
+current_version_json() {
+	if [ -f /etc/sr7410-version ]; then
+		cat /etc/sr7410-version
+	else
+		printf '{"version":"V5R17","tag":"v5r17-2258-full","kernel_build":2258,"repo":"%s"}' "$DEFAULT_REPO"
+	fi
+}
+
+cmd_config() {
+	local repo="$1" mirror="${2:-}"
+	valid_repo "$repo" || {
+		printf '{"ok":false,"error":"仓库格式不合法，应为 owner/repo（例如 OYang66/zte-sr7410-openwrt）"}\n'
+		return 1
+	}
+	valid_mirror "$mirror" || {
+		printf '{"ok":false,"error":"镜像前缀不合法，请留空或填写 https:// 开头的地址"}\n'
+		return 1
+	}
+	uci -q set system.sr7410_ota=sr7410_ota
+	uci -q set "system.sr7410_ota.repo=$repo"
+	if [ -n "$mirror" ]; then
+		uci -q set "system.sr7410_ota.mirror=$mirror"
+	else
+		uci -q delete system.sr7410_ota.mirror 2>/dev/null || true
+	fi
+	uci commit system
+	json_init
+	json_add_boolean ok 1
+	json_add_string repo "$repo"
+	json_add_string mirror "$mirror"
+	json_dump
+}
+
+cmd_status() {
+	local probe ver repo mirror busy=0 cur_bytes=0
+	probe="$("$WEBFLASH" probe 2>/dev/null || printf '{"ok":false,"error":"probe failed"}')"
+	ver="$(current_version_json)"
+	repo="$(get_repo)"
+	mirror="$(get_mirror)"
+	is_worker_busy && busy=1
+
+	# Live byte progress while downloading
+	if [ -f "$PKG.part" ]; then
+		cur_bytes="$(wc -c < "$PKG.part" 2>/dev/null || echo 0)"
+	elif [ -f "$PKG" ]; then
+		cur_bytes="$(wc -c < "$PKG" 2>/dev/null || echo 0)"
+	fi
+
+	ucode -e '
+		import { readfile } from "fs";
+		let probe = {};
+		let ver = {};
+		let st = { phase: "idle", source: "", tag: "", asset_name: "", total_bytes: 0, done_bytes: 0, sha256: "", profile_id: "", build_date: "", soft_version: "", pkg_path: "", error: "" };
+		try { probe = json(ARGV[0]) || {}; } catch (e) {}
+		try { ver = json(ARGV[1]) || {}; } catch (e) {}
+		try {
+			let raw = readfile(ARGV[2]);
+			if (raw) st = { ...st, ...(json(raw) || {}) };
+		} catch (e) {}
+		let busy = ARGV[5] == "1";
+		let cur_bytes = +ARGV[6];
+		if (st.phase == "downloading" && busy && cur_bytes > 0)
+			st.done_bytes = cur_bytes;
+		if (st.phase == "downloading" && !busy) {
+			st.phase = "error";
+			st.error ||= "下载进程意外退出";
+		}
+		print(sprintf("%J\n", {
+			ok: true,
+			busy: busy,
+			repo: ARGV[3],
+			mirror: ARGV[4],
+			current: ver,
+			device: probe,
+			job: st
+		}));
+	' "$probe" "$ver" "$STATE" "$repo" "$mirror" "$busy" "$cur_bytes"
+}
+
+cmd_check() {
+	local repo mirror probe profile api_url raw_file
+	repo="$(get_repo)"
+	mirror="$(get_mirror)"
+	probe="$("$WEBFLASH" probe 2>/dev/null || printf '{"ok":false}')"
+	profile="$(printf '%s' "$probe" | jsonfilter -e '@.profile_id' 2>/dev/null || true)"
+	[ -n "$profile" ] || {
+		printf '{"ok":false,"error":"未能识别本机 SR7410 基线（6B3/7B4），无法匹配在线固件"}\n'
+		return 1
+	}
+
+	raw_file="$RUN/releases.json"
+	api_url="https://api.github.com/repos/${repo}/releases?per_page=10"
+	if ! curl -fsSL --connect-timeout 8 --max-time 20 \
+		-H "Accept: application/vnd.github+json" \
+		-H "User-Agent: SR7410-ImmortalWrt-OTA" \
+		"$api_url" -o "$raw_file.new" 2>"$RUN/check.err"; then
+		rm -f "$raw_file.new"
+		local cerr
+		cerr="$(tr '\n' ' ' < "$RUN/check.err" | cut -c1-200)"
+		json_init
+		json_add_boolean ok 0
+		json_add_string error "访问 GitHub API 失败：$cerr"
+		json_dump
+		return 1
+	fi
+	mv -f "$raw_file.new" "$raw_file"
+
+	local ver
+	ver="$(current_version_json)"
+	ucode -e '
+		import { readfile } from "fs";
+		let rels = [];
+		let ver = {};
+		try { rels = json(readfile(ARGV[0])) || []; } catch (e) { print(sprintf("%J\n", { ok: false, error: "GitHub API 返回非有效 JSON" })); exit(1); }
+		try { ver = json(ARGV[1]) || {}; } catch (e) {}
+		let profile = ARGV[2];
+		let repo = ARGV[3];
+		let mirror = ARGV[4];
+		let m_prefix = mirror ? replace(mirror, /\/+$/, "") + "/" : "";
+		let pat = regexp(`^SR7410-WEB-${profile}-.*\\.bin$`, "i");
+		function parse_vr(s) {
+			let m = match(lc(s || ""), /v([0-9]+)r([0-9]+)/);
+			return m ? (+m[1] * 1000 + +m[2]) : -1;
+		}
+		let matched = [];
+		for (let r in rels) {
+			if (r.draft) continue;
+			let found = null;
+			for (let a in (r.assets || [])) {
+				if (match(a.name || "", pat)) { found = a; break; }
+			}
+			if (!found) continue;
+			let dl = found.browser_download_url || "";
+			if (m_prefix && index(dl, "https://github.com/") === 0)
+				dl = m_prefix + dl;
+			let lines = split(r.body || "", "\n");
+			let short_body = join("\n", slice(lines, 0, 10));
+			push(matched, {
+				tag: r.tag_name || "",
+				name: r.name || r.tag_name || "",
+				published_at: r.published_at || "",
+				prerelease: !!r.prerelease,
+				html_url: r.html_url || "",
+				body: short_body,
+				asset_name: found.name || "",
+				asset_size: +(found.size || 0),
+				download_url: dl
+			});
+		}
+		if (!length(matched)) {
+			print(sprintf("%J\n", {
+				ok: false,
+				repo: repo,
+				profile_id: profile,
+				error: `仓库 ${repo} 的 Releases 中未找到匹配 ${profile} 的 SR7410-WEB-${profile}-*.bin 固件包`
+			}));
+			exit(1);
+		}
+		let latest = matched[0];
+		let cur_tag = lc(ver.tag || "");
+		let cur_ver = lc(ver.version || "");
+		let lat_tag = lc(latest.tag || "");
+		let lat_asset = lc(latest.asset_name || "");
+		let cur_num = parse_vr(cur_ver + " " + cur_tag);
+		let lat_num = parse_vr(lat_tag + " " + lat_asset);
+		let is_same = (cur_tag != "" && lat_tag == cur_tag) || (cur_ver != "" && index(lat_asset, cur_ver) >= 0);
+		let update_available = (cur_num > 0 && lat_num > 0) ? (lat_num > cur_num) : !is_same;
+		print(sprintf("%J\n", {
+			ok: true,
+			repo: repo,
+			profile_id: profile,
+			current_version: ver.version || "",
+			current_tag: ver.tag || "",
+			update_available: update_available,
+			latest: latest,
+			releases: matched
+		}));
+	' "$raw_file" "$ver" "$profile" "$repo" "$mirror"
+}
+
+worker_download() {
+	local url="$1" expected_size="$2" tag="$3" asset_name="$4"
+	exec 9>"$LOCK"
+	flock -n 9 || exit 1
+	printf '%s\n' "$$" > "$RUN/worker.pid"
+	trap 'rm -f "$RUN/worker.pid"' EXIT
+	rm -f "$PKG" "$PKG.part"
+	write_state "downloading" "github" "$tag" "$asset_name" "$expected_size" 0 "" "" "" "" "" ""
+
+	if ! curl -fSL --connect-timeout 15 --max-time 600 --retry 2 \
+		-H "User-Agent: SR7410-ImmortalWrt-OTA" \
+		"$url" -o "$PKG.part" 2>"$LOG"; then
+		rm -f "$PKG.part"
+		local err
+		err="$(tail -n 3 "$LOG" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+		write_state "error" "github" "$tag" "$asset_name" "$expected_size" 0 "" "" "" "" "" "下载固件失败：${err:-网络中断}"
+		exit 1
+	fi
+
+	local got_size
+	got_size="$(wc -c < "$PKG.part" 2>/dev/null || echo 0)"
+	if [ "$expected_size" -gt 0 ] && [ "$got_size" -ne "$expected_size" ]; then
+		rm -f "$PKG.part"
+		write_state "error" "github" "$tag" "$asset_name" "$expected_size" "$got_size" "" "" "" "" "" "下载文件字节数不匹配（实收 $got_size != 预期 $expected_size）"
+		exit 1
+	fi
+
+	mv -f "$PKG.part" "$PKG"
+	write_state "verifying" "github" "$tag" "$asset_name" "$got_size" "$got_size" "" "" "" "" "$PKG" ""
+
+	local vout v_ok v_err v_sha v_prof v_date v_ver
+	vout="$("$WEBFLASH" verify "$PKG" 2>/dev/null || true)"
+	v_ok="$(printf '%s' "$vout" | jsonfilter -e '@.ok' 2>/dev/null || echo false)"
+	v_err="$(printf '%s' "$vout" | jsonfilter -e '@.error' 2>/dev/null || true)"
+	v_sha="$(printf '%s' "$vout" | jsonfilter -e '@.payload_sha256' 2>/dev/null || true)"
+	v_prof="$(printf '%s' "$vout" | jsonfilter -e '@.profile_id' 2>/dev/null || true)"
+	v_date="$(printf '%s' "$vout" | jsonfilter -e '@.build_date' 2>/dev/null || true)"
+	v_ver="$(printf '%s' "$vout" | jsonfilter -e '@.soft_version' 2>/dev/null || true)"
+
+	if [ "$v_ok" != "true" ]; then
+		rm -f "$PKG"
+		write_state "error" "github" "$tag" "$asset_name" "$got_size" "$got_size" "" "" "" "" "" "固件校验未通过：${v_err:-未知错误}"
+		exit 1
+	fi
+
+	write_state "ready" "github" "$tag" "$asset_name" "$got_size" "$got_size" "$v_sha" "$v_prof" "$v_date" "$v_ver" "$PKG" ""
+}
+
+cmd_download() {
+	local url="$1" expected_size="${2:-0}" tag="${3:-}" asset_name="${4:-}"
+	local repo mirror
+	repo="$(get_repo)"
+	mirror="$(get_mirror)"
+	printf '%s\n' "$expected_size" | grep -Eq '^[0-9]+$' || expected_size=0
+	if is_worker_busy; then
+		printf '{"ok":false,"error":"已有下载或校验任务正在进行，请稍候"}\n'
+		return 1
+	fi
+	valid_download_url "$url" "$repo" "$mirror" || {
+		printf '{"ok":false,"error":"拒绝不受信任的下载地址（仅允许来自已配置的 GitHub 仓库 Releases）"}\n'
+		return 1
+	}
+	# Check /tmp has enough room (at least expected_size + 40 MiB headroom)
+	local avail_kb need_kb
+	avail_kb="$(df -k /tmp | awk 'NR==2 {print $4}')"
+	need_kb="$(( (expected_size / 1024) + 40960 ))"
+	if [ "$avail_kb" -lt "$need_kb" ]; then
+		printf '{"ok":false,"error":"/tmp 内存空间不足（需要约 %d MiB，可用 %d MiB）"}\n' "$((need_kb / 1024))" "$((avail_kb / 1024))"
+		return 1
+	fi
+
+	write_state "downloading" "github" "$tag" "$asset_name" "$expected_size" 0 "" "" "" "" "" ""
+	"$0" _worker_download "$url" "$expected_size" "$tag" "$asset_name" </dev/null >/dev/null 2>&1 &
+	printf '{"ok":true,"started":true}\n'
+}
+
+cmd_verify_local() {
+	local src="$1"
+	if is_worker_busy; then
+		printf '{"ok":false,"error":"当前有下载任务正在运行，请先等待或取消"}\n'
+		return 1
+	fi
+	case "$src" in
+		/tmp/sr7410-upload.bin|/tmp/sr7410-firmware.bin|/tmp/firmware.bin) ;;
+		*)
+			printf '{"ok":false,"error":"非法本地固件路径"}\n'
+			return 1
+			;;
+	esac
+	if [ ! -f "$src" ] || [ -L "$src" ]; then
+		printf '{"ok":false,"error":"未找到上传的固件文件"}\n'
+		return 1
+	fi
+
+	local sz vout v_ok v_err v_sha v_prof v_date v_ver
+	sz="$(wc -c < "$src" 2>/dev/null || echo 0)"
+	vout="$("$WEBFLASH" verify "$src" 2>/dev/null || true)"
+	v_ok="$(printf '%s' "$vout" | jsonfilter -e '@.ok' 2>/dev/null || echo false)"
+	v_err="$(printf '%s' "$vout" | jsonfilter -e '@.error' 2>/dev/null || true)"
+	v_sha="$(printf '%s' "$vout" | jsonfilter -e '@.payload_sha256' 2>/dev/null || true)"
+	v_prof="$(printf '%s' "$vout" | jsonfilter -e '@.profile_id' 2>/dev/null || true)"
+	v_date="$(printf '%s' "$vout" | jsonfilter -e '@.build_date' 2>/dev/null || true)"
+	v_ver="$(printf '%s' "$vout" | jsonfilter -e '@.soft_version' 2>/dev/null || true)"
+
+	if [ "$v_ok" != "true" ]; then
+		rm -f "$src"
+		write_state "error" "local" "" "$(basename "$src")" "$sz" "$sz" "" "" "" "" "" "本地固件校验未通过：${v_err:-未知错误}"
+		printf '%s\n' "$vout"
+		return 1
+	fi
+
+	mv -f "$src" "$PKG"
+	write_state "ready" "local" "local-upload" "$(basename "$src")" "$sz" "$sz" "$v_sha" "$v_prof" "$v_date" "$v_ver" "$PKG" ""
+	printf '%s\n' "$vout"
+}
+
+cmd_cancel() {
+	if [ -f "$RUN/worker.pid" ]; then
+		local pid
+		pid="$(cat "$RUN/worker.pid" 2>/dev/null || true)"
+		if [ -n "$pid" ]; then
+			kill "$pid" 2>/dev/null || true
+			# Also stop child curl if still running
+			local child
+			for child in $(awk -v p="$pid" '$4 == p { print $1 }' /proc/[0-9]*/stat 2>/dev/null || true); do
+				kill "$child" 2>/dev/null || true
+			done
+			sleep 1
+		fi
+		rm -f "$RUN/worker.pid"
+	fi
+	rm -f "$PKG" "$PKG.part" /tmp/sr7410-upload.bin
+	write_state "idle" "" "" "" 0 0 "" "" "" "" "" ""
+	printf '{"ok":true}\n'
+}
+
+cmd_flash() {
+	local keep="${1:-1}"
+	if is_worker_busy; then
+		printf '{"ok":false,"error":"当前仍有后台任务在运行，请等待完成"}\n'
+		return 1
+	fi
+	if [ ! -f "$STATE" ] || [ ! -f "$PKG" ] || [ -L "$PKG" ]; then
+		printf '{"ok":false,"error":"尚未准备已校验通过的固件文件"}\n'
+		return 1
+	fi
+	local phase staged_sha
+	phase="$(jsonfilter -i "$STATE" -e '@.phase' 2>/dev/null || true)"
+	staged_sha="$(jsonfilter -i "$STATE" -e '@.sha256' 2>/dev/null || true)"
+	if [ "$phase" != "ready" ] || [ -z "$staged_sha" ]; then
+		json_init
+		json_add_boolean ok 0
+		json_add_string error "当前固件未处于已校验就绪状态（phase=${phase}）"
+		json_dump
+		return 1
+	fi
+
+	# Re-verify package & hardware & U-Boot prefix immediately before invoking sysupgrade
+	local vout v_ok v_sha v_err
+	vout="$("$WEBFLASH" verify "$PKG" 2>/dev/null || true)"
+	v_ok="$(printf '%s' "$vout" | jsonfilter -e '@.ok' 2>/dev/null || echo false)"
+	v_sha="$(printf '%s' "$vout" | jsonfilter -e '@.payload_sha256' 2>/dev/null || true)"
+	v_err="$(printf '%s' "$vout" | jsonfilter -e '@.error' 2>/dev/null || true)"
+	if [ "$v_ok" != "true" ] || [ "$v_sha" != "$staged_sha" ]; then
+		json_init
+		json_add_boolean ok 0
+		json_add_string error "刷写前二次复核失败：${v_err:-SHA256 发生变化}"
+		json_dump
+		return 1
+	fi
+
+	if [ ! -f /lib/modules/6.18.38+/sr7410_bfw.ko ] && ! grep -q '"b_firmware"' /proc/mtd 2>/dev/null; then
+		printf '{"ok":false,"error":"缺少内核安全围栏模块 /lib/modules/6.18.38+/sr7410_bfw.ko，已中止刷写"}\n'
+		return 1
+	fi
+
+	write_state "flashing" "staged" "" "firmware.bin" 0 0 "$staged_sha" "" "" "" "$PKG" ""
+	logger -t sr7410-ota "Starting safe B-slot sysupgrade (keep_config=$keep sha256=$staged_sha)"
+
+	if [ "$keep" = "0" ]; then
+		sh -c "sleep 2; /sbin/sysupgrade -n '$PKG'" </dev/null >/dev/null 2>&1 &
+	else
+		sh -c "sleep 2; /sbin/sysupgrade '$PKG'" </dev/null >/dev/null 2>&1 &
+	fi
+
+	printf '{"ok":true,"flashing":true,"keep_config":%s,"message":"固件校验通过，已进入 RAMFS 安全刷写流程（全程不触碰不死 U-Boot），约 90 秒后自动重启。"}\n' "$( [ "$keep" = "0" ] && echo false || echo true )"
+}
+
+case "${1:-status}" in
+	status) cmd_status ;;
+	config) shift; cmd_config "${1:-}" "${2:-}" ;;
+	check) cmd_check ;;
+	download) shift; cmd_download "${1:-}" "${2:-0}" "${3:-}" "${4:-}" ;;
+	_worker_download) shift; worker_download "$1" "$2" "$3" "$4" ;;
+	verify-local) shift; cmd_verify_local "${1:-}" ;;
+	cancel) cmd_cancel ;;
+	flash) shift; cmd_flash "${1:-1}" ;;
+	*)
+		printf '{"ok":false,"error":"unknown command"}\n'
+		exit 2
+		;;
+esac
