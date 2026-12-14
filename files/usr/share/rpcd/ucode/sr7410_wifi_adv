@@ -1,7 +1,32 @@
 'use strict';
 
-import { readfile, glob } from 'fs';
+import { readfile, glob, popen } from 'fs';
 import { cursor } from 'uci';
+
+function shell_quote(value) {
+	return "'" + replace('' + (value ?? ''), /'/g, "'\\''") + "'";
+}
+
+function run_opt(args) {
+	let parts = ['/usr/sbin/sr7410-wifi-opt'];
+	for (let a in args)
+		push(parts, shell_quote(a));
+	let fd = popen(join(' ', parts) + ' 2>/tmp/sr7410-wifi-opt-rpc.err', 'r');
+	if (!fd)
+		return { ok: false, error: '无法启动 sr7410-wifi-opt' };
+	let out = trim(fd.read('all') || '');
+	let rc = fd.close() || 0;
+	try {
+		let obj = json(out);
+		if (type(obj) == 'object') {
+			if (rc !== 0 && obj.ok !== false)
+				obj.ok = false;
+			return obj;
+		}
+	} catch (e) {}
+	let err = trim(readfile('/tmp/sr7410-wifi-opt-rpc.err') || '');
+	return { ok: false, error: out || err || 'Wi-Fi 信道优化后端未返回有效 JSON' };
+}
 
 function parse_hostapd_confs() {
 	let res = {};
@@ -57,9 +82,11 @@ const methods = {
 					punct_bitmap: (s.punct_bitmap == null) ? '0' : `${s.punct_bitmap}`
 				});
 			});
+			let opt = run_opt(['status']);
 			return {
 				radios: radios,
-				hostapd: parse_hostapd_confs()
+				hostapd: parse_hostapd_confs(),
+				optimizer: (opt && opt.ok) ? opt : null
 			};
 		}
 	},
@@ -67,6 +94,48 @@ const methods = {
 		call: function() {
 			system('/sbin/wifi reload >/dev/null 2>&1 &');
 			return { ok: true };
+		}
+	},
+	opt_audit: {
+		args: { mode_5g: 'string' },
+		call: function(req) {
+			return run_opt(['audit', req.args.mode_5g || '']);
+		}
+	},
+	opt_apply: {
+		args: { band: 'string', mode_5g: 'string', target_2g: 'string', target_5g: 'string' },
+		call: function(req) {
+			return run_opt([
+				'optimize',
+				req.args.band || 'all',
+				req.args.mode_5g || '',
+				req.args.target_2g || '',
+				req.args.target_5g || ''
+			]);
+		}
+	},
+	opt_config: {
+		args: {
+			auto_enabled: 0,
+			auto_hour: 4,
+			mode_5g: 'string',
+			util_threshold_2g: 28,
+			util_threshold_5g: 30,
+			csa_prefer: 1,
+			protect_mesh: 1
+		},
+		call: function(req) {
+			let a = req.args || {};
+			return run_opt([
+				'config',
+				a.auto_enabled ? '1' : '0',
+				'' + (a.auto_hour == null ? 4 : a.auto_hour),
+				a.mode_5g || 'speed160',
+				'' + (a.util_threshold_2g == null ? 28 : a.util_threshold_2g),
+				'' + (a.util_threshold_5g == null ? 30 : a.util_threshold_5g),
+				a.csa_prefer === 0 || a.csa_prefer === false ? '0' : '1',
+				a.protect_mesh === 0 || a.protect_mesh === false ? '0' : '1'
+			]);
 		}
 	}
 };

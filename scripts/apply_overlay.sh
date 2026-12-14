@@ -44,6 +44,7 @@ for rel in \
     usr/sbin/sr7410-ota \
     lib/upgrade/platform.sh \
     usr/sbin/sr7410-wifi-watchdog \
+    usr/sbin/sr7410-wifi-opt \
     usr/sbin/sr7410-wan-speedtest \
     etc/board.d/99-z-sr7410-physical-ports \
     etc/uci-defaults/98-sr7410-ppu5-eth0-migrate \
@@ -114,6 +115,9 @@ for rel in \
     etc/sr7410-feature-kernel.json \
     usr/share/rpcd/ucode/sr7410_hw \
     usr/share/rpcd/ucode/sr7410_system \
+    usr/share/rpcd/ucode/sr7410_wifi_adv \
+    usr/share/rpcd/acl.d/luci-app-sr7410-wifi-adv.json \
+    www/luci-static/resources/view/network/wifi-advanced.js \
     usr/share/rpcd/ucode/luci \
     usr/share/ucode/luci/controller/admin/uci.uc \
     usr/share/rpcd/acl.d/luci-mod-status-index-sr7410.json \
@@ -172,6 +176,7 @@ for rel in \
     usr/sbin/sr7410-ota \
     lib/upgrade/platform.sh \
     usr/sbin/sr7410-wifi-watchdog \
+    usr/sbin/sr7410-wifi-opt \
     usr/sbin/sr7410-wan-speedtest \
     lib/preinit/80_mount_root \
     etc/init.d/sr7410-feature-guard \

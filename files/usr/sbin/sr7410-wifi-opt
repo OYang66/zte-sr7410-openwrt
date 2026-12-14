@@ -1,0 +1,811 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# SR7410 Wi-Fi Smart Channel Audit, Co-Channel Anti-Interference & Signal Optimizer.
+#
+# Supports:
+#   status   - Fast read-only snapshot (airtime, noise, channel, power, BSS color, clients)
+#   audit    - Live neighbor scan + channel interference scoring + concrete recommendations
+#   optimize - Apply optimal channel/signal policy (prefers 802.11h CSA zero-drop switch)
+#   auto-run - Low-traffic scheduled anti-interference pass (cooldown + hysteresis guarded)
+#   config   - Persist optimizer policy to UCI system.sr7410_wifi_opt and sync cron job
+
+# Note: do NOT enable `set -u` to stay compatible with OpenWrt helper scripts.
+set -e
+
+RUN=/tmp/sr7410-wifi-opt
+LOCK="$RUN/opt.lock"
+LAST="$RUN/last.json"
+AUTO_STAMP="$RUN/last_auto_switch"
+CRON_FILE="/etc/crontabs/root"
+CRON_TAG="# sr7410-wifi-opt"
+
+mkdir -p "$RUN"
+umask 077
+
+read_cfg() {
+	local key="$1" def="$2" val
+	val="$(uci -q get "system.sr7410_wifi_opt.${key}" 2>/dev/null || true)"
+	[ -n "$val" ] && printf '%s' "$val" || printf '%s' "$def"
+}
+
+find_radio_section() {
+	local target_band="$1"
+	ucode -e '
+		import { cursor } from "uci";
+		let u = cursor();
+		let found = "";
+		u.foreach("wireless", "wifi-device", function(s) {
+			if (!found && (s.band || "") == ARGV[0])
+				found = s[".name"];
+		});
+		print(found);
+	' "$target_band" 2>/dev/null || true
+}
+
+find_ap_iface_for_band() {
+	local target_band="$1"
+	ucode -e '
+		import { popen } from "fs";
+		let fd = popen("iw dev 2>/dev/null", "r");
+		let txt = fd ? (fd.read("all") || "") : "";
+		if (fd) fd.close();
+		let cur = null;
+		let ifaces = [];
+		for (let line in split(txt, "\n")) {
+			let m = match(line, /^\tInterface\s+(\S+)/);
+			if (m) {
+				if (cur) push(ifaces, cur);
+				cur = { name: m[1], type: "", freq: 0, channel: 0 };
+				continue;
+			}
+			if (!cur) continue;
+			m = match(line, /^\t\ttype\s+(\S+)/);
+			if (m) cur.type = m[1];
+			m = match(line, /^\t\tchannel\s+([0-9]+)\s+\(([0-9]+)\s+MHz/);
+			if (m) { cur.channel = +m[1]; cur.freq = +m[2]; }
+		}
+		if (cur) push(ifaces, cur);
+		let want = ARGV[0];
+		for (let x in ifaces) {
+			if (x.type != "AP") continue;
+			if (want == "5g" && x.freq >= 4900) { print(x.name); exit(0); }
+			if (want == "2g" && x.freq > 0 && x.freq < 3000) { print(x.name); exit(0); }
+		}
+		// Fallback by phy0/phy1 naming
+		for (let x in ifaces) {
+			if (x.type != "AP") continue;
+			if (want == "5g" && index(x.name, "phy0") === 0) { print(x.name); exit(0); }
+			if (want == "2g" && index(x.name, "phy1") === 0) { print(x.name); exit(0); }
+		}
+	' "$target_band" 2>/dev/null || true
+}
+
+collect_and_score() {
+	local do_scan="$1"
+	local override_mode_5g="${2:-}"
+
+	local auto_en auto_hr mode_5g th_2g th_5g csa_pref prot_mesh
+	auto_en="$(read_cfg auto_enabled 0)"
+	auto_hr="$(read_cfg auto_hour 4)"
+	mode_5g="${override_mode_5g:-$(read_cfg mode_5g speed160)}"
+	th_2g="$(read_cfg util_threshold_2g 28)"
+	th_5g="$(read_cfg util_threshold_5g 30)"
+	csa_pref="$(read_cfg csa_prefer 1)"
+	prot_mesh="$(read_cfg protect_mesh 1)"
+
+	local scan5_file="$RUN/scan5.txt"
+	local scan2_file="$RUN/scan2.txt"
+	: > "$scan5_file"
+	: > "$scan2_file"
+
+	local sec5="radio0" sec2="radio1" if5="" if2=""
+	if [ "$do_scan" = "1" ]; then
+		if5="$(find_ap_iface_for_band 5g)"
+		if2="$(find_ap_iface_for_band 2g)"
+		[ -n "$if5" ] && { iw dev "$if5" scan ap-force > "$scan5_file" 2>&1 || true; }
+		[ -n "$if2" ] && { iw dev "$if2" scan ap-force > "$scan2_file" 2>&1 || true; }
+	fi
+
+	ucode -e '
+		import { popen, readfile } from "fs";
+		import { cursor } from "uci";
+
+		function run_txt(cmd) {
+			let fd = popen(cmd, "r");
+			if (!fd) return "";
+			let out = fd.read("all") || "";
+			fd.close();
+			return out;
+		}
+		function run_json(cmd) {
+			let s = trim(run_txt(cmd));
+			if (!s) return null;
+			try { return json(s); } catch (e) { return null; }
+		}
+		function freq_to_ch(f) {
+			f = +f;
+			if (f >= 2412 && f <= 2472) return (f - 2407) / 5;
+			if (f == 2484) return 14;
+			if (f >= 5180 && f <= 5885) return (f - 5000) / 5;
+			return 0;
+		}
+		function parse_iw_info(iface) {
+			let res = { channel: 0, freq: 0, width: "", txpower: 0, addr: "", ssid: "" };
+			if (!iface) return res;
+			let txt = run_txt(`iw dev ${iface} info 2>/dev/null`);
+			let m = match(txt, /channel\s+([0-9]+)\s+\(([0-9]+)\s+MHz\),\s+width:\s+([0-9]+\s*MHz)/);
+			if (m) { res.channel = +m[1]; res.freq = +m[2]; res.width = m[3]; }
+			m = match(txt, /txpower\s+([0-9.]+)\s+dBm/);
+			if (m) res.txpower = +m[1];
+			m = match(txt, /addr\s+([0-9a-f:]+)/i);
+			if (m) res.addr = lc(m[1]);
+			return res;
+		}
+		function parse_survey(iface) {
+			let map = {};
+			if (!iface) return map;
+			let txt = run_txt(`iw dev ${iface} survey dump 2>/dev/null`);
+			let cur = null;
+			for (let line in split(txt, "\n")) {
+				let m = match(line, /frequency:\s+([0-9]+)\s+MHz/);
+				if (m) {
+					let f = +m[1];
+					let ch = freq_to_ch(f);
+					cur = { freq: f, channel: ch, in_use: index(line, "[in use]") >= 0, noise: null, active: 0, busy: 0 };
+					if (ch > 0) map["" + ch] = cur;
+					continue;
+				}
+				if (!cur) continue;
+				m = match(line, /noise:\s+(-?[0-9]+)\s+dBm/);
+				if (m) cur.noise = +m[1];
+				m = match(line, /channel active time:\s+([0-9]+)\s+ms/);
+				if (m) cur.active = +m[1];
+				m = match(line, /channel busy time:\s+([0-9]+)\s+ms/);
+				if (m) cur.busy = +m[1];
+			}
+			return map;
+		}
+		function parse_stations(iface) {
+			let st = { count: 0, avg_signal: null, min_signal: null, weak_count: 0 };
+			if (!iface) return st;
+			let txt = run_txt(`iw dev ${iface} station dump 2>/dev/null`);
+			let sigs = [];
+			for (let line in split(txt, "\n")) {
+				let m = match(line, /^\tsignal:\s+(-?[0-9]+)\s+/);
+				if (m) push(sigs, +m[1]);
+			}
+			st.count = length(sigs);
+			if (st.count > 0) {
+				let sum = 0, mn = 0;
+				for (let s in sigs) {
+					sum += s;
+					if (mn === 0 || s < mn) mn = s;
+					if (s <= -68) st.weak_count++;
+				}
+				st.avg_signal = int(sum / st.count);
+				st.min_signal = mn;
+			}
+			return st;
+		}
+		function unescape_ssid(s) {
+			if (!s) return "";
+			return replace(s, /(\\x[0-9a-fA-F]{2})+/g, function(seq) {
+				let hex = replace(seq, /\\x/g, "");
+				return hexdec(hex) || seq;
+			});
+		}
+		function parse_scan(path, own_bssid, own_ssid) {
+			let raw = readfile(path) || "";
+			let err = "";
+			if (index(raw, "command failed:") >= 0) {
+				let m = match(raw, /command failed:\s*([^\n]+)/);
+				err = m ? trim(m[1]) : "scan failed";
+				return { aps: [], limited: true, error: err };
+			}
+			let aps = [];
+			let cur = null;
+			for (let line in split(raw, "\n")) {
+				let m = match(line, /^BSS\s+([0-9a-f:]{17})/i);
+				if (m) {
+					if (cur && cur.bssid != own_bssid) push(aps, cur);
+					cur = { bssid: lc(m[1]), freq: 0, channel: 0, signal: -95, ssid: "", width: "20 MHz", same_ssid: false };
+					continue;
+				}
+				if (!cur) continue;
+				m = match(line, /^\tfreq:\s+([0-9]+)/);
+				if (m) { cur.freq = +m[1]; cur.channel = freq_to_ch(cur.freq); }
+				m = match(line, /^\tsignal:\s+(-?[0-9]+)/);
+				if (m) cur.signal = +m[1];
+				m = match(line, /^\tSSID:\s*(.*)$/);
+				if (m) {
+					cur.ssid = unescape_ssid(trim(m[1]));
+					if (own_ssid && cur.ssid == own_ssid) cur.same_ssid = true;
+				}
+				m = match(line, /^\t\* primary channel:\s+([0-9]+)/);
+				if (m && +m[1] > 0) cur.channel = +m[1];
+				m = match(line, /^\t\* channel width:\s*(.+)$/);
+				if (m) cur.width = trim(m[1]);
+			}
+			if (cur && cur.bssid != own_bssid) push(aps, cur);
+			sort(aps, function(a, b) { return b.signal - a.signal; });
+			return { aps: aps, limited: false, error: "" };
+		}
+
+		let do_scan = ARGV[0] == "1";
+		let sec5 = ARGV[1], sec2 = ARGV[2];
+		let if5 = ARGV[3], if2 = ARGV[4];
+		let u = cursor();
+		u.foreach("wireless", "wifi-device", function(s) {
+			if ((s.band || "") == "5g") sec5 = s[".name"];
+			if ((s.band || "") == "2g") sec2 = s[".name"];
+		});
+		if (!if5 || !if2) {
+			let iwtxt = run_txt("iw dev 2>/dev/null");
+			let curi = null, ifs = [];
+			for (let line in split(iwtxt, "\n")) {
+				let m = match(line, /^\tInterface\s+(\S+)/);
+				if (m) { if (curi) push(ifs, curi); curi = { name: m[1], type: "", freq: 0 }; continue; }
+				if (!curi) continue;
+				m = match(line, /^\t\ttype\s+(\S+)/);
+				if (m) curi.type = m[1];
+				m = match(line, /^\t\tchannel\s+[0-9]+\s+\(([0-9]+)\s+MHz/);
+				if (m) curi.freq = +m[1];
+			}
+			if (curi) push(ifs, curi);
+			for (let x in ifs) {
+				if (x.type != "AP") continue;
+				if (!if5 && (x.freq >= 4900 || index(x.name, "phy0") === 0)) if5 = x.name;
+				if (!if2 && ((x.freq > 0 && x.freq < 3000) || index(x.name, "phy1") === 0)) if2 = x.name;
+			}
+		}
+		let cfg = {
+			auto_enabled: ARGV[5] == "1",
+			auto_hour: +ARGV[6],
+			mode_5g: ARGV[7],
+			util_threshold_2g: +ARGV[8],
+			util_threshold_5g: +ARGV[9],
+			csa_prefer: ARGV[10] == "1",
+			protect_mesh: ARGV[11] == "1"
+		};
+		let scan5_path = ARGV[12], scan2_path = ARGV[13], last_path = ARGV[14];
+
+		let w5 = u.get_all("wireless", sec5) || {};
+		let w2 = u.get_all("wireless", sec2) || {};
+		let mesh_en = (u.get("zte_mesh", "main", "enabled") || "0") == "1";
+
+		let h5 = if5 ? run_json(`ubus call hostapd.${if5} get_status 2>/dev/null`) : null;
+		let h2 = if2 ? run_json(`ubus call hostapd.${if2} get_status 2>/dev/null`) : null;
+		let i5 = parse_iw_info(if5);
+		let i2 = parse_iw_info(if2);
+		let sv5 = parse_survey(if5);
+		let sv2 = parse_survey(if2);
+		let st5 = parse_stations(if5);
+		let st2 = parse_stations(if2);
+
+		function calc_util(h, sv, ch) {
+			if (h && h.airtime && h.airtime.utilization != null)
+				return int((+h.airtime.utilization * 100 + 127) / 255);
+			let s = sv["" + ch];
+			if (s && s.active > 0)
+				return int((s.busy * 100) / s.active);
+			return 0;
+		}
+		function cur_noise(sv, ch) {
+			let s = sv["" + ch];
+			return (s && s.noise != null) ? s.noise : null;
+		}
+
+		let cur_ch2 = (h2 && h2.channel) || i2.channel || (+(w2.channel || 0));
+		let cur_ch5 = (h5 && h5.channel) || i5.channel || (+(w5.channel || 0));
+		let util2 = calc_util(h2, sv2, cur_ch2);
+		let util5 = calc_util(h5, sv5, cur_ch5);
+		let noise2 = cur_noise(sv2, cur_ch2);
+		let noise5 = cur_noise(sv5, cur_ch5);
+		let max_pwr5 = (cur_ch5 >= 149) ? 33 : 23;
+
+		let band2 = {
+			section: sec2,
+			iface: if2,
+			enabled: (w2.disabled || "0") != "1" && !!h2,
+			ssid: (h2 && h2.ssid) || "",
+			bssid: (h2 && lc(h2.bssid || "")) || i2.addr,
+			config_channel: "" + (w2.channel || ""),
+			channel: cur_ch2,
+			freq: (h2 && h2.freq) || i2.freq,
+			htmode: w2.htmode || "EHT20",
+			width: i2.width || "20 MHz",
+			txpower: i2.txpower,
+			max_txpower: 20,
+			bss_color: (h2 && h2.bss_color) || 0,
+			noise_dbm: noise2,
+			utilization_pct: util2,
+			sta_count: st2.count,
+			avg_signal: st2.avg_signal,
+			min_signal: st2.min_signal,
+			weak_sta_count: st2.weak_count
+		};
+
+		let band5 = {
+			section: sec5,
+			iface: if5,
+			enabled: (w5.disabled || "0") != "1" && !!h5,
+			ssid: (h5 && h5.ssid) || "",
+			bssid: (h5 && lc(h5.bssid || "")) || i5.addr,
+			config_channel: "" + (w5.channel || ""),
+			channel: cur_ch5,
+			freq: (h5 && h5.freq) || i5.freq,
+			htmode: w5.htmode || "EHT160",
+			width: i5.width || "",
+			txpower: i5.txpower,
+			max_txpower: max_pwr5,
+			high_band_max_txpower: 33,
+			bss_color: (h5 && h5.bss_color) || 0,
+			noise_dbm: noise5,
+			utilization_pct: util5,
+			sta_count: st5.count,
+			avg_signal: st5.avg_signal,
+			min_signal: st5.min_signal,
+			weak_sta_count: st5.weak_count,
+			dfs_active: !!(h5 && h5.dfs && h5.dfs.cac_active),
+			punct_threshold: +(w5.punct_acs_threshold || 0)
+		};
+
+		let audit = null;
+		if (do_scan) {
+			let sc2 = parse_scan(scan2_path, band2.bssid, band2.ssid);
+			let sc5 = parse_scan(scan5_path, band5.bssid, band5.ssid);
+
+			// --- Score 2.4GHz non-overlapping channels 1, 6, 11 ---
+			let cand2 = [1, 6, 11];
+			let scores2 = [];
+			let co2_cur = 0, peer2_cur = 0;
+			for (let ch in cand2) {
+				let co = 0, adj = 0, peer = 0, sig_pen = 0;
+				for (let ap in sc2.aps) {
+					let diff = ap.channel >= ch ? (ap.channel - ch) : (ch - ap.channel);
+					let w = ap.signal + 100;
+					if (w < 4) w = 4;
+					if (diff === 0) {
+						co++;
+						sig_pen += int(w * 0.65);
+						if (ap.same_ssid) {
+							peer++;
+							if (cfg.protect_mesh) sig_pen += 35;
+						}
+					} else if (diff <= 3) {
+						adj++;
+						let factor = (diff === 1) ? 0.5 : (diff === 2 ? 0.3 : 0.15);
+						sig_pen += int(w * factor);
+					}
+				}
+				let s = sv2["" + ch];
+				let n_dbm = (s && s.noise != null) ? s.noise : -94;
+				let busy_pct = (ch === cur_ch2) ? util2 : ((s && s.active > 0) ? int((s.busy * 100) / s.active) : 0);
+				let noise_pen = n_dbm > -96 ? int((n_dbm + 96) * 2.5) : 0;
+				let util_pen = int(busy_pct * 0.9);
+				let total = sig_pen + noise_pen + util_pen;
+				if (total > 100) total = 100;
+				if (ch === cur_ch2) { co2_cur = co; peer2_cur = peer; }
+				push(scores2, {
+					channel: ch,
+					score: total,
+					co_aps: co,
+					adj_aps: adj,
+					same_ssid_peers: peer,
+					noise_dbm: n_dbm,
+					busy_pct: busy_pct,
+					is_current: ch === cur_ch2
+				});
+			}
+			let best2 = scores2[0];
+			let cur2_obj = null;
+			for (let item in scores2) {
+				if (item.is_current) cur2_obj = item;
+				// Prefer lower score; on tie prefer current to prevent churn
+				if (item.score < best2.score || (item.score === best2.score && item.is_current))
+					best2 = item;
+			}
+			let cur2_score = cur2_obj ? cur2_obj.score : 50;
+			let should2 = band2.enabled && (best2.channel !== cur_ch2) && (
+				(cur2_score - best2.score >= 12) ||
+				(util2 >= cfg.util_threshold_2g) ||
+				(cfg.protect_mesh && peer2_cur > 0)
+			);
+			let reason2 = "";
+			if (!band2.enabled) {
+				reason2 = "2.4 GHz 未启用";
+			} else if (should2) {
+				reason2 = `当前信道 ${cur_ch2} 检出 ${co2_cur} 个同频 AP（空口占用 ${util2}%，干扰分 ${cur2_score}），建议切换至更空闲的信道 ${best2.channel}（干扰分 ${best2.score}，底噪 ${best2.noise_dbm} dBm）`;
+			} else {
+				reason2 = `当前 2.4 GHz 信道 ${cur_ch2} 状态良好（干扰分 ${cur2_score}，空口占用 ${util2}%），无需切换`;
+			}
+
+			// --- Score 5GHz based on mode_5g policy ---
+			let rec_ht5 = band5.htmode || "EHT160";
+			let cand5 = [44, 48, 40, 36];
+			if (cfg.mode_5g == "power80") {
+				rec_ht5 = "EHT80";
+				cand5 = [149, 153, 157, 161];
+			} else if (cfg.mode_5g == "speed160") {
+				rec_ht5 = "EHT160";
+				cand5 = [44, 48, 40, 36];
+			} else {
+				// auto: keep existing htmode
+				cand5 = (cur_ch5 >= 149 || rec_ht5 == "EHT80" || rec_ht5 == "HE80") ? [149, 153, 157, 161] : [44, 48, 40, 36];
+			}
+			let scores5 = [];
+			let co5_cur = 0, peer5_cur = 0;
+			for (let ch in cand5) {
+				let co = 0, peer = 0, sig_pen = 0;
+				for (let ap in sc5.aps) {
+					if (ap.channel === ch) {
+						co++;
+						let w = ap.signal + 100;
+						if (w < 4) w = 4;
+						sig_pen += int(w * 0.7);
+						if (ap.same_ssid) {
+							peer++;
+							if (cfg.protect_mesh) sig_pen += 35;
+						}
+					}
+				}
+				// Slight penalty on default crowded ch 36 when 160MHz primary is chosen
+				let def_pen = (ch === 36) ? 8 : 0;
+				let s = sv5["" + ch];
+				let n_dbm = (s && s.noise != null) ? s.noise : -96;
+				let busy_pct = (ch === cur_ch5) ? util5 : ((s && s.active > 0) ? int((s.busy * 100) / s.active) : 0);
+				let noise_pen = n_dbm > -96 ? int((n_dbm + 96) * 2.0) : 0;
+				let util_pen = int(busy_pct * 0.9);
+				let total = sig_pen + def_pen + noise_pen + util_pen;
+				if (total > 100) total = 100;
+				if (ch === cur_ch5) { co5_cur = co; peer5_cur = peer; }
+				push(scores5, {
+					channel: ch,
+					score: total,
+					co_aps: co,
+					same_ssid_peers: peer,
+					noise_dbm: n_dbm,
+					busy_pct: busy_pct,
+					max_txpower: ch >= 149 ? 33 : 23,
+					is_current: ch === cur_ch5
+				});
+			}
+			let best5 = scores5[0];
+			let cur5_obj = null;
+			for (let item in scores5) {
+				if (item.is_current) cur5_obj = item;
+				if (item.score < best5.score || (item.score === best5.score && item.is_current))
+					best5 = item;
+			}
+			let cur5_score = cur5_obj ? cur5_obj.score : (util5 > 0 ? util5 : 10);
+			let mode_mismatch = (cfg.mode_5g == "power80" && (cur_ch5 < 149 || band5.htmode != "EHT80")) ||
+				(cfg.mode_5g == "speed160" && (cur_ch5 >= 149 || band5.htmode != "EHT160"));
+			let should5 = band5.enabled && (
+				mode_mismatch ||
+				(best5.channel !== cur_ch5 && (
+					(cur5_score - best5.score >= 12) ||
+					(util5 >= cfg.util_threshold_5g) ||
+					(cfg.protect_mesh && peer5_cur > 0)
+				))
+			);
+			let reason5 = "";
+			if (!band5.enabled) {
+				reason5 = "5 GHz 未启用";
+			} else if (cfg.mode_5g == "power80" && mode_mismatch) {
+				reason5 = `当前在低频信道 ${cur_ch5}（上限 23 dBm），建议切换至高频信道 ${best5.channel}（EHT80，法规上限提升至 33 dBm，增强穿墙且免 DFS）`;
+			} else if (cfg.mode_5g == "speed160" && mode_mismatch) {
+				reason5 = `当前在 ${band5.htmode} 信道 ${cur_ch5}，建议切换至 EHT160 主信道 ${best5.channel}（160MHz 满速 + Wi-Fi 7 前导码打孔）`;
+			} else if (should5) {
+				reason5 = `当前 5 GHz 信道 ${cur_ch5} 干扰分 ${cur5_score}（空口占用 ${util5}%），建议切换至信道 ${best5.channel}（干扰分 ${best5.score}）`;
+			} else {
+				reason5 = `当前 5 GHz 信道 ${cur_ch5}（${band5.htmode}）状态优秀（底噪 ${noise5 ?? -96} dBm，空口占用 ${util5}%）`;
+				if (cur_ch5 < 149 && st5.weak_count > 0)
+					reason5 += `；检测到 ${st5.weak_count} 台弱信号终端（最弱 ${st5.min_signal} dBm），如需更强穿墙可切换至【强穿墙高功率 80MHz】`;
+			}
+
+			audit = {
+				scanned_at: time(),
+				band2: {
+					scan_limited: sc2.limited,
+					scan_error: sc2.error,
+					co_channel_aps: co2_cur,
+					same_ssid_peers: peer2_cur,
+					neighbors: slice(sc2.aps, 0, 20),
+					candidates: scores2,
+					recommended_channel: best2.channel,
+					recommended_htmode: "EHT20",
+					should_switch: should2,
+					reason: reason2
+				},
+				band5: {
+					scan_limited: sc5.limited,
+					scan_error: sc5.error,
+					scan_note: sc5.limited ? "当前 5G 处于 160MHz+DFS 运行态，驱动为防业务中断自动跳过运行时扫频，已基于空口占用、底噪、终端信号与所选策略评估" : "",
+					co_channel_aps: co5_cur,
+					same_ssid_peers: peer5_cur,
+					neighbors: slice(sc5.aps, 0, 20),
+					candidates: scores5,
+					recommended_channel: best5.channel,
+					recommended_htmode: rec_ht5,
+					should_switch: should5,
+					reason: reason5
+				}
+			};
+		}
+
+		let last_run = null;
+		let raw_last = readfile(last_path);
+		if (raw_last) {
+			try { last_run = json(raw_last); } catch (e) {}
+		}
+
+		print(sprintf("%J\n", {
+			ok: true,
+			config: cfg,
+			mesh_enabled: mesh_en,
+			band2: band2,
+			band5: band5,
+			audit: audit,
+			last_action: last_run
+		}));
+	' "$do_scan" "$sec5" "$sec2" "$if5" "$if2" \
+	  "$auto_en" "$auto_hr" "$mode_5g" "$th_2g" "$th_5g" "$csa_pref" "$prot_mesh" \
+	  "$scan5_file" "$scan2_file" "$LAST"
+}
+
+ch_to_freq() {
+	local ch="$1"
+	if [ "$ch" -ge 1 ] && [ "$ch" -le 13 ]; then
+		echo $((2407 + ch * 5))
+	elif [ "$ch" -ge 36 ] && [ "$ch" -le 165 ]; then
+		echo $((5000 + ch * 5))
+	else
+		echo 0
+	fi
+}
+
+try_csa_switch() {
+	local iface="$1" ch="$2" band="$3" htmode="$4"
+	local freq center1 bw sec_off payload
+	freq="$(ch_to_freq "$ch")"
+	[ "$freq" -gt 0 ] || return 1
+	if [ "$band" = "2g" ]; then
+		payload="$(printf '{"freq":%d,"bcn_count":5,"bandwidth":20,"ht":true,"he":true}' "$freq")"
+	else
+		case "$htmode" in
+			EHT80|HE80|VHT80)
+				if [ "$ch" -ge 149 ] && [ "$ch" -le 161 ]; then
+					center1=5775
+				elif [ "$ch" -ge 36 ] && [ "$ch" -le 48 ]; then
+					center1=5210
+				else
+					return 1
+				fi
+				bw=80
+				sec_off=1
+				[ "$ch" = "153" ] || [ "$ch" = "161" ] || [ "$ch" = "40" ] || [ "$ch" = "48" ] && sec_off=-1
+				payload="$(printf '{"freq":%d,"bcn_count":5,"center_freq1":%d,"bandwidth":%d,"sec_channel_offset":%d,"ht":true,"vht":true,"he":true}' "$freq" "$center1" "$bw" "$sec_off")"
+				;;
+			*)
+				return 1
+				;;
+		esac
+	fi
+	ubus call "hostapd.${iface}" switch_chan "$payload" >/dev/null 2>&1 || return 1
+	sleep 2
+	local cur
+	cur="$(ubus call "hostapd.${iface}" get_status 2>/dev/null | jsonfilter -e '@.channel' 2>/dev/null || echo 0)"
+	[ "$cur" = "$ch" ]
+}
+
+cmd_config() {
+	local auto_en="${1:-0}" auto_hr="${2:-4}" mode_5g="${3:-speed160}" th_2g="${4:-28}" th_5g="${5:-30}" csa_pref="${6:-1}" prot_mesh="${7:-1}"
+	case "$auto_en" in 0|1) ;; *) auto_en=0 ;; esac
+	printf '%s\n' "$auto_hr" | grep -Eq '^[0-9]+$' && [ "$auto_hr" -ge 0 ] && [ "$auto_hr" -le 23 ] || auto_hr=4
+	case "$mode_5g" in speed160|power80|auto) ;; *) mode_5g=speed160 ;; esac
+	printf '%s\n' "$th_2g" | grep -Eq '^[0-9]+$' && [ "$th_2g" -ge 10 ] && [ "$th_2g" -le 90 ] || th_2g=28
+	printf '%s\n' "$th_5g" | grep -Eq '^[0-9]+$' && [ "$th_5g" -ge 10 ] && [ "$th_5g" -le 90 ] || th_5g=30
+	case "$csa_pref" in 0|1) ;; *) csa_pref=1 ;; esac
+	case "$prot_mesh" in 0|1) ;; *) prot_mesh=1 ;; esac
+
+	uci -q set system.sr7410_wifi_opt=sr7410_wifi_opt
+	uci -q set "system.sr7410_wifi_opt.auto_enabled=$auto_en"
+	uci -q set "system.sr7410_wifi_opt.auto_hour=$auto_hr"
+	uci -q set "system.sr7410_wifi_opt.mode_5g=$mode_5g"
+	uci -q set "system.sr7410_wifi_opt.util_threshold_2g=$th_2g"
+	uci -q set "system.sr7410_wifi_opt.util_threshold_5g=$th_5g"
+	uci -q set "system.sr7410_wifi_opt.csa_prefer=$csa_pref"
+	uci -q set "system.sr7410_wifi_opt.protect_mesh=$prot_mesh"
+	uci commit system
+
+	# Sync scheduled low-traffic auto-optimization cron entry
+	mkdir -p /etc/crontabs
+	local tmpc
+	tmpc="$(mktemp "$RUN/cron.XXXXXX")"
+	if [ -f "$CRON_FILE" ]; then
+		grep -v "$CRON_TAG" "$CRON_FILE" > "$tmpc" 2>/dev/null || true
+	fi
+	if [ "$auto_en" = "1" ]; then
+		printf '15 %d * * * /usr/sbin/sr7410-wifi-opt auto-run >/dev/null 2>&1 %s\n' "$auto_hr" "$CRON_TAG" >> "$tmpc"
+	fi
+	if [ -s "$tmpc" ]; then
+		mv -f "$tmpc" "$CRON_FILE"
+		chmod 0600 "$CRON_FILE"
+		/etc/init.d/cron enable >/dev/null 2>&1 || true
+		/etc/init.d/cron restart >/dev/null 2>&1 || true
+	else
+		rm -f "$tmpc" "$CRON_FILE"
+		/etc/init.d/cron restart >/dev/null 2>&1 || true
+	fi
+
+	collect_and_score 0
+}
+
+cmd_optimize() {
+	local band="${1:-all}" mode_5g="${2:-}" target_2g="${3:-}" target_5g="${4:-}" auto_mode="${5:-0}"
+	exec 9>"$LOCK"
+	if ! flock -n 9; then
+		printf '{"ok":false,"error":"已有 Wi-Fi 信道优化任务正在执行，请稍候"}\n'
+		return 1
+	fi
+
+	# Cooldown guard for scheduled auto-run (4 hours)
+	if [ "$auto_mode" = "1" ] && [ -f "$AUTO_STAMP" ]; then
+		local now prev
+		now="$(date +%s 2>/dev/null || echo 0)"
+		prev="$(cat "$AUTO_STAMP" 2>/dev/null || echo 0)"
+		if [ "$now" -gt 0 ] && [ "$((now - prev))" -lt 14400 ]; then
+			printf '{"ok":true,"skipped":true,"message":"距离上次自动优化不足 4 小时，已跳过防频繁切换"}\n'
+			return 0
+		fi
+	fi
+
+	local eff_mode="$mode_5g"
+	[ -n "$eff_mode" ] || eff_mode="$(read_cfg mode_5g speed160)"
+	if [ "$auto_mode" = "1" ]; then
+		# Auto-run never forcibly changes user's 5G bandwidth mode
+		eff_mode="auto"
+	fi
+
+	local audit_json
+	audit_json="$(collect_and_score 1 "$eff_mode")"
+	printf '%s\n' "$audit_json" > "$RUN/audit_latest.json"
+
+	local sec2 sec5 if2 if5 cur2 cur5 ht5_cur rec2 rec5 ht5_rec sh2 sh5 csa_pref mesh_en
+	sec2="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band2.section' 2>/dev/null || echo radio1)"
+	sec5="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band5.section' 2>/dev/null || echo radio0)"
+	if2="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band2.iface' 2>/dev/null || true)"
+	if5="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band5.iface' 2>/dev/null || true)"
+	cur2="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band2.channel' 2>/dev/null || echo 0)"
+	cur5="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band5.channel' 2>/dev/null || echo 0)"
+	ht5_cur="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.band5.htmode' 2>/dev/null || echo EHT160)"
+	rec2="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.audit.band2.recommended_channel' 2>/dev/null || echo "$cur2")"
+	rec5="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.audit.band5.recommended_channel' 2>/dev/null || echo "$cur5")"
+	ht5_rec="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.audit.band5.recommended_htmode' 2>/dev/null || echo "$ht5_cur")"
+	sh2="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.audit.band2.should_switch' 2>/dev/null || echo false)"
+	sh5="$(jsonfilter -i "$RUN/audit_latest.json" -e '@.audit.band5.should_switch' 2>/dev/null || echo false)"
+	csa_pref="$(read_cfg csa_prefer 1)"
+	mesh_en="$(uci -q get zte_mesh.main.enabled 2>/dev/null || echo 0)"
+
+	# Validate explicit user overrides if supplied
+	if [ -n "$target_2g" ]; then
+		case "$target_2g" in
+			1|6|11|auto) rec2="$target_2g"; sh2="true" ;;
+			*) printf '{"ok":false,"error":"2.4 GHz 目标信道仅支持 1 / 6 / 11 / auto"}\n'; return 1 ;;
+		esac
+	fi
+	if [ -n "$target_5g" ]; then
+		case "$target_5g" in
+			36|40|44|48|149|153|157|161|auto)
+				rec5="$target_5g"
+				sh5="true"
+				case "$target_5g" in
+					149|153|157|161) ht5_rec="EHT80" ;;
+				esac
+				;;
+			*) printf '{"ok":false,"error":"5 GHz 目标信道仅支持 36/40/44/48/149/153/157/161/auto"}\n'; return 1 ;;
+		esac
+	fi
+
+	local act2="unchanged" act5="unchanged" changed=0 need_reload_2=0 need_reload_5=0
+
+	# --- Apply 2.4 GHz ---
+	if [ "$band" = "all" ] || [ "$band" = "2g" ]; then
+		if [ "$sh2" = "true" ] && [ "$rec2" != "$cur2" ]; then
+			uci -q set "wireless.${sec2}.channel=$rec2"
+			uci -q set "wireless.${sec2}.channels=1 6 11"
+			uci -q set "wireless.${sec2}.htmode=EHT20"
+			uci -q set "wireless.${sec2}.legacy_rates=1"
+			[ "$mesh_en" = "1" ] && [ "$rec2" != "auto" ] && uci -q set "zte_mesh.main.wifi_24g_channel=$rec2"
+			changed=1
+			if [ "$csa_pref" = "1" ] && [ -n "$if2" ] && [ "$rec2" != "auto" ] && try_csa_switch "$if2" "$rec2" "2g" "EHT20"; then
+				act2="csa:${cur2}->${rec2}"
+			else
+				need_reload_2=1
+				act2="reload:${cur2}->${rec2}"
+			fi
+		fi
+	fi
+
+	# --- Apply 5 GHz ---
+	if [ "$band" = "all" ] || [ "$band" = "5g" ]; then
+		if [ "$sh5" = "true" ] && { [ "$rec5" != "$cur5" ] || [ "$ht5_rec" != "$ht5_cur" ]; }; then
+			uci -q set "wireless.${sec5}.channel=$rec5"
+			uci -q set "wireless.${sec5}.htmode=$ht5_rec"
+			if [ "$ht5_rec" = "EHT80" ] && [ "$rec5" != "auto" ] && [ "$rec5" -ge 149 ] 2>/dev/null; then
+				uci -q set "wireless.${sec5}.channels=149 153 157 161"
+				uci -q delete "wireless.${sec5}.txpower" 2>/dev/null || true
+			elif [ "$ht5_rec" = "EHT160" ]; then
+				uci -q set "wireless.${sec5}.channels=36 40 44 48"
+				uci -q set "wireless.${sec5}.punct_acs_threshold=75"
+			fi
+			[ "$mesh_en" = "1" ] && [ "$rec5" != "auto" ] && uci -q set "zte_mesh.main.wifi_5g_channel=$rec5"
+			changed=1
+			# Use zero-drop CSA only when staying in the same non-DFS 80MHz high band
+			if [ "$csa_pref" = "1" ] && [ -n "$if5" ] && [ "$ht5_rec" = "$ht5_cur" ] && [ "$ht5_rec" = "EHT80" ] && [ "$cur5" -ge 149 ] 2>/dev/null && [ "$rec5" -ge 149 ] 2>/dev/null && try_csa_switch "$if5" "$rec5" "5g" "$ht5_rec"; then
+				act5="csa:${cur5}->${rec5}"
+			else
+				need_reload_5=1
+				act5="reload:${cur5}(${ht5_cur})->${rec5}(${ht5_rec})"
+			fi
+		fi
+	fi
+
+	if [ "$changed" = "1" ]; then
+		uci commit wireless
+		[ "$mesh_en" = "1" ] && uci commit zte_mesh
+		if [ -n "$mode_5g" ]; then
+			uci -q set system.sr7410_wifi_opt=sr7410_wifi_opt
+			uci -q set "system.sr7410_wifi_opt.mode_5g=$mode_5g"
+			uci commit system
+		fi
+		[ "$auto_mode" = "1" ] && date +%s > "$AUTO_STAMP"
+		if [ "$need_reload_2" = "1" ] && [ "$need_reload_5" = "1" ]; then
+			sh -c 'sleep 1; /sbin/wifi reload' </dev/null >/dev/null 2>&1 &
+		elif [ "$need_reload_2" = "1" ]; then
+			sh -c "sleep 1; /sbin/wifi reload '$sec2'" </dev/null >/dev/null 2>&1 &
+		elif [ "$need_reload_5" = "1" ]; then
+			sh -c "sleep 1; /sbin/wifi reload '$sec5'" </dev/null >/dev/null 2>&1 &
+		fi
+		logger -t sr7410-wifi-opt "Optimized Wi-Fi (band=$band auto=$auto_mode 2g=$act2 5g=$act5)"
+	fi
+
+	ucode -e '
+		import { writefile } from "fs";
+		let res = {
+			ok: true,
+			changed: ARGV[0] == "1",
+			auto_mode: ARGV[1] == "1",
+			band: ARGV[2],
+			action_2g: ARGV[3],
+			action_5g: ARGV[4],
+			reloading: (ARGV[5] == "1" || ARGV[6] == "1"),
+			timestamp: time()
+		};
+		let msg = [];
+		if (res.action_2g != "unchanged") {
+			let csa = index(res.action_2g, "csa:") === 0;
+			push(msg, "2.4G " + (csa ? "已无感切信道 " : "正在重载切信道 ") + replace(res.action_2g, /^(csa|reload):/, ""));
+		}
+		if (res.action_5g != "unchanged") {
+			let csa = index(res.action_5g, "csa:") === 0;
+			push(msg, "5G " + (csa ? "已无感切信道 " : "正在重载切信道 ") + replace(res.action_5g, /^(csa|reload):/, ""));
+		}
+		res.message = length(msg) ? join("；", msg) : "当前信道已是较优状态，无需调整";
+		let txt = sprintf("%J\n", res);
+		writefile(ARGV[7], txt);
+		print(txt);
+	' "$changed" "$auto_mode" "$band" "$act2" "$act5" "$need_reload_2" "$need_reload_5" "$LAST"
+}
+
+case "${1:-status}" in
+	status) collect_and_score 0 ;;
+	audit) collect_and_score 1 "${2:-}" ;;
+	optimize) shift; cmd_optimize "${1:-all}" "${2:-}" "${3:-}" "${4:-}" 0 ;;
+	auto-run) cmd_optimize "all" "" "" "" 1 ;;
+	config) shift; cmd_config "${1:-0}" "${2:-4}" "${3:-speed160}" "${4:-28}" "${5:-30}" "${6:-1}" "${7:-1}" ;;
+	*)
+		printf '{"ok":false,"error":"unknown command"}\n'
+		exit 2
+		;;
+esac

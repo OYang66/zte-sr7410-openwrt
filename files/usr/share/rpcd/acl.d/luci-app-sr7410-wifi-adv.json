@@ -1,23 +1,28 @@
 {
 	"luci-app-sr7410-wifi-adv": {
-		"description": "Grant access to SR7410 Wi-Fi Advanced Features (MU-MIMO & Preamble Puncturing)",
+		"description": "Grant access to SR7410 Wi-Fi Advanced Features (MU-MIMO, Preamble Puncturing & Smart Channel Optimizer)",
 		"read": {
 			"uci": [
-				"wireless"
+				"wireless",
+				"system"
 			],
 			"ubus": {
 				"luci.sr7410-wifi-adv": [
-					"status"
+					"status",
+					"opt_audit"
 				]
 			}
 		},
 		"write": {
 			"uci": [
-				"wireless"
+				"wireless",
+				"system"
 			],
 			"ubus": {
 				"luci.sr7410-wifi-adv": [
-					"apply"
+					"apply",
+					"opt_apply",
+					"opt_config"
 				]
 			}
 		}

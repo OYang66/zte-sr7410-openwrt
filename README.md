@@ -4,6 +4,7 @@
 > - **后台安全刷写固件 + GitHub 仓库在线更新（不死 U-Boot 内核围栏保护）**：已直接整合进 **「系统 → 备份与升级」**（无重复菜单），支持一键检测本仓库 GitHub Releases 并自动匹配本机 `6B3`/`7B4` 单文件固件、异步下载校验、本地上传刷写，以及常驻 **「刷写固件时保留本机配置」** 选项（保留网口/WAN/PPPoE/光猫口/IPTV、Wi-Fi、EasyMesh、OpenClash、全锥 NAT、DHCP、SSH 密钥与密码，并屏蔽旧默认脚本防覆盖）。底层通过 RAMFS `stage2` + 内核围栏模块 `sr7410_bfw.ko`（仅开放 `0x05980000` 之后 B 槽区间）与 Header-Last 原子提交，**全程物理隔离 1.5 MiB 不死 Web U-Boot 与原厂 A 槽**。
 > - **外挂内核模块全结构体 ABI 对齐修复（彻底解决 U 盘挂载 Oops 重启）**：对齐 `#2258` 内核 26/26 核心结构体尺寸与偏移（含 `inode`/`bio`/`task_struct`/`cred`/`stack_canary`），彻底修复 FAT32 挂载重启问题，并加固 `sr7410-usb` 软链锁与子路由动态 `lan_ip` 回显。
 > - **Fullcone NAT 全链路加固与光猫管理口兼容**：独立表原子应用与失败回退、有界并发锁、放行 `wan` 区域 `defaultroute='0'` 的光猫管理口（如 `modem`）而不误判为多 WAN。
+> - **Wi-Fi 智能信道体检与同频抗干扰优化**（整合进 **「网络 → Wi-Fi 高级特性」**）：实时监测 2.4G/5G 空口占用率、底噪、BSS Color 与终端信号，一键扫描周边同频/邻频邻居 AP 并对候选信道打分推荐；2.4G 在 `1 / 6 / 11` 非重叠信道间自动避让拥堵且保持 IoT 兼容；5G 支持在「极速 160MHz + Wi-Fi 7 前导码打孔」与「强穿墙高功率 80MHz（149~161 高频，法规上限 33 dBm，免 DFS）」间按需切换，同频宽换信道优先走 802.11h CSA 无感切换，并支持每日低峰定时自动巡检与同 SSID 兄弟路由信道防互扰。
 > - **ZTE EasyMesh 深度优化**：中文 UTF-8 SSID 全链路兼容、实际型号展示、从节点 LAN 状态灯修复及子路由指示灯远程开关闭环，详见 [docs/MESH-OPTIMIZATION.md](docs/MESH-OPTIMIZATION.md)。
 > - **V5R18 自动 DNS/DHCP 与每机派生无线 MAC**：多设备刷同一固件自动按本机永久有线 MAC 派生唯一无线 MAC，`sr7410.lan` 跟随实际 LAN 接口地址。详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 

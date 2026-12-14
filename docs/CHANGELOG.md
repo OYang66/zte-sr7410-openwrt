@@ -1,6 +1,6 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R17 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R20 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R17`**（2026-12-11 在 V5R16 全功能移植基础上合入后台 RPC/UI 优化、多线多拨真并发重拨、mwan3 IPv6/自动恢复与安全回归测试，全面脱敏）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R20`**（2026-12-14）。
 
 ---
 
@@ -13,6 +13,9 @@
   - 新增 GitHub Releases 在线检测与异步下载校验控制器 [sr7410-ota](../files/usr/sbin/sr7410-ota) 并直接整合进系统原生「系统 → 备份与升级」页面 [flash.js](../files/www/luci-static/resources/view/system/flash.js)（避免重复页面），默认对接 `OYang66/zte-sr7410-openwrt`（支持自定义仓库与加速镜像前缀），自动匹配本机 `6B3`/`7B4` 固件包并常驻展示「保留本机配置」选项。
 - **外挂内核模块全结构体 ABI 对齐修复（彻底解决 U 盘挂载触发内核 Oops 重启）**：
   - 通过反汇编 `#2258` 实机 `Image` 与比对 `/sys/kernel/slab/*/object_size`，补齐缺失的 `MEMCG` / `BLK_CGROUP` / `CGROUP_WRITEBACK`、`CFS_BANDWIDTH` / `CGROUP_SCHED` / `CPUSETS` / `CGROUP_PIDS` / `CGROUP_RDMA` / `CGROUP_BPF`、`KVM` / `PREEMPT_NOTIFIERS` / `SCHED_DEBUG` / `TASKS_TRACE_RCU`、`IO_URING` / `FANOTIFY` / `MPTCP` / `SKB_EXTENSIONS` 与 `NODES_SHIFT=1` / `SLAB_FREELIST_HARDENED=n`，验证 26/26 核心结构体尺寸与偏移（含 `inode=600`、`bio=112`、`task_struct=3904`、`cred=1704`、`stack_canary=1240`）100% 字节级一致后重编全部外挂 `.ko`，彻底修复 FAT32 挂载触发 `fat_init_fs_context` Oops 重启问题；已在实机完成 `mount -> 中文目录查看 -> umount -> remount` 全闭环验证（零 Oops、零重启）。
+- **Wi-Fi 智能信道体检与同频抗干扰优化（整合进「网络 → Wi-Fi 高级特性」）**：
+  - 新增后端引擎 [sr7410-wifi-opt](../files/usr/sbin/sr7410-wifi-opt)，扩展 [sr7410_wifi_adv](../files/usr/share/rpcd/ucode/sr7410_wifi_adv) RPC 与 [wifi-advanced.js](../files/www/luci-static/resources/view/network/wifi-advanced.js) 界面：实时展示 2.4G/5G 空口占用率、底噪、功率上限、BSS Color 与客户端信号；一键扫描周边同频/邻频邻居 AP（含中文 SSID 解码与同 SSID 兄弟路由识别）并对候选信道评分；
+  - 2.4G 在 `1 / 6 / 11` 互不重叠信道间避让拥堵并保持智能家居兼容；5G 支持「极速 160MHz + 前导码打孔」与「强穿墙高功率 80MHz（高频 149~161，法规上限 33 dBm，免 DFS）」策略切换；同频宽切换优先采用 802.11h CSA 无感切信道，支持每日低峰定时自动巡检（含 4 小时冷却防抖动保护）。
 - **ZTE Mesh 深度优化**：中文 UTF-8 SSID 全链路兼容、实际型号核实展示、从节点 LAN 状态灯修复及子路由指示灯远程开关全链路修复，详见 [MESH-OPTIMIZATION.md](MESH-OPTIMIZATION.md)。
 - **Fullcone NAT 与 USB 管理全链路加固**：
   - `sr7410-fullcone-apply` 改用有界阻塞锁避免静默跳过，`fw4 check` 失败时回滚配置；`check_zone_network()` 放行 `wan` 区域内显式配置 `defaultroute='0'` 且无默认路由的辅助管理接口（如光猫管理口 `modem`），避免误判为多 WAN；
