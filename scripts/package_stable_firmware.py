@@ -7,7 +7,7 @@ import sys
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = 'V5R20-Mesh-Fix'
+VERSION = 'V5R20'
 spec = importlib.util.spec_from_file_location('engine', REPO / 'tools/sr7410-ssh-flasher/firmware_engine.py')
 engine = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = engine
@@ -72,7 +72,7 @@ if __name__ == '__main__':
                                  80 + len(payload), 80, len(kernel_data), 80 + len(kernel_data), len(root_data),
                                  80 + len(kernel_data) + len(root_data), len(header), 1, 0)
         web_header += hashlib.sha256(payload).digest()
-        web_path = destination / f'SR7410-WEB-{name}-{VERSION}-KeepConfig.bin'
+        web_path = destination / f'SR7410-WEB-{name}-{VERSION}.bin'
         web_path.write_bytes(web_header + payload)
         check_web(web_path, profile, [kernel_path, root_path, header_path])
         bundle = engine.FirmwareBundle('stable', 'manual', VERSION, name, kernel_path=kernel_path, root_path=root_path, header_path=header_path)

@@ -98,13 +98,13 @@ assert data[:4] == b'hsqs'
 assert struct.unpack_from('<I', data, 12)[0] == 524288
 padded = data + b'\xff' * (-len(data) % 0x20000)
 assert len(padded) <= 0x3540000
-(work/'B-root-V5R20-Mesh-Fix.bin').write_bytes(padded)
+(work/'B-root-V5R20.bin').write_bytes(padded)
 manifest = {'rootfs_size':len(padded),'rootfs_sha256':hashlib.sha256(padded).hexdigest(),
             'squashfs_size':len(data),'squashfs_block_size':524288,'compression':'xz',
-            'profiles':['6B3','7B4'],'version':'V5R20-Mesh-Fix','kernel_build':2258,'privacy_checked':True}
+            'profiles':['6B3','7B4'],'version':'V5R20','kernel_build':2258,'privacy_checked':True}
 (work/'root-build.json').write_text(json.dumps(manifest,indent=2))
 print(json.dumps(manifest))
 PY
 printf 'ROOT_BUILD_OK\n' >"$WORK/complete"
 chmod 0755 "$WORK"
-chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R20-Mesh-Fix.bin,complete}
+chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R20.bin,complete}
