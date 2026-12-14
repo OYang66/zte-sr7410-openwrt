@@ -6,7 +6,9 @@
 # and delegates actual flashing to OpenWrt native sysupgrade (RAMFS stage2 +
 # kernel-fenced sr7410_bfw.ko protecting 1.5 MiB Immortal Web U-Boot).
 
-set -eu
+# Note: do NOT enable `set -u` because /usr/share/libubox/jshn.sh relies on
+# unset shell variables (e.g. JSON_PREFIX) internally.
+set -e
 
 RUN=/tmp/sr7410-ota
 LOCK="$RUN/work.lock"
@@ -56,7 +58,8 @@ valid_download_url() {
 
 write_state() {
 	# phase source tag asset_name total_bytes done_bytes sha256 profile_id build_date soft_ver pkg_path error
-	local tmp
+	local tmp now
+	now="$(date +%s 2>/dev/null || echo 0)"
 	tmp="$(mktemp "$RUN/state.XXXXXX")" || return 1
 	json_init
 	json_add_string phase "$1"
@@ -71,6 +74,7 @@ write_state() {
 	json_add_string soft_version "${10:-}"
 	json_add_string pkg_path "${11:-}"
 	json_add_string error "${12:-}"
+	json_add_int updated_at "$now"
 	json_dump > "$tmp" && mv -f "$tmp" "$STATE" || { rm -f "$tmp"; return 1; }
 }
 
@@ -140,9 +144,11 @@ cmd_status() {
 		} catch (e) {}
 		let busy = ARGV[5] == "1";
 		let cur_bytes = +ARGV[6];
-		if (st.phase == "downloading" && busy && cur_bytes > 0)
+		let now_ts = +ARGV[7];
+		if (st.phase == "downloading" && cur_bytes > 0)
 			st.done_bytes = cur_bytes;
-		if (st.phase == "downloading" && !busy) {
+		let age = (now_ts > 0 && +(st.updated_at || 0) > 0) ? (now_ts - +st.updated_at) : 99;
+		if (st.phase == "downloading" && !busy && age > 5) {
 			st.phase = "error";
 			st.error ||= "下载进程意外退出";
 		}
@@ -155,7 +161,7 @@ cmd_status() {
 			device: probe,
 			job: st
 		}));
-	' "$probe" "$ver" "$STATE" "$repo" "$mirror" "$busy" "$cur_bytes"
+	' "$probe" "$ver" "$STATE" "$repo" "$mirror" "$busy" "$cur_bytes" "$(date +%s 2>/dev/null || echo 0)"
 }
 
 cmd_check() {

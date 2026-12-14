@@ -24,7 +24,7 @@ function run_ota(args) {
 	let parts = ['/usr/sbin/sr7410-ota'];
 	for (let a in args)
 		push(parts, shell_quote(a));
-	let res = run_cmd(join(' ', parts));
+	let res = run_cmd(join(' ', parts) + ' 2>/tmp/sr7410-ota-rpc.err');
 	try {
 		let obj = json(res.output);
 		if (type(obj) == 'object') {
@@ -33,7 +33,8 @@ function run_ota(args) {
 			return obj;
 		}
 	} catch (e) {}
-	return { ok: false, error: res.output || 'OTA 后端未返回有效 JSON' };
+	let err = rtxt('/tmp/sr7410-ota-rpc.err');
+	return { ok: false, error: res.output || err || 'OTA 后端未返回有效 JSON' };
 }
 
 const methods = {
