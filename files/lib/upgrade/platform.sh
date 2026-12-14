@@ -56,12 +56,11 @@ platform_do_upgrade() {
 		mknod "/dev/mtd$bfw_idx" c 90 "$((bfw_idx * 2))" 2>/dev/null || true
 	fi
 
-	if [ "${SAVE_CONFIG:-1}" = "1" ]; then
-		if [ -n "${UPGRADE_BACKUP:-}" ] && [ -f "$UPGRADE_BACKUP" ]; then
-			/usr/sbin/sr7410-webflash flash "$img" --keep-config --backup "$UPGRADE_BACKUP" || rc=$?
-		else
-			/usr/sbin/sr7410-webflash flash "$img" --keep-config || rc=$?
-		fi
+	# In OpenWrt procd stage2, SAVE_CONFIG is not propagated into the RAMFS
+	# environment; UPGRADE_BACKUP is set and points to /tmp/sysupgrade.tgz iff
+	# sysupgrade was invoked to keep configuration (without -n).
+	if [ -n "${UPGRADE_BACKUP:-}" ] && [ -f "$UPGRADE_BACKUP" ]; then
+		/usr/sbin/sr7410-webflash flash "$img" --keep-config --backup "$UPGRADE_BACKUP" || rc=$?
 	else
 		/usr/sbin/sr7410-webflash flash "$img" --wipe-config || rc=$?
 	fi

@@ -706,6 +706,21 @@ static int erase_mtd_region(int fd, uint32_t start, uint32_t len) {
 	return 0;
 }
 
+/* Erase JFFS2 overlay partition while skipping factory bad blocks so a single
+ * bad block never prevents wiping the remaining configuration blocks. */
+static int erase_mtd_skip_bad(int fd, uint32_t start, uint32_t len) {
+	if ((start % EB_SIZE) != 0 || (len % EB_SIZE) != 0) return -1;
+	int failed = 0;
+	for (uint32_t off = start; off < start + len; off += EB_SIZE) {
+		int64_t pos = (int64_t)off;
+		int bb = ioctl(fd, MEMGETBADBLOCK, &pos);
+		if (bb > 0) continue;
+		struct erase_info_user ei = { .start = off, .length = EB_SIZE };
+		if (ioctl(fd, MEMERASE, &ei) < 0) failed++;
+	}
+	return failed == 0 ? 0 : -1;
+}
+
 static int copy_file_simple(const char *src, const char *dst) {
 	int in = open(src, O_RDONLY);
 	if (in < 0) return -1;
@@ -978,8 +993,8 @@ static int cmd_flash(const char *pkg_path, int keep_config, const char *backup_t
 	if (!keep_config) {
 		int fd_ov = open(di.ov_dev, O_RDWR);
 		if (fd_ov >= 0) {
-			if (erase_mtd_region(fd_ov, 0, di.ov_size) != 0)
-				fprintf(stderr, "WARN: 清空 rootfs_data 失败 (不影响固件启动)\n");
+			if (erase_mtd_skip_bad(fd_ov, 0, di.ov_size) != 0)
+				fprintf(stderr, "WARN: 清空 rootfs_data 存在部分块擦除失败 (不影响固件启动)\n");
 			close(fd_ov);
 		}
 	} else if (backup_tgz && backup_tgz[0] && access(backup_tgz, R_OK) == 0) {
