@@ -1,6 +1,16 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R21 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R22 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R21`**（2026-12-15）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R22`**（2026-12-15）。
+
+---
+
+## V5R22 Ksmbd Samba 运行库补齐与 LuCI 双模式 USB 扩容（2026-12-15）
+
+- **修复 Ksmbd（Samba 文件共享）无法启动监听 445 端口问题**：补齐 `ksmbd.tools` / `ksmbd.mountd` 所需的 `libnl-3.so.200`（`libnl-core200`）与 `libnl-genl-3.so.200`（`libnl-genl200`），解决挂载硬盘后 Samba 服务无法运行与共享失败问题。
+- **新增 LuCI 后台「USB 系统空间扩容（Extroot · 双模式可选）」**：
+  - 集成 `sfdisk`、`mke2fs`（`mkfs.ext4`）、`e2fsck` 与 `mkfs.exfat`；
+  - 支持 **模式一（清空整盘按指定 GiB 拆分为 `ext4` 扩容 + 剩余空间 `exFAT` 共享）** 与 **模式二（仅格式化指定独立分区为 `ext4` 扩容，保留同盘其他分区）**，外加 **一键关闭扩容（退回机内闪存）**；
+  - 在 `sr7410-usb` 中同步将 `fstab` 写入内置 `mtd7` `rootfs_data`（解决 SR7410 `.owrt` 共享覆写与 `/sbin/block extroot` 早期查找路径差异），并受单实例 `flock` 与二次风险确认门禁保护。
 
 ---
 

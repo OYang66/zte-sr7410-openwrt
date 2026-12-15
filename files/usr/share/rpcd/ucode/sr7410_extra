@@ -181,6 +181,48 @@ const methods = {
 		}
 	},
 
+	usb_extroot: {
+		args: { mode: 'string', device: 'string', size_gb: 'string' },
+		call: function(req) {
+			let mode = req.args.mode || '';
+			let dev = req.args.device || '';
+			let sz = '' + (req.args.size_gb || '');
+			let cmd = '';
+			if (mode == 'split') {
+				if (!match(dev, /^\/dev\/sd[a-z]+$/))
+					return { ok: false, error: '整盘双分区模式必须选择整块 USB 磁盘（如 /dev/sda）' };
+				if (!match(sz, /^[1-9][0-9]*$/) || +sz > 512)
+					return { ok: false, error: '扩容容量必须为 1 ~ 512 GiB 的整数' };
+				cmd = `/usr/sbin/sr7410-usb action extroot_split ${dev} ${sz}`;
+			} else if (mode == 'part') {
+				if (!match(dev, /^\/dev\/sd[a-z]+[0-9]+$/))
+					return { ok: false, error: '指定分区模式必须选择具体分区（如 /dev/sda2）' };
+				cmd = `/usr/sbin/sr7410-usb action extroot_part ${dev}`;
+			} else if (mode == 'disable') {
+				cmd = `/usr/sbin/sr7410-usb action extroot_disable -`;
+			} else {
+				return { ok: false, error: '不支持的 USB 扩容模式' };
+			}
+			let p = popen(cmd, 'r');
+			if (!p) return { ok: false, error: '无法启动 USB 扩容管理程序' };
+			let output = p.read('all');
+			let rc = p.close();
+			try {
+				let result = json(output);
+				if (type(result) != 'object') return { ok: false, error: 'USB 扩容程序未返回对象状态' };
+				if (rc != 0) {
+					result.ok = false;
+					result.error ||= 'USB 扩容程序返回错误';
+				}
+				if (result.ok == true && (result.pending != true || type(result.task_id) != 'string' || !length(result.task_id)))
+					return { ok: false, error: 'USB 扩容程序没有返回可核对的任务' };
+				return result;
+			} catch (e) {
+				return { ok: false, error: 'USB 扩容程序未返回有效状态' };
+			}
+		}
+	},
+
 	set_samba: {
 		args: { enabled: true, name: 'string', path: 'string', readonly: true },
 		call: function(req) {

@@ -41,7 +41,7 @@ function setup(initial = baseline, action = () => Promise.resolve({ ok: true, pe
   const notices = [], calls = [], clock = new Clock(), handlers = {};
   const context = vm.createContext({
     view: { extend: v => v }, E: (tag,attrs,children) => new Element(tag,attrs,children), _: v => v,
-    rpc: { declare: ({method}) => (...args) => { calls.push({method,args}); return method === 'usb_action' ? action(...args) : method === 'usb_status' ? status() : service(...args); } },
+    rpc: { declare: ({method}) => (...args) => { calls.push({method,args}); return method === 'usb_action' || method === 'usb_extroot' ? action(...args) : method === 'usb_status' ? status() : service(...args); } },
     ui: { addNotification: (_,message,level) => notices.push({text:message.textContent,level}) },
     setTimeout: (fn,ms) => clock.set(fn,ms), clearTimeout: id => clock.clear(id),
     window: { addEventListener: (name,fn) => { handlers[name] = fn; } },
@@ -138,4 +138,54 @@ test('status refresh updates LAN sharing address and running toggles after recov
   await h.page.find('usb-refresh').click();
   assert.match(h.page.find('usb-samba-title').textContent,/\\\\10\.0\.0\.1/);
   assert.match(h.page.find('usb-ftp-title').textContent,/ftp:\/\/10\.0\.0\.1/);
+});
+test('USB extroot supports both split-disk and dedicated-partition modes with confirmation and disable', async () => {
+  const whole = { device: '/dev/sda', fstype: 'unknown', mountpoint: '', mount_count: 0, size_sectors: '67108864', has_partitions: true, is_partition: false };
+  const part2 = { device: '/dev/sda2', fstype: 'ext4', mountpoint: '', mount_count: 0, size_sectors: '16777216', has_partitions: false, is_partition: true };
+  const initExt = {
+    ok: true,
+    devices: [whole, part2],
+    busy: false,
+    job: {},
+    extroot: { active: false, configured: false, pending_reboot: false, overlay_source: '/dev/mtdblock7', tools_ready: true }
+  };
+  const h = setup(
+    initExt,
+    undefined,
+    () => Promise.resolve({ ...initExt, job: { task_id: 'one', phase: 'done', running: false, ok: true } })
+  );
+  // Cannot submit without confirmation checkbox
+  await h.page.find('usb-extroot-apply').click();
+  assert.equal(h.notices[0].level, 'error');
+  assert.equal(h.calls.filter(c => c.method === 'usb_extroot').length, 0);
+
+  // Mode 1: split disk with custom GiB size
+  h.page.find('usb-extroot-confirm').checked = true;
+  h.page.find('usb-extroot-size').value = '12';
+  await h.page.find('usb-extroot-apply').click();
+  const splitCall = h.calls.find(c => c.method === 'usb_extroot');
+  assert.deepEqual(splitCall.args, ['split', '/dev/sda', '12']);
+
+  // Mode 2: partition mode switches target selector and invokes part mode
+  await h.page.find('usb-extroot-mode-part').click();
+  h.page.find('usb-extroot-confirm').checked = true;
+  await h.page.find('usb-extroot-apply').click();
+  const extCalls = h.calls.filter(c => c.method === 'usb_extroot');
+  assert.deepEqual(extCalls[1].args, ['part', '/dev/sda2', '']);
+
+  // Disable mode works when configured/active
+  const activeExt = {
+    ok: true,
+    devices: [whole, part2],
+    busy: false,
+    job: {},
+    extroot: { active: true, configured: true, pending_reboot: false, overlay_source: '/dev/sda1', tools_ready: true }
+  };
+  const hActive = setup(
+    activeExt,
+    undefined,
+    () => Promise.resolve({ ...activeExt, job: { task_id: 'one', phase: 'done', running: false, ok: true } })
+  );
+  await hActive.page.find('usb-extroot-disable').click();
+  assert.deepEqual(hActive.calls.find(c => c.method === 'usb_extroot').args, ['disable', '-', '']);
 });

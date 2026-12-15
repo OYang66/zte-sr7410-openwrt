@@ -6,6 +6,9 @@ RUN=/var/run/sr7410-usb
 SYS=/sys/class/block
 DEV=/dev
 MOUNTS=/proc/self/mountinfo
+FSTAB=/etc/config/fstab
+OVERLAY_ROOT=/overlay
+MTD_INFO=/proc/mtd
 SELF=/usr/sbin/sr7410-usb
 umask 077
 [ ! -L "$RUN" ] || exit 1
@@ -64,6 +67,129 @@ has_partitions() {
         [ ! -f "$path/partition" ] || return 0
     done
     return 1
+}
+
+overlay_mount_info() {
+    local id parent numbers root target dash fstype src rest
+    OVL_SOURCE=''; OVL_FSTYPE=''
+    while read -r id parent numbers root target rest; do
+        [ "$(printf '%b' "$target")" = "$OVERLAY_ROOT" ] || continue
+        rest="${rest#* - }"
+        fstype="${rest%% *}"
+        rest="${rest#* }"
+        src="${rest%% *}"
+        OVL_FSTYPE="$fstype"
+        OVL_SOURCE="$src"
+    done < "$MOUNTS"
+}
+
+disk_has_mounts() {
+    local dpath dnum id parent numbers root target rest
+    for dpath in "$SYS/$BASE/dev" "$SYS/$BASE/$BASE"[0-9]*/dev; do
+        [ -r "$dpath" ] || continue
+        dnum="$(cat "$dpath" 2>/dev/null)"
+        [ -n "$dnum" ] || continue
+        while read -r id parent numbers root target rest; do
+            [ "$numbers" = "$dnum" ] && return 0
+        done < "$MOUNTS"
+    done
+    return 1
+}
+
+find_rootfs_data_blk() {
+    local line mtd_idx
+    [ -r "$MTD_INFO" ] || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            *'"rootfs_data"'*)
+                mtd_idx="${line%%:*}"
+                mtd_idx="${mtd_idx#mtd}"
+                printf '/dev/mtdblock%s' "$mtd_idx"
+                return 0
+                ;;
+        esac
+    done < "$MTD_INFO"
+    return 1
+}
+
+sync_fstab_to_mtd7() {
+    local mtd_blk mtd_mnt="$RUN/mtd7_mnt"
+    overlay_mount_info
+    mtd_blk="$(find_rootfs_data_blk 2>/dev/null || true)"
+    if [ -n "$mtd_blk" ] && [ "$OVL_SOURCE" != "$mtd_blk" ] && [ -b "$mtd_blk" ]; then
+        mkdir -p "$mtd_mnt" || return 1
+        mount -i -t jffs2 -- "$mtd_blk" "$mtd_mnt" || return 1
+        mkdir -p "$mtd_mnt/.owrt/upper/etc/config" "$mtd_mnt/etc/config" "$mtd_mnt/upper/etc/config"
+        cp -f "$FSTAB" "$mtd_mnt/.owrt/upper/etc/config/fstab" || { umount -- "$mtd_mnt" 2>/dev/null; return 1; }
+        cp -f "$FSTAB" "$mtd_mnt/etc/config/fstab" || { umount -- "$mtd_mnt" 2>/dev/null; return 1; }
+        cp -f "$FSTAB" "$mtd_mnt/upper/etc/config/fstab" || true
+        sync
+        umount -- "$mtd_mnt" || return 1
+    else
+        mkdir -p "$OVERLAY_ROOT/etc/config" "$OVERLAY_ROOT/upper/etc/config"
+        cp -f "$FSTAB" "$OVERLAY_ROOT/etc/config/fstab" || return 1
+        cp -f "$FSTAB" "$OVERLAY_ROOT/upper/etc/config/fstab" || true
+        sync
+    fi
+}
+
+prepare_extroot_part() {
+    local part_dev="$1" share_dev="$2" share_name="$3" ext_mnt="$RUN/extroot_mnt"
+    local uuid uuid2=''
+    uuid="$(blkid -p -o export -s UUID -c /dev/null -- "$part_dev" 2>/dev/null | sed -n 's/^UUID=//p' | head -n 1)"
+    [ -n "$uuid" ] || uuid="$(blkid -s UUID -o value -- "$part_dev" 2>/dev/null | head -n 1)"
+    [ -n "$uuid" ] || { write_job failed 0 "无法读取分区 $part_dev 的 UUID。"; return 1; }
+
+    if [ -n "$share_dev" ]; then
+        uuid2="$(blkid -p -o export -s UUID -c /dev/null -- "$share_dev" 2>/dev/null | sed -n 's/^UUID=//p' | head -n 1)"
+        [ -n "$uuid2" ] || uuid2="$(blkid -s UUID -o value -- "$share_dev" 2>/dev/null | head -n 1)"
+    fi
+
+    mkdir -p "$ext_mnt" || { write_job failed 0 '无法创建临时挂载目录。'; return 1; }
+    mount -i -t ext4 -o rw,noatime -- "$part_dev" "$ext_mnt" || {
+        write_job failed 0 "挂载新建 ext4 分区 $part_dev 失败。"
+        return 1
+    }
+
+    mkdir -p "$ext_mnt/.owrt/upper/etc/config" "$ext_mnt/.owrt/work" "$ext_mnt/etc/config"
+    if [ -d "$OVERLAY_ROOT/.owrt" ]; then
+        cp -a "$OVERLAY_ROOT/.owrt/." "$ext_mnt/.owrt/" 2>/dev/null || true
+    fi
+    rm -rf "$ext_mnt/.owrt/work/"* "$ext_mnt/etc/.extroot-uuid" "$ext_mnt/.owrt/upper/etc/.extroot-uuid" 2>/dev/null || true
+
+    uci -q set fstab.extroot=mount
+    uci -q set fstab.extroot.target='/overlay'
+    uci -q set "fstab.extroot.uuid=$uuid"
+    uci -q set fstab.extroot.fstype='ext4'
+    uci -q set fstab.extroot.options='rw,noatime'
+    uci -q set fstab.extroot.enabled='1'
+    if [ -n "$share_dev" ] && [ -n "$uuid2" ] && [ -n "$share_name" ]; then
+        mkdir -p "/mnt/$share_name"
+        uci -q set fstab.usb_share=mount
+        uci -q set "fstab.usb_share.target=/mnt/$share_name"
+        uci -q set "fstab.usb_share.uuid=$uuid2"
+        uci -q set fstab.usb_share.fstype='exfat'
+        uci -q set fstab.usb_share.options='iocharset=utf8,rw,noatime'
+        uci -q set fstab.usb_share.enabled='1'
+    else
+        uci -q delete fstab.usb_share || true
+    fi
+    if ! uci commit fstab; then
+        umount -- "$ext_mnt" 2>/dev/null || true
+        write_job failed 0 '写入 fstab 扩容配置失败。'
+        return 1
+    fi
+
+    cp -f "$FSTAB" "$ext_mnt/.owrt/upper/etc/config/fstab" 2>/dev/null || true
+    cp -f "$FSTAB" "$ext_mnt/etc/config/fstab" 2>/dev/null || true
+    sync
+    umount -- "$ext_mnt" || { write_job failed 0 '卸载扩容初始化分区失败。'; return 1; }
+
+    sync_fstab_to_mtd7 || {
+        write_job failed 0 '同步扩容配置到内置闪存失败，请勿直接重启。'
+        return 1
+    }
+    write_job done 1 ''
 }
 
 write_job() {
@@ -144,16 +270,100 @@ probe_device() {
     [ -n "$type" ] || { ERROR='设备存在，但未识别到文件系统；未执行挂载。'; return 1; }
 }
 
+run_sfdisk_gpt() {
+    local dev="$1" start_sec="$2" p1_sec="$3"
+    printf 'label: gpt\nunit: sectors\n%s1 : start=%s, size=%s, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="SR7410-OVERLAY"\n%s2 : type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="SR7410-SHARE"\n' \
+        "$dev" "$start_sec" "$p1_sec" "$dev" | sfdisk --wipe always --wipe-partitions always -- "$dev"
+}
+
 worker() {
     local fingerprint target rc kind kmsg=''
-    case "$ACTION" in mount|umount|probe) ;; *) exit 1;; esac
+    case "$ACTION" in mount|umount|probe|extroot_split|extroot_part|extroot_disable) ;; *) exit 1;; esac
     [ "$(readlink "/proc/$$/fd/9")" = "$(readlink -f "$RUN/work.lock")" ] || exit 1
+
+    if [ "$ACTION" = extroot_disable ]; then
+        if command -v uci >/dev/null 2>&1; then
+            uci -q set fstab.extroot.enabled='0' 2>/dev/null || true
+            uci -q delete fstab.usb_share 2>/dev/null || true
+            uci commit fstab || { write_job failed 0 '提交 fstab 配置失败。'; return 1; }
+        fi
+        sync_fstab_to_mtd7 || { write_job failed 0 '同步配置到机内闪存失败。'; return 1; }
+        write_job done 1 ''
+        return 0
+    fi
+
     validate_device "$DEVICE" && [ "$ACCEPTED_FINGERPRINT" = "$FINGERPRINT" ] || { write_job failed 0 'USB 块设备已不存在、无效或在提交后被替换。'; return 1; }
     fingerprint="$FINGERPRINT"
     if [ "$ACTION" = probe ]; then
         if probe_device; then write_job done 1 ''; else write_job failed 0 "$ERROR"; fi
         return
     fi
+
+    if [ "$ACTION" = extroot_split ]; then
+        local lsec start_sec p1_sec need_bytes disk_bytes waits=0 part1 part2
+        [ ! -f "$SYS/$NAME/partition" ] || { write_job failed 0 '整盘双分区模式必须选择整块磁盘，不能选择子分区。'; return 1; }
+        printf '%s\n' "$SIZE_GB" | grep -Eq '^[1-9][0-9]*$' && [ "$SIZE_GB" -le 512 ] || {
+            write_job failed 0 '扩容容量必须为 1 ~ 512 GiB 的整数。'; return 1
+        }
+        disk_has_mounts && { write_job failed 0 '该磁盘尚有已挂载分区，请先全部卸载后再执行整盘双分区扩容。'; return 1; }
+        disk_bytes=$((SIZE * 512))
+        need_bytes=$((SIZE_GB * 1073741824 + 268435456))
+        [ "$disk_bytes" -ge "$need_bytes" ] || {
+            write_job failed 0 "磁盘总容量不足：至少需要 ${SIZE_GB} GiB + 256 MiB 共享余量。"; return 1
+        }
+        lsec="$(cat "$SYS/$BASE/queue/logical_block_size" 2>/dev/null || echo 512)"
+        case "$lsec" in 512|1024|2048|4096) ;; *) lsec=512;; esac
+        start_sec=$((1048576 / lsec))
+        p1_sec=$((SIZE_GB * 1073741824 / lsec))
+        run_bounded 30 run_sfdisk_gpt "$DEVICE" "$start_sec" "$p1_sec"
+        rc=$?
+        [ "$rc" = 0 ] || {
+            [ "$rc" = 124 ] && write_job failed 0 '磁盘分区超时，未确认完成；请勿直接拔盘。' || write_job failed 0 "创建双分区失败（rc=$rc）：$(error_output)"
+            return 1
+        }
+        part1="${DEVICE}1"
+        part2="${DEVICE}2"
+        while [ "$waits" -lt 10 ]; do
+            [ -b "$part1" ] && [ -b "$part2" ] && [ -r "$SYS/${NAME}1/size" ] && [ -r "$SYS/${NAME}2/size" ] && break
+            sleep 1
+            waits=$((waits + 1))
+        done
+        [ -b "$part1" ] && [ -b "$part2" ] || {
+            write_job failed 0 '分区已写入但系统未检测到新分区节点，请重新插拔后检查。'; return 1
+        }
+        run_bounded 120 mke2fs -t ext4 -F -q -L SR7410_OVL -- "$part1"
+        rc=$?
+        [ "$rc" = 0 ] || {
+            [ "$rc" = 124 ] && write_job failed 0 '格式化 ext4 扩容分区超时。' || write_job failed 0 "格式化 ext4 分区失败（rc=$rc）：$(error_output)"
+            return 1
+        }
+        run_bounded 60 mkfs.exfat -n SR7410_USB "$part2"
+        rc=$?
+        [ "$rc" = 0 ] || {
+            [ "$rc" = 124 ] && write_job failed 0 '格式化 exFAT 共享分区超时。' || write_job failed 0 "格式化 exFAT 共享分区失败（rc=$rc）：$(error_output)"
+            return 1
+        }
+        prepare_extroot_part "$part1" "$part2" "${NAME}2"
+        return
+    fi
+
+    if [ "$ACTION" = extroot_part ]; then
+        [ -f "$SYS/$NAME/partition" ] || { write_job failed 0 '指定分区模式必须选择具体的分区（如 /dev/sda2）。'; return 1; }
+        [ "${SIZE:-0}" -ge 1048576 ] || { write_job failed 0 '所选分区容量不足 512 MiB，拒绝用作系统扩容。'; return 1; }
+        mount_state
+        [ "$MOUNT_COUNT" = 0 ] || { write_job failed 0 '所选分区当前处于挂载状态，请先卸载后再初始化扩容。'; return 1; }
+        overlay_mount_info
+        [ "$OVL_SOURCE" != "$DEVICE" ] || { write_job failed 0 '所选分区已是当前正在使用的系统扩容盘。'; return 1; }
+        run_bounded 120 mke2fs -t ext4 -F -q -L SR7410_OVL -- "$DEVICE"
+        rc=$?
+        [ "$rc" = 0 ] || {
+            [ "$rc" = 124 ] && write_job failed 0 '格式化 ext4 扩容分区超时。' || write_job failed 0 "格式化 ext4 分区失败（rc=$rc）：$(error_output)"
+            return 1
+        }
+        prepare_extroot_part "$DEVICE" '' ''
+        return
+    fi
+
     mount_state
     if [ "$ACTION" = mount ]; then
         if [ "$MOUNT_COUNT" -ne 0 ]; then
@@ -259,9 +469,29 @@ status() {
         json_add_string usage ''
         json_add_string probe_error "$error"
         has_partitions && json_add_boolean has_partitions 1 || json_add_boolean has_partitions 0
+        [ -f "$SYS/$NAME/partition" ] && json_add_boolean is_partition 1 || json_add_boolean is_partition 0
         json_close_object
     done
     json_close_array
+    overlay_mount_info
+    local ovl_active=0 ovl_cfg=0 ovl_uuid='' tools_ok=0
+    case "$OVL_SOURCE" in "$DEV"/sd*) ovl_active=1 ;; esac
+    if command -v uci >/dev/null 2>&1; then
+        [ "$(uci -q get fstab.extroot.enabled 2>/dev/null)" = "1" ] && [ "$(uci -q get fstab.extroot.target 2>/dev/null)" = "/overlay" ] && ovl_cfg=1
+        ovl_uuid="$(uci -q get fstab.extroot.uuid 2>/dev/null || true)"
+    fi
+    if command -v sfdisk >/dev/null 2>&1 && command -v mke2fs >/dev/null 2>&1 && command -v mkfs.exfat >/dev/null 2>&1; then
+        tools_ok=1
+    fi
+    json_add_object extroot
+    json_add_boolean active "$ovl_active"
+    json_add_boolean configured "$ovl_cfg"
+    [ "$ovl_active" != "$ovl_cfg" ] && json_add_boolean pending_reboot 1 || json_add_boolean pending_reboot 0
+    json_add_string overlay_source "$OVL_SOURCE"
+    json_add_string overlay_fstype "$OVL_FSTYPE"
+    json_add_string configured_uuid "$ovl_uuid"
+    json_add_boolean tools_ready "$tools_ok"
+    json_close_object
     json_add_boolean busy "$running"
     json_add_object job
     if [ -s "$RUN/job.json" ]; then
@@ -281,20 +511,42 @@ status() {
 }
 
 start_action() {
-    case "$ACTION" in mount|umount|probe) ;; *) reply 0 0 '' '不支持的 USB 操作。'; return 1;; esac
-    validate_device "$DEVICE" || { reply 0 0 '' '设备不是有效的 USB 块设备。'; return 1; }
+    case "$ACTION" in
+        mount|umount|probe|extroot_part)
+            validate_device "$DEVICE" || { reply 0 0 '' '设备不是有效的 USB 块设备。'; return 1; }
+            if [ "$ACTION" = extroot_part ] && [ ! -f "$SYS/$NAME/partition" ]; then
+                reply 0 0 '' '指定分区模式必须选择具体的分区（如 /dev/sda2）。'; return 1
+            fi
+            ;;
+        extroot_split)
+            validate_device "$DEVICE" || { reply 0 0 '' '设备不是有效的 USB 块设备。'; return 1; }
+            if [ -f "$SYS/$NAME/partition" ]; then
+                reply 0 0 '' '整盘双分区模式必须选择整块 USB 磁盘（如 /dev/sda）。'; return 1
+            fi
+            printf '%s\n' "$SIZE_GB" | grep -Eq '^[1-9][0-9]*$' && [ "$SIZE_GB" -le 512 ] || {
+                reply 0 0 '' '扩容容量必须为 1 ~ 512 GiB 的整数。'; return 1
+            }
+            ;;
+        extroot_disable)
+            DEVICE='-'
+            FINGERPRINT='disable'
+            ;;
+        *)
+            reply 0 0 '' '不支持的 USB 操作。'; return 1
+            ;;
+    esac
     exec 9> "$RUN/work.lock"
     flock -n 9 || { reply 0 0 '' '另一项 USB 操作仍在执行；请核对状态，不要重复操作。'; return 1; }
     TASK="$(cat /proc/sys/kernel/random/uuid)"
     write_job pending 0 '' || { reply 0 0 '' '无法保存 USB 任务状态。'; return 1; }
-    /bin/sh "$SELF" worker "$TASK" "$ACTION" "$DEVICE" "$FINGERPRINT" </dev/null > "$RUN/worker.log" 2>&1 &
+    /bin/sh "$SELF" worker "$TASK" "$ACTION" "$DEVICE" "$FINGERPRINT" "${SIZE_GB:-}" </dev/null > "$RUN/worker.log" 2>&1 &
     exec 9>&-
     reply 1 1 "$TASK" ''
 }
 
 case "$1" in
     status) status ;;
-    action) ACTION="$2"; DEVICE="$3"; start_action ;;
-    worker) TASK="$2"; ACTION="$3"; DEVICE="$4"; ACCEPTED_FINGERPRINT="$5"; worker ;;
+    action) ACTION="$2"; DEVICE="$3"; SIZE_GB="${4:-}"; start_action ;;
+    worker) TASK="$2"; ACTION="$3"; DEVICE="$4"; ACCEPTED_FINGERPRINT="$5"; SIZE_GB="${6:-}"; worker ;;
     *) reply 0 0 '' '无效的 USB 命令。'; exit 1 ;;
 esac

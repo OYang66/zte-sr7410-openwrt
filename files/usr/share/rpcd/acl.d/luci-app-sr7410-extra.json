@@ -33,6 +33,7 @@
 					"set_multicast",
 					"set_iptv",
 					"usb_action",
+					"usb_extroot",
 					"set_samba",
 					"set_ftp",
 					"set_homebox",

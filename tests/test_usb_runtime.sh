@@ -18,7 +18,7 @@ printf 'blkid %s\n' "$*" >> "$ROOT/calls"
 [ ! -f "$ROOT/probe-block" ] || sleep 3
 [ ! -f "$ROOT/probe-fail" ] || { printf 'fixture probe failure\n' >&2; exit 2; }
 [ ! -f "$ROOT/replug" ] || printf '999\n' > "$ROOT/sys/sda/diskseq"
-printf 'TYPE=%s\nLABEL=Fixture USB\n' "$(cat "$ROOT/type")"
+printf 'UUID=1111-2222\nTYPE=%s\nLABEL=Fixture USB\n' "$(cat "$ROOT/type")"
 EOF
 cat > "$ROOT/bin/mount" <<'EOF'
 #!/bin/sh
@@ -46,9 +46,51 @@ cat > "$ROOT/bin/dmesg" <<'EOF'
 #!/bin/sh
 [ ! -f "$ROOT/ntfs-dirty" ] || printf '[  100.000000] ntfs3(sda1): Volume is dirty and "force" flag is not set!\n'
 EOF
+cat > "$ROOT/bin/sfdisk" <<'EOF'
+#!/bin/sh
+printf 'sfdisk %s\n' "$*" >> "$ROOT/calls"
+cat > "$ROOT/sfdisk.stdin"
+touch "$ROOT/dev/sda1" "$ROOT/dev/sda2"
+mkdir -p "$ROOT/sys/sda1" "$ROOT/sys/sda2"
+printf '16777216\n' > "$ROOT/sys/sda1/size"; printf '8:1\n' > "$ROOT/sys/sda1/dev"; printf '1\n' > "$ROOT/sys/sda1/partition"
+printf '16777216\n' > "$ROOT/sys/sda2/size"; printf '8:2\n' > "$ROOT/sys/sda2/dev"; printf '2\n' > "$ROOT/sys/sda2/partition"
+EOF
+cat > "$ROOT/bin/mke2fs" <<'EOF'
+#!/bin/sh
+printf 'mke2fs %s\n' "$*" >> "$ROOT/calls"
+EOF
+cat > "$ROOT/bin/mkfs.exfat" <<'EOF'
+#!/bin/sh
+printf 'mkfs.exfat %s\n' "$*" >> "$ROOT/calls"
+EOF
+cat > "$ROOT/bin/uci" <<'EOF'
+#!/bin/sh
+printf 'uci %s\n' "$*" >> "$ROOT/uci.calls"
+if [ "$1" = '-q' ] && [ "$2" = 'get' ]; then
+    case "$3" in
+        fstab.extroot.enabled) grep -q 'extroot.enabled=1' "$ROOT/uci.state" 2>/dev/null && printf '1\n' || printf '0\n' ;;
+        fstab.extroot.target) grep -q 'extroot.enabled=1' "$ROOT/uci.state" 2>/dev/null && printf '/overlay\n' ;;
+        fstab.extroot.uuid) printf '1111-2222\n' ;;
+    esac
+    exit 0
+fi
+if [ "$1" = '-q' ] && [ "$2" = 'set' ] || [ "$1" = 'set' ]; then
+    arg="${2#set }"; [ "$1" = '-q' ] && arg="$3"
+    case "$arg" in
+        fstab.extroot.enabled=1) printf 'extroot.enabled=1\n' > "$ROOT/uci.state" ;;
+        fstab.extroot.enabled=0) : > "$ROOT/uci.state" ;;
+    esac
+fi
+if [ "$1" = 'commit' ]; then
+    cp -f "$ROOT/uci.state" "$ROOT/fstab" 2>/dev/null || : > "$ROOT/fstab"
+fi
+EOF
 chmod 755 "$ROOT/bin/"*
 export PATH="$ROOT/bin:$PATH"
-sed -e "s|RUN=/var/run/sr7410-usb|RUN=$ROOT/run|" -e "s|SYS=/sys/class/block|SYS=$ROOT/sys|" -e "s|DEV=/dev|DEV=$ROOT/dev|" -e "s|MOUNTS=/proc/self/mountinfo|MOUNTS=$ROOT/mountinfo|" -e "s|SELF=/usr/sbin/sr7410-usb|SELF=$ROOT/helper|" -e 's/\[ -b /[ -f /g' -e "s|/mnt|$ROOT/mnt|g" -e 's/run_bounded 15 /run_bounded 1 /' -e 's/run_bounded 30 /run_bounded 1 /' "$SRC/usr/sbin/sr7410-usb" > "$ROOT/helper"
+mkdir -p "$ROOT/overlay/.owrt/upper/etc/config" "$ROOT/overlay/.owrt/work"
+printf 'config global\n' > "$ROOT/fstab"
+printf 'mtd7: 010c0000 00020000 "rootfs_data"\n' > "$ROOT/mtd"
+sed -e "s|RUN=/var/run/sr7410-usb|RUN=$ROOT/run|" -e "s|SYS=/sys/class/block|SYS=$ROOT/sys|" -e "s|DEV=/dev|DEV=$ROOT/dev|" -e "s|MOUNTS=/proc/self/mountinfo|MOUNTS=$ROOT/mountinfo|" -e "s|FSTAB=/etc/config/fstab|FSTAB=$ROOT/fstab|" -e "s|OVERLAY_ROOT=/overlay|OVERLAY_ROOT=$ROOT/overlay|" -e "s|MTD_INFO=/proc/mtd|MTD_INFO=$ROOT/mtd|" -e "s|SELF=/usr/sbin/sr7410-usb|SELF=$ROOT/helper|" -e 's/\[ -b /[ -f /g' -e "s|/mnt|$ROOT/mnt|g" -e 's/run_bounded 15 /run_bounded 1 /' -e 's/run_bounded 30 /run_bounded 1 /' -e 's/run_bounded 60 /run_bounded 1 /' -e 's/run_bounded 120 /run_bounded 1 /' "$SRC/usr/sbin/sr7410-usb" > "$ROOT/helper"
 chmod 755 "$ROOT/helper"
 N=0
 pass() { N=$((N+1)); printf 'ok %s - %s\n' "$N" "$1"; }
@@ -192,6 +234,45 @@ reset; touch "$ROOT/mount-block"; start mount; wait_done
 [ -n "$(field devices[1].mountpoint)" ]
 [ "$(grep -c '^mount ' "$ROOT/calls")" = 1 ]
 pass 'late mount after deadline is visible but never falsely reported successful'
+
+# Extroot Mode 1: split whole disk (refuse mounted partition, reject undersize, succeed on valid 32 GiB whole disk)
+reset
+printf '67108864\n' > "$ROOT/sys/sda/size"
+printf '1 0 8:1 / %s rw - ext4 fixture rw\n' "$ROOT/mnt/sda1" > "$ROOT/mountinfo"
+"$ROOT/helper" action extroot_split "$ROOT/dev/sda" 8 > "$ROOT/response"; wait_done
+[ "$(field job.phase)" = failed ]; ! grep -q '^sfdisk ' "$ROOT/calls"
+pass 'extroot split refuses disk while partition is mounted'
+
+reset
+printf '67108864\n' > "$ROOT/sys/sda/size"
+"$ROOT/helper" action extroot_split "$ROOT/dev/sda" 8 > "$ROOT/response"; wait_done
+[ "$(field job.phase)" = done ] || { "$ROOT/helper" status >&2; cat "$ROOT/run/worker.log" >&2; exit 1; }
+grep -q 'sfdisk ' "$ROOT/calls"
+grep -q 'mke2fs -t ext4 -F -q -L SR7410_OVL' "$ROOT/calls"
+grep -q 'mkfs.exfat -n SR7410_USB' "$ROOT/calls"
+[ -f "$ROOT/overlay/etc/config/fstab" ]
+[ "$(field extroot.configured)" = true ]
+pass 'extroot Mode 1 splits GPT disk into ext4 overlay + exFAT share and syncs fstab'
+
+# Extroot Mode 2: single partition format (refuse small partition, succeed >= 512 MiB)
+reset
+printf '2048\n' > "$ROOT/sys/sda1/size"
+"$ROOT/helper" action extroot_part "$ROOT/dev/sda1" > "$ROOT/response"; wait_done
+[ "$(field job.phase)" = failed ]; ! grep -q '^mke2fs ' "$ROOT/calls"
+pass 'extroot Mode 2 rejects partition smaller than 512 MiB'
+
+reset
+printf '16777216\n' > "$ROOT/sys/sda1/size"
+"$ROOT/helper" action extroot_part "$ROOT/dev/sda1" > "$ROOT/response"; wait_done
+[ "$(field job.phase)" = done ] || { "$ROOT/helper" status >&2; cat "$ROOT/run/worker.log" >&2; exit 1; }
+! grep -q '^sfdisk ' "$ROOT/calls"
+grep -q 'mke2fs -t ext4 -F -q -L SR7410_OVL -- ' "$ROOT/calls"
+pass 'extroot Mode 2 initializes dedicated partition without altering partition table'
+
+"$ROOT/helper" action extroot_disable - > "$ROOT/response"; wait_done
+[ "$(field job.phase)" = done ]
+[ "$(field extroot.configured)" = false ]
+pass 'extroot disable clears configured state cleanly'
 
 ! grep -q '^UNEXPECTED' "$ROOT/calls"
 printf 'USB_RUNTIME_TESTS_PASSED=%s\n' "$N"

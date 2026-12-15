@@ -98,4 +98,20 @@ if (cd "$ROOT" && FAIL_SETTINGS=1 ash "$ROOT/parse.sh"); then exit 1; fi
 grep -Fx 'revert ksmbd.sr7410_usb' "$ROOT/uci-arguments" >/dev/null
 [ ! -e "$ROOT/service-arguments" ]
 N=$((N + 1)); printf 'ok %s - partial UCI failure reverts own section and skips service start\n' "$N"
+
+for args in '{"mode":"bad","device":"/dev/sda","size_gb":"8"}' '{"mode":"split","device":"/dev/sda1","size_gb":"8"}' '{"mode":"split","device":"/dev/sda","size_gb":"0"}' '{"mode":"split","device":"/dev/sda","size_gb":"8;id"}' '{"mode":"part","device":"/dev/sda","size_gb":""}' '{"mode":"part","device":"/dev/mtdblock8","size_gb":""}'; do
+    run "{\"method\":\"usb_extroot\",\"args\":$args}"
+    check false 'invalid usb_extroot arguments rejected before spawning helper'
+    [ -z "$(jsonfilter -i "$ROOT/result" -e '@.commands[*]')" ]
+done
+run '{"method":"usb_extroot","args":{"mode":"split","device":"/dev/sda","size_gb":"8"},"output":"{\"ok\":true,\"pending\":true,\"task_id\":\"task\"}"}'
+check true 'usb_extroot split mode dispatches valid whole-disk command'
+[ "$(jsonfilter -i "$ROOT/result" -e '@.commands[0]')" = '/usr/sbin/sr7410-usb action extroot_split /dev/sda 8' ]
+run '{"method":"usb_extroot","args":{"mode":"part","device":"/dev/sda2","size_gb":""},"output":"{\"ok\":true,\"pending\":true,\"task_id\":\"task\"}"}'
+check true 'usb_extroot partition mode dispatches valid partition command'
+[ "$(jsonfilter -i "$ROOT/result" -e '@.commands[0]')" = '/usr/sbin/sr7410-usb action extroot_part /dev/sda2' ]
+run '{"method":"usb_extroot","args":{"mode":"disable","device":"-","size_gb":""},"output":"{\"ok\":true,\"pending\":true,\"task_id\":\"task\"}"}'
+check true 'usb_extroot disable mode dispatches cleanly'
+[ "$(jsonfilter -i "$ROOT/result" -e '@.commands[0]')" = '/usr/sbin/sr7410-usb action extroot_disable -' ]
+printf 'USB_RPC_TESTS_PASSED=%s\n' "$N"
 printf 'USB_RPC_TESTS_PASSED=%s\n' "$N"

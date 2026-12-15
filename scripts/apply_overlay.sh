@@ -25,6 +25,19 @@ for rel in \
     usr/lib/zte-mesh/root/lib/libzte_agent_mm.so \
     usr/lib/zte-mesh/root/bin/db-engine-probe \
     usr/sbin/sr7410-usb \
+    usr/sbin/sfdisk \
+    usr/sbin/mke2fs \
+    usr/sbin/e2fsck \
+    usr/sbin/mkfs.exfat \
+    usr/lib/libnl-3.so.200.26.0 \
+    usr/lib/libnl-genl-3.so.200.26.0 \
+    usr/lib/libcom_err.so.0.0 \
+    usr/lib/libe2p.so.2.3 \
+    usr/lib/libext2fs.so.2.4 \
+    usr/lib/libfdisk.so.1.1.0 \
+    usr/lib/libsmartcols.so.1.1.0 \
+    usr/lib/libss.so.2.0 \
+    usr/lib/libuuid.so.1.3.0 \
     etc/init.d/sr7410-usb \
     etc/uci-defaults/99-z-sr7410-usb-v20 \
     sbin/fw4 \
@@ -98,6 +111,45 @@ if [ -f "$ROOT/etc/init.d/sr7410-usb" ]; then
     ln -sf "../init.d/sr7410-usb" "$ROOT/etc/rc.d/S18sr7410-usb"
 fi
 
+# Create Linux shared library and mkfs/fsck symlinks cleanly (avoid Windows symlink copies)
+if [ -f "$ROOT/usr/lib/libnl-3.so.200.26.0" ]; then
+    ln -snf "libnl-3.so.200.26.0" "$ROOT/usr/lib/libnl-3.so.200"
+fi
+if [ -f "$ROOT/usr/lib/libnl-genl-3.so.200.26.0" ]; then
+    ln -snf "libnl-genl-3.so.200.26.0" "$ROOT/usr/lib/libnl-genl-3.so.200"
+fi
+if [ -f "$ROOT/usr/lib/libcom_err.so.0.0" ]; then
+    ln -snf "libcom_err.so.0.0" "$ROOT/usr/lib/libcom_err.so.0"
+fi
+if [ -f "$ROOT/usr/lib/libe2p.so.2.3" ]; then
+    ln -snf "libe2p.so.2.3" "$ROOT/usr/lib/libe2p.so.2"
+fi
+if [ -f "$ROOT/usr/lib/libext2fs.so.2.4" ]; then
+    ln -snf "libext2fs.so.2.4" "$ROOT/usr/lib/libext2fs.so.2"
+fi
+if [ -f "$ROOT/usr/lib/libfdisk.so.1.1.0" ]; then
+    ln -snf "libfdisk.so.1.1.0" "$ROOT/usr/lib/libfdisk.so.1"
+fi
+if [ -f "$ROOT/usr/lib/libsmartcols.so.1.1.0" ]; then
+    ln -snf "libsmartcols.so.1.1.0" "$ROOT/usr/lib/libsmartcols.so.1"
+fi
+if [ -f "$ROOT/usr/lib/libss.so.2.0" ]; then
+    ln -snf "libss.so.2.0" "$ROOT/usr/lib/libss.so.2"
+fi
+if [ -f "$ROOT/usr/lib/libuuid.so.1.3.0" ]; then
+    ln -snf "libuuid.so.1.3.0" "$ROOT/usr/lib/libuuid.so.1"
+fi
+if [ -f "$ROOT/usr/sbin/mke2fs" ]; then
+    ln -snf "mke2fs" "$ROOT/usr/sbin/mkfs.ext4"
+    ln -snf "mke2fs" "$ROOT/usr/sbin/mkfs.ext3"
+    ln -snf "mke2fs" "$ROOT/usr/sbin/mkfs.ext2"
+fi
+if [ -f "$ROOT/usr/sbin/e2fsck" ]; then
+    ln -snf "e2fsck" "$ROOT/usr/sbin/fsck.ext4"
+    ln -snf "e2fsck" "$ROOT/usr/sbin/fsck.ext3"
+    ln -snf "e2fsck" "$ROOT/usr/sbin/fsck.ext2"
+fi
+
 # Restrict sensitive config files
 for rel in     etc/config/wireless     etc/config/network
 do
@@ -111,6 +163,8 @@ for rel in \
     usr/share/rpcd/ucode/sr7410_extra \
     www/luci-static/resources/view/network/sr7410-nat-iptv.js \
     www/luci-static/resources/view/services/sr7410-usb-share.js \
+    etc/e2fsck.conf \
+    lib/functions/fsck/e2fsck.sh \
     lib/preinit/80_mount_root \
     etc/board.json \
     etc/sr7410-feature-kernel.json \
@@ -158,6 +212,7 @@ find "$ROOT" -type f -perm -0002 -exec chmod go-w {} +
 for rel in \
     usr/sbin/sr7410-usb \
     etc/init.d/sr7410-usb \
+    lib/functions/fsck/e2fsck.sh \
     etc/uci-defaults/99-z-sr7410-usb-v20 \
     sbin/fw4 \
     usr/sbin/sr7410-fullcone-apply \
