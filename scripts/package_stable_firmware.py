@@ -7,7 +7,7 @@ import sys
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = 'V5R22'
+VERSION = 'V5R23'
 spec = importlib.util.spec_from_file_location('engine', REPO / 'tools/sr7410-ssh-flasher/firmware_engine.py')
 engine = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = engine

@@ -1,6 +1,14 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R22 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R23 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R22`**（2026-12-15）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R23`**（2026-12-16）。
+
+---
+
+## V5R23 OpenClash 自启修复、Overlay 防回滚与 USB 状态超时放宽（2026-12-16）
+
+- **OpenClash 开机自启与启停体验修复**：[openclash.lua](../files/usr/lib/lua/luci/controller/openclash.lua) 在页面点击启动/重启时同步确保 `S99openclash` 自启链接并异步启动防止 XHR 阻塞超时；[99-sr7410-openclash-wan](../files/etc/hotplug.d/iface/99-sr7410-openclash-wan) 与 [99-sr7410-opt-defaults](../files/etc/uci-defaults/99-sr7410-opt-defaults) 在 `enable='1'` 时同步自启并确保 `clash` 未运行时直接拉起。
+- **叠加更新防回滚保护**：[sr7410-nat](../files/etc/init.d/sr7410-nat)、[sr7410-usb](../files/etc/init.d/sr7410-usb) 与 [apply_overlay.sh](../scripts/apply_overlay.sh) 增加 `/etc/sr7410-overlay-stamp` `/rom` 指纹校验，避免在线热叠加配合 USB Extroot 重启后将新版扩展回滚为旧 `/rom` 文件导致 `fw4` 规则异常。
+- **USB 扩容前端状态轮询超时放宽**：[sr7410-usb-share.js](../files/www/luci-static/resources/view/services/sr7410-usb-share.js) 将 `readUsbStatus` 超时由 `8000ms` 放宽至 `20000ms`，避免慢速 USB 2.0 U 盘分区格式化期间误报超时。
 
 ---
 
