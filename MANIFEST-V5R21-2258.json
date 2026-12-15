@@ -1,0 +1,74 @@
+{
+  "version": "V5R21",
+  "profiles": [
+    "6B3",
+    "7B4"
+  ],
+  "kernel_build_label": 2258,
+  "kernel_baseline": "final-release/v5r17-foresee-fix (2026-12-13)",
+  "firmware_flashing_performed": false,
+  "git_commit_created": false,
+  "git_pushed": false,
+  "web_keep_overlay": true,
+  "wireless_mac_policy": "per-device permanent Ethernet MAC + radio; persistent random fallback",
+  "dns_policy": "WAN peer DNS; dnsmasq resolver auto file; sr7410.lan follows LAN interface",
+  "dhcp_policy": "no fixed IPv4 router/DNS options; default router and DNS are local LAN address",
+  "files": {
+    "B-root-V5R21.bin": {
+      "size": 53215232,
+      "sha256": "b013c4b93f93dd22b391d086934903e63d9ca9a0a04a3dc38b22c9168a5a2d15"
+    },
+    "B-kernel-V5R21-6B3.bin": {
+      "size": 5373952,
+      "sha256": "d6f8dcd40b9a03b10266d76c356ba2ee59a8825081dcc433dbaec4a3bce71d85"
+    },
+    "B-header-V5R21-6B3.bin": {
+      "size": 131072,
+      "sha256": "73633e3ad4fcefa27ef9aaaf7a7d1476d1fb7d45848c68ae15e44d1f004e7db7"
+    },
+    "SR7410-WEB-6B3-V5R21.bin": {
+      "size": 58720336,
+      "sha256": "304cdfb0cc4df84486a790a807605ffb6f8acfe750ce6af3f7aaa4153c1eef40"
+    },
+    "B-kernel-V5R21-7B4.bin": {
+      "size": 5636096,
+      "sha256": "4d890946c7afaa0ba5d5986ce0e327f8b5d3afd25a366fabf9f0437c8e15b9e3"
+    },
+    "B-header-V5R21-7B4.bin": {
+      "size": 131072,
+      "sha256": "1610aec083498fdde1977135d794174a59d4ebeac0fd48e66fbca7e109696ecf"
+    },
+    "SR7410-WEB-7B4-V5R21.bin": {
+      "size": 58982480,
+      "sha256": "e4d6f12fadf016f673350280b59babb36c76cffe8c5465a245c53cf409ca508e"
+    }
+  },
+  "validation": [
+    {
+      "ok": true,
+      "profile": "6B3",
+      "header_serial": 17,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "foresee_kernel_unchanged": true,
+      "kernel_sha256": "d6f8dcd40b9a03b10266d76c356ba2ee59a8825081dcc433dbaec4a3bce71d85",
+      "rootfs_sha256": "b013c4b93f93dd22b391d086934903e63d9ca9a0a04a3dc38b22c9168a5a2d15",
+      "header_sha256": "73633e3ad4fcefa27ef9aaaf7a7d1476d1fb7d45848c68ae15e44d1f004e7db7",
+      "rootfs_size": 53215232
+    },
+    {
+      "ok": true,
+      "profile": "7B4",
+      "header_serial": 17,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "foresee_kernel_unchanged": true,
+      "kernel_sha256": "4d890946c7afaa0ba5d5986ce0e327f8b5d3afd25a366fabf9f0437c8e15b9e3",
+      "rootfs_sha256": "b013c4b93f93dd22b391d086934903e63d9ca9a0a04a3dc38b22c9168a5a2d15",
+      "header_sha256": "1610aec083498fdde1977135d794174a59d4ebeac0fd48e66fbca7e109696ecf",
+      "rootfs_size": 53215232
+    }
+  ]
+}

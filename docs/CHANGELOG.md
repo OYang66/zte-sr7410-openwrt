@@ -1,6 +1,17 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R20 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R21 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开最终版为 **Kernel `#2258` + RootFS `V5R20`**（2026-12-14）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R21`**（2026-12-15）。
+
+---
+
+## V5R21 OpenClash 与移动硬盘稳定性专项修复（2026-12-15）
+
+- **OpenClash `/overlay` 写满、关闭死锁与断网恢复修复**：
+  - 修复 [openclash](../files/etc/init.d/openclash) `start_run_core()` 及覆写脚本对 ROM 等价文件执行 `chown`/`chmod` 引发 OverlayFS Copy-Up，避免 `clash_meta`（`13.38 MB`）被复制进 `/overlay` 写爆闪存；
+  - 修复 `start_fail()` 重入 `procd_lock` 死锁与 `redirect_dns=0` 时跳过清理 `dhcp.@dnsmasq[0]` 的漏洞，并在 [openclash.lua](../files/usr/lib/lua/luci/controller/openclash.lua) 中将关闭动作改为无阻塞终止与 DNS/fw4 规则强制还原，防止点击关闭后整机断网。
+- **USB 机械移动硬盘唤醒超时与 NTFS/exFAT 挂载增强**：
+  - [sr7410-usb](../files/usr/sbin/sr7410-usb) 将 `blkid -p` 探测超时从 `5s` 放宽至 `15s`、`mount`/`umount` 超时从 `15s` 放宽至 `30s`，解决 500GB 机械硬盘休眠起转耗时较长被误判超时导致未能进入挂载流程的问题；
+  - 为 `ntfs3`、`exfat` 与 `vfat` 统一传入 `-o iocharset=utf8` 确保中文文件名兼容；当 `ntfs3` 挂载失败时读取 `dmesg` 内核真实拒绝原因，若存在 Windows 脏标记直接提示执行 `chkdsk /f`。
 
 ---
 
