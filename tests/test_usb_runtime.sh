@@ -42,16 +42,20 @@ cat > "$ROOT/bin/df" <<'EOF'
 #!/bin/sh
 printf 'UNEXPECTED df\n' >> "$ROOT/calls"; exit 9
 EOF
+cat > "$ROOT/bin/dmesg" <<'EOF'
+#!/bin/sh
+[ ! -f "$ROOT/ntfs-dirty" ] || printf '[  100.000000] ntfs3(sda1): Volume is dirty and "force" flag is not set!\n'
+EOF
 chmod 755 "$ROOT/bin/"*
 export PATH="$ROOT/bin:$PATH"
-sed -e "s|RUN=/var/run/sr7410-usb|RUN=$ROOT/run|" -e "s|SYS=/sys/class/block|SYS=$ROOT/sys|" -e "s|DEV=/dev|DEV=$ROOT/dev|" -e "s|MOUNTS=/proc/self/mountinfo|MOUNTS=$ROOT/mountinfo|" -e "s|SELF=/usr/sbin/sr7410-usb|SELF=$ROOT/helper|" -e 's/\[ -b /[ -f /g' -e "s|/mnt|$ROOT/mnt|g" -e 's/run_bounded 5 /run_bounded 1 /' -e 's/run_bounded 15 /run_bounded 1 /' "$SRC/usr/sbin/sr7410-usb" > "$ROOT/helper"
+sed -e "s|RUN=/var/run/sr7410-usb|RUN=$ROOT/run|" -e "s|SYS=/sys/class/block|SYS=$ROOT/sys|" -e "s|DEV=/dev|DEV=$ROOT/dev|" -e "s|MOUNTS=/proc/self/mountinfo|MOUNTS=$ROOT/mountinfo|" -e "s|SELF=/usr/sbin/sr7410-usb|SELF=$ROOT/helper|" -e 's/\[ -b /[ -f /g' -e "s|/mnt|$ROOT/mnt|g" -e 's/run_bounded 15 /run_bounded 1 /' -e 's/run_bounded 30 /run_bounded 1 /' "$SRC/usr/sbin/sr7410-usb" > "$ROOT/helper"
 chmod 755 "$ROOT/helper"
 N=0
 pass() { N=$((N+1)); printf 'ok %s - %s\n' "$N" "$1"; }
 field() { "$ROOT/helper" status | jsonfilter -e "@.$1"; }
 reset() {
     rm -rf "$ROOT/run"
-    rm -f "$ROOT/calls" "$ROOT/"*-fail "$ROOT/"*-block "$ROOT/replug" "$ROOT/no-postcondition"
+    rm -f "$ROOT/calls" "$ROOT/"*-fail "$ROOT/"*-block "$ROOT/replug" "$ROOT/no-postcondition" "$ROOT/ntfs-dirty"
     rm -rf "$ROOT/mnt/sda1"
     : > "$ROOT/mountinfo"; printf 'ext4\n' > "$ROOT/type"; printf '1\n' > "$ROOT/sys/sda/diskseq"
 }
@@ -107,8 +111,15 @@ start umount; wait_done
 pass 'normal single unmount confirms absence without global sync or force/lazy flags'
 
 reset; printf 'ntfs\n' > "$ROOT/type"; start mount; wait_done
-grep -q 'mount -i -t ntfs3 --' "$ROOT/calls"
-pass 'NTFS type maps explicitly to ntfs3 without charset retry'
+grep -q 'mount -i -t ntfs3 -o iocharset=utf8 --' "$ROOT/calls"
+pass 'NTFS type maps explicitly to ntfs3 with UTF-8 iocharset without blind retry'
+reset; printf 'exfat\n' > "$ROOT/type"; start mount; wait_done
+grep -q 'mount -i -t exfat -o iocharset=utf8 --' "$ROOT/calls"
+pass 'exfat type mounts with explicit UTF-8 iocharset without blind retry'
+reset; printf 'ntfs\n' > "$ROOT/type"; touch "$ROOT/mount-fail" "$ROOT/ntfs-dirty"; start mount; wait_done
+[ "$(field job.phase)" = failed ]; [ "$(field job.ok)" = false ]
+case "$(field job.error)" in *chkdsk*) ;; *) exit 1;; esac
+pass 'dirty NTFS failure surfaces chkdsk diagnostic from kernel log without blind retry'
 reset; printf 'vfat\n' > "$ROOT/type"; start mount; wait_done
 grep -q 'mount -i -t vfat -o iocharset=utf8 --' "$ROOT/calls"
 pass 'vfat mounts once with explicit UTF-8 iocharset without blind retry'

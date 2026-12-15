@@ -124,7 +124,7 @@ error_output() { dd if="$RUN/result.err" bs=1024 count=4 2>/dev/null; }
 
 probe_device() {
     local fingerprint="$FINGERPRINT" rc key value type='' label=''
-    run_bounded 5 blkid -p -o export -s TYPE -s LABEL -c /dev/null -- "$DEVICE"
+    run_bounded 15 blkid -p -o export -s TYPE -s LABEL -c /dev/null -- "$DEVICE"
     rc=$?
     validate_device "$DEVICE" && [ "$fingerprint" = "$FINGERPRINT" ] || {
         ERROR='识别期间设备已移除或替换。'
@@ -145,7 +145,7 @@ probe_device() {
 }
 
 worker() {
-    local fingerprint target rc kind
+    local fingerprint target rc kind kmsg=''
     case "$ACTION" in mount|umount|probe) ;; *) exit 1;; esac
     [ "$(readlink "/proc/$$/fd/9")" = "$(readlink -f "$RUN/work.lock")" ] || exit 1
     validate_device "$DEVICE" && [ "$ACCEPTED_FINGERPRINT" = "$FINGERPRINT" ] || { write_job failed 0 'USB 块设备已不存在、无效或在提交后被替换。'; return 1; }
@@ -179,11 +179,14 @@ worker() {
         }
         mount_state
         [ "$MOUNT_COUNT" = 0 ] && ! target_in_use "$target" || { write_job failed 0 '设备或挂载点已被其他程序占用。'; return 1; }
-        if [ "$kind" = vfat ]; then
-            run_bounded 15 mount -i -t vfat -o iocharset=utf8 -- "$DEVICE" "$target"
-        else
-            run_bounded 15 mount -i -t "$kind" -- "$DEVICE" "$target"
-        fi
+        case "$kind" in
+            vfat|ntfs3|exfat)
+                run_bounded 30 mount -i -t "$kind" -o iocharset=utf8 -- "$DEVICE" "$target"
+                ;;
+            *)
+                run_bounded 30 mount -i -t "$kind" -- "$DEVICE" "$target"
+                ;;
+        esac
     else
         [ "$MOUNT_COUNT" != 0 ] || { write_job done 1 ''; return; }
         [ "$MOUNT_COUNT" = 1 ] || { write_job failed 0 '设备有多个挂载点，请先处理其他挂载。'; return 1; }
@@ -196,12 +199,24 @@ worker() {
         [ "$MOUNT_COUNT" = 1 ] && [ "$MOUNTPOINT" = "$target" ] || {
             write_job failed 0 '挂载状态已被其他程序改变，未执行卸载。'; return 1
         }
-        run_bounded 15 umount -- "$target"
+        run_bounded 30 umount -- "$target"
     fi
     rc=$?
     if [ "$rc" != 0 ]; then
         ERROR="磁盘操作失败（rc=$rc）：$(error_output)"
-        [ "$rc" != 124 ] || ERROR='磁盘操作已超时，未确认成功；请核对挂载状态，不要直接拔盘。'
+        if [ "$rc" = 124 ]; then
+            ERROR='磁盘操作已超时，未确认成功；请核对挂载状态，不要直接拔盘。'
+        elif [ "$ACTION" = mount ] && [ "${kind:-}" = ntfs3 ]; then
+            kmsg="$(dmesg 2>/dev/null | grep "ntfs3($NAME):" | tail -n 1 || true)"
+            case "$kmsg" in
+                *dirty*)
+                    ERROR='NTFS 分区存在 Windows 脏标记（未安全弹出或开启快速启动），内核拒绝挂载；请在 Windows 运行 chkdsk /f 修复后再接入。'
+                    ;;
+                *?*)
+                    ERROR="$ERROR ($kmsg)"
+                    ;;
+            esac
+        fi
         write_job failed 0 "$ERROR"
         return 1
     fi

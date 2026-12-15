@@ -59,6 +59,7 @@ for rel in \
     etc/hotplug.d/iface/95-sr7410-pppoe-rps \
     etc/hotplug.d/iface/99-sr7410-openclash-wan \
     etc/init.d/done \
+    etc/init.d/openclash \
     etc/init.d/sr7410-cpufreq \
     etc/init.d/sr7410-feature-guard \
     etc/init.d/sr7410-irq-balance \
@@ -119,6 +120,7 @@ for rel in \
     usr/share/rpcd/acl.d/luci-app-sr7410-wifi-adv.json \
     www/luci-static/resources/view/network/wifi-advanced.js \
     usr/share/rpcd/ucode/luci \
+    usr/lib/lua/luci/controller/openclash.lua \
     usr/share/ucode/luci/controller/admin/uci.uc \
     usr/share/rpcd/acl.d/luci-mod-status-index-sr7410.json \
     usr/share/rpcd/acl.d/luci-app-zte-mesh.json \
@@ -190,6 +192,7 @@ for rel in \
     usr/sbin/sr7410-wifi-mac-auto \
     etc/init.d/sr7410-wifi-mac \
     etc/init.d/done \
+    etc/init.d/openclash \
     etc/init.d/syncdial
 do
     if [ -f "$ROOT/$rel" ]; then
