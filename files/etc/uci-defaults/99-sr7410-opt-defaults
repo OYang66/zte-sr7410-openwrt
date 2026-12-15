@@ -77,8 +77,11 @@ if [ -x /usr/sbin/xtables-nft-multi ]; then
 	done
 fi
 
-# 7. Ensure Wi-Fi watchdog is enabled and disable idle mwan3 when no interface is enabled
+# 7. Ensure Wi-Fi watchdog is enabled, sync OpenClash rc.d enablement, and disable idle mwan3 when no interface is enabled
 [ -x /etc/init.d/sr7410-wifi-watchdog ] && /etc/init.d/sr7410-wifi-watchdog enable >/dev/null 2>&1 || true
+if [ "$(uci -q get openclash.config.enable)" = "1" ] && [ -x /etc/init.d/openclash ]; then
+	/etc/init.d/openclash enable >/dev/null 2>&1 || true
+fi
 if [ -x /etc/init.d/mwan3 ]; then
 	if ! uci -q show mwan3 | grep -Eq "\.enabled='1'$"; then
 		/etc/init.d/mwan3 disable >/dev/null 2>&1 || true

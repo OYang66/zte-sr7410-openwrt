@@ -236,6 +236,8 @@ for rel in \
     usr/sbin/sr7410-wifi-opt \
     usr/sbin/sr7410-wan-speedtest \
     lib/preinit/80_mount_root \
+    etc/init.d/sr7410-nat \
+    etc/init.d/sr7410-usb \
     etc/init.d/sr7410-feature-guard \
     etc/init.d/sr7410-wifi-watchdog \
     etc/board.d/99-z-sr7410-physical-ports \
@@ -263,6 +265,20 @@ WW_COUNT="$(find "$ROOT" -type f -perm -0002 | wc -l)"
 if [ "$WW_COUNT" -ne 0 ]; then
     echo "ERROR: Found $WW_COUNT world-writable files in $ROOT" >&2
     exit 1
+fi
+
+if [ "$ROOT" = "/" ] && [ -d /rom/etc ]; then
+    sha256sum \
+        /rom/etc/openwrt_release \
+        /rom/etc/banner \
+        /rom/etc/sr7410-version \
+        /rom/sbin/fw4 \
+        /rom/usr/share/ucode/fw4.uc \
+        /rom/usr/sbin/sr7410-fullcone-apply \
+        /rom/usr/sbin/sr7410-usb \
+        /rom/usr/share/rpcd/ucode/sr7410_extra \
+        2>/dev/null | sha256sum | awk '{print $1}' > /etc/sr7410-overlay-stamp
+    chmod 0644 /etc/sr7410-overlay-stamp
 fi
 
 echo "SR7410 overlay applied and verified cleanly."

@@ -1,9 +1,29 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-only
-# Kept overlay scripts must be updated before firewall starts at S19.
+# Kept overlay scripts must be updated before firewall starts at S19, unless
+# an explicit live overlay patch matching this ROM fingerprint is active.
 START=18
 
+rom_fingerprint() {
+    sha256sum \
+        "/rom/etc/openwrt_release" \
+        "/rom/etc/banner" \
+        "/rom/etc/sr7410-version" \
+        "/rom/sbin/fw4" \
+        "/rom/usr/share/ucode/fw4.uc" \
+        "/rom/usr/sbin/sr7410-fullcone-apply" \
+        "/rom/usr/sbin/sr7410-usb" \
+        "/rom/usr/share/rpcd/ucode/sr7410_extra" \
+        2>/dev/null | sha256sum | awk '{print $1}'
+}
+
 start() {
+    local stamp=/etc/sr7410-overlay-stamp
+    if [ -s "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$(rom_fingerprint)" ]; then
+        /usr/sbin/sr7410-fullcone-apply prepare
+        return
+    fi
+    rm -f "$stamp" 2>/dev/null || true
     for path in usr/sbin/sr7410-fullcone-apply sbin/fw4 usr/share/ucode/fw4.uc usr/share/firewall4/templates/ruleset.uc usr/share/rpcd/ucode/sr7410_extra www/luci-static/resources/view/network/sr7410-nat-iptv.js; do
         [ ! -f "/rom/$path" ] || cmp -s "/rom/$path" "/$path" || cp -p "/rom/$path" "/$path" || return 1
     done

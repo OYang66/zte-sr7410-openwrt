@@ -4795,11 +4795,12 @@ function action_oc_action()
 			uci:set("openclash", "config", "enable", "1")
 			uci:commit("openclash")
 		end
+		SYS.call("/etc/init.d/openclash enabled >/dev/null 2>&1 || /etc/init.d/openclash enable >/dev/null 2>&1")
 		if not is_running() then
 			kill_process()
-			SYS.call("/etc/init.d/openclash start >/dev/null 2>&1")
+			SYS.call("/etc/init.d/openclash start >/dev/null 2>&1 &")
 		else
-			SYS.call("/etc/init.d/openclash restart >/dev/null 2>&1")
+			SYS.call("/etc/init.d/openclash restart >/dev/null 2>&1 &")
 		end
 	elseif action == "stop" then
 		if uci:get("openclash", "config", "enable") ~= "0" then
@@ -4814,8 +4815,9 @@ function action_oc_action()
 			uci:set("openclash", "config", "enable", "1")
 			uci:commit("openclash")
 		end
+		SYS.call("/etc/init.d/openclash enabled >/dev/null 2>&1 || /etc/init.d/openclash enable >/dev/null 2>&1")
 		kill_process()
-		SYS.call("/etc/init.d/openclash restart >/dev/null 2>&1")
+		SYS.call("/etc/init.d/openclash restart >/dev/null 2>&1 &")
 	else
 		HTTP.status(500, "Invalid action parameter")
 		return

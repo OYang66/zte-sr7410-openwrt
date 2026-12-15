@@ -31,7 +31,7 @@ function readUsbStatus() {
 		statusInFlight = request;
 		request.then(function() { if (statusInFlight === request) statusInFlight = null; }, function() { if (statusInFlight === request) statusInFlight = null; });
 	}
-	return deadline(statusInFlight, 8000);
+	return deadline(statusInFlight, 20000);
 }
 
 function mkToggle(checked) {

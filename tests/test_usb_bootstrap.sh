@@ -37,4 +37,20 @@ ash "$ROOT/defaults"
 cmp -s "$ROOT/rom/etc/init.d/sr7410-usb" "$ROOT/live/etc/init.d/sr7410-usb"
 [ "$(cat "$ROOT/bootstrap-calls")" = "$(printf 'enable\nstart')" ]
 printf 'ok 4 - versioned defaults restore and enable private init only\n'
-printf 'USB_BOOTSTRAP_TESTS_PASSED=4\n'
+mkdir -p "$ROOT/rom/etc" "$ROOT/live/etc"
+printf 'rom-v1\n' > "$ROOT/rom/etc/openwrt_release"
+printf 'patched overlay\n' > "$ROOT/live/usr/sbin/sr7410-usb"
+printf 'old rom\n' > "$ROOT/rom/usr/sbin/sr7410-usb"
+sed -e "s|\"/rom/|\"$ROOT/rom/|g" -e "s|\"/\$path\"|\"$ROOT/live/\$path\"|g" -e "s|/etc/sr7410-overlay-stamp|$ROOT/live/etc/sr7410-overlay-stamp|g" "$SRC/etc/init.d/sr7410-usb" > "$ROOT/init-stamp"
+. "$ROOT/init-stamp"
+rom_fingerprint > "$ROOT/live/etc/sr7410-overlay-stamp"
+start
+grep -Fx 'patched overlay' "$ROOT/live/usr/sbin/sr7410-usb" >/dev/null
+[ -s "$ROOT/live/etc/sr7410-overlay-stamp" ]
+printf 'ok 5 - matching overlay stamp preserves patched live files across boot\n'
+printf 'rom-v2\n' > "$ROOT/rom/etc/openwrt_release"
+start
+cmp -s "$ROOT/rom/usr/sbin/sr7410-usb" "$ROOT/live/usr/sbin/sr7410-usb"
+[ ! -e "$ROOT/live/etc/sr7410-overlay-stamp" ]
+printf 'ok 6 - changed ROM invalidates overlay stamp and refreshes files\n'
+printf 'USB_BOOTSTRAP_TESTS_PASSED=6\n'
