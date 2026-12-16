@@ -1,6 +1,13 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R23 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R24 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R23`**（2026-12-16）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R24`**（2026-12-16）。
+
+---
+
+## V5R24 Ksmbd Samba 共享配置与 Netlink ABI 彻底修复（2026-12-16）
+
+- **修复 LuCI 写入 ksmbd 共享配置未生效问题**：[sr7410_extra](../files/usr/share/rpcd/ucode/sr7410_extra) 将共享节类型由 `sambashare` 更正为 `/etc/init.d/ksmbd` 识别的 `share`，补齐 `writeable`、`browseable=yes`、`force_root=1` 及 `ksmbd.@globals[0].allow_guest_ipc=1`，并同步扩展 [test_usb_rpc.sh](../tests/test_usb_rpc.sh) 校验。
+- **修复 `ksmbd.ko` 与 `#2258` 内核 `sk_buff` 偏移错位导致的 SMB3 登录超时问题**：关闭与 `#2258` 实机内核不一致的 `CONFIG_IPV6_SIT` / `CONFIG_IPV6_NDISC_NODETYPE`，对齐 `struct sk_buff` 的 `tail`（`180`）与 `end`（`184`）偏移并重编 `ksmbd.ko`，解决内核 `genlmsg_end()` 将 `nlmsg_len` 误算为 `320` 导致用户态 `ksmbd.mountd` 丢弃登录请求、Windows 客户端超时报系统错误 `86` 的问题；已在 Windows 11 实机免密挂载并验证 `\\192.168.5.1\SR7410-USB` 读写删全流程通过。
 
 ---
 

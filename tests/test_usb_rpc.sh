@@ -91,6 +91,8 @@ EOF
 sed 's|/etc/init.d/ksmbd|ksmbd_fixture|g' "$ROOT/quoted-command" >> "$ROOT/parse.sh"
 (cd "$ROOT" && ash "$ROOT/parse.sh")
 [ ! -e "$ROOT/SENTINEL" ]
+grep -F "set ksmbd.sr7410_usb=share" "$ROOT/uci-arguments" >/dev/null
+grep -F "set ksmbd.sr7410_usb.force_root=1" "$ROOT/uci-arguments" >/dev/null
 grep -F "set ksmbd.sr7410_usb.path=/mnt/O'Brien;\$(touch SENTINEL)" "$ROOT/uci-arguments" >/dev/null
 N=$((N + 1)); printf 'ok %s - shell quoting preserves literal path and never executes substitution\n' "$N"
 rm -f "$ROOT/uci-arguments" "$ROOT/service-arguments"

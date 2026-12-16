@@ -235,7 +235,8 @@ const methods = {
 					return { ok: false, error: '共享目录必须位于 /mnt 内，不能包含上级路径或控制字符' };
 				if (sh_out('uci changes ksmbd')) return { ok: false, error: '存在未提交的共享配置，拒绝覆盖' };
 				let ro = req.args.readonly ? 'yes' : 'no';
-				let settings = `uci set ksmbd.sr7410_usb=sambashare && uci set ${shell_quote('ksmbd.sr7410_usb.name=' + nm)} && uci set ${shell_quote('ksmbd.sr7410_usb.path=' + pth)} && uci set ksmbd.sr7410_usb.read_only=${ro} && uci set ksmbd.sr7410_usb.guest_ok=yes && uci set ksmbd.sr7410_usb.create_mask=0666 && uci set ksmbd.sr7410_usb.dir_mask=0777 && uci commit ksmbd`;
+				let wr = req.args.readonly ? 'no' : 'yes';
+				let settings = `uci set ksmbd.sr7410_usb=share && uci set ${shell_quote('ksmbd.sr7410_usb.name=' + nm)} && uci set ${shell_quote('ksmbd.sr7410_usb.path=' + pth)} && uci set ksmbd.sr7410_usb.read_only=${ro} && uci set ksmbd.sr7410_usb.writeable=${wr} && uci set ksmbd.sr7410_usb.guest_ok=yes && uci set ksmbd.sr7410_usb.browseable=yes && uci set ksmbd.sr7410_usb.force_root=1 && uci set ksmbd.sr7410_usb.create_mask=0666 && uci set ksmbd.sr7410_usb.dir_mask=0777 && uci set ksmbd.@globals[0].allow_guest_ipc=1 && uci commit ksmbd`;
 				result = service_command(`modprobe ksmbd && { ${settings}; } || { uci revert ksmbd.sr7410_usb; exit 1; }; /etc/init.d/ksmbd enable && /etc/init.d/ksmbd restart`);
 			} else {
 				result = service_command('/etc/init.d/ksmbd stop && /etc/init.d/ksmbd disable');
