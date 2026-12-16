@@ -167,3 +167,57 @@ test('merged flash.js renders SR7410 upgrade section inside Actions tab with kee
 	assert.ok(rels && rels.children.length > 0, 'Releases list must render after check');
 	assert.equal(flashedKeep, null);
 });
+
+test('flash.js cancels download properly and blocks local upload while download is active', async () => {
+	let phase = 'downloading';
+	let busy = true;
+	let cancelCalls = 0;
+	let uploadCalls = 0;
+	let cancelShouldFail = false;
+
+	const { viewObj, notifs } = loadFlashView({
+		ota_status: () => ({
+			ok: true, busy, repo: 'OYang66/zte-sr7410-openwrt', mirror: '',
+			current: { version: 'V5R24', tag: 'v5r24-2258-full' },
+			device: { ok: true, profile_id: '7B4', profile_label: 'V1.0.0.7B4.8000', uboot_prefix_ok: true, uboot_prefix_crc32: '0xa8c44231', kernel2_readonly: true, bfw_module_ready: true, tmp_free_mib: 470, a_serial: 3, b_serial: 17 },
+			job: { phase, asset_name: 'SR7410-WEB-7B4-V5R24.bin', total_bytes: 59506768, done_bytes: 10485760 }
+		}),
+		ota_cancel: () => {
+			cancelCalls++;
+			if (cancelShouldFail) return { ok: false, error: '后台进程仍在释放中' };
+			phase = 'idle';
+			busy = false;
+			return { ok: true };
+		}
+	});
+	// Spy on ui.uploadFile via sandbox? Override uploadBtn behavior check via loaded view
+	const loaded = await viewObj.load();
+	const node = await viewObj.render(loaded);
+	viewObj._stopPoll();
+
+	const uploadBtn = node.querySelector('#sr-ota-upload');
+	assert.ok(uploadBtn, 'Upload button must exist');
+	uploadBtn.listeners.click[0]({ target: uploadBtn });
+	await new Promise(r => setTimeout(r, 10));
+	assert.ok(notifs.some(n => n.cls === 'error'), 'Uploading during active download must show error immediately');
+
+	// Failed cancel surfaces error notification
+	cancelShouldFail = true;
+	const cancelBtnFail = node.querySelector('#sr-ota-cancel');
+	assert.ok(cancelBtnFail, 'Cancel button must exist during downloading');
+	cancelBtnFail.listeners.click[0]({ currentTarget: cancelBtnFail });
+	await new Promise(r => setTimeout(r, 10));
+	assert.equal(cancelCalls, 1);
+	assert.ok(notifs.some(n => n.b && n.b.textContent.includes('后台进程仍在释放中')), 'Failed cancel must show backend error');
+
+	// Successful cancel transitions state back to idle
+	cancelShouldFail = false;
+	const cancelBtnOk = node.querySelector('#sr-ota-cancel');
+	assert.ok(cancelBtnOk, 'Cancel button must remain available after failed cancel');
+	cancelBtnOk.listeners.click[0]({ currentTarget: cancelBtnOk });
+	await new Promise(r => setTimeout(r, 10));
+	assert.equal(cancelCalls, 2);
+	assert.equal(phase, 'idle');
+	assert.equal(uploadCalls, 0);
+	viewObj._stopPoll();
+});

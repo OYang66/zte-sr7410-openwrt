@@ -238,9 +238,27 @@ return view.extend({
 					]),
 					E('div', { 'style': 'margin-top:10px;' }, [
 						E('button', {
+							'id': 'sr-ota-cancel',
 							'class': 'btn',
-							'click': function() {
-								callOtaCancel().then(function() { self._stopPoll(); refreshStatus(); });
+							'disabled': isReadonlyView || null,
+							'click': function(ev) {
+								const cbtn = ev && ev.currentTarget;
+								if (cbtn) {
+									cbtn.disabled = true;
+									cbtn.textContent = _('正在取消…');
+								}
+								self._stopPoll();
+								callOtaCancel().then(function(cres) {
+									if (!cres || cres.ok !== true) {
+										ui.addNotification(null, E('p', {}, _('取消下载失败：') + ((cres && cres.error) || _('未知错误'))), 'error');
+									} else {
+										ui.addNotification(null, E('p', {}, _('已取消后台下载并清理暂存文件。')), 'info');
+									}
+									return refreshStatus();
+								}).catch(function(err) {
+									ui.addNotification(null, E('p', {}, _('取消下载异常：') + (err && err.message ? err.message : String(err))), 'error');
+									refreshStatus();
+								});
 							}
 						}, _('取消下载'))
 					])
@@ -426,6 +444,12 @@ return view.extend({
 			'class': 'btn cbi-button-action important',
 			'disabled': isReadonlyView || null,
 			'click': function(ev) {
+				const phNow = state && state.job && state.job.phase;
+				if (state && (state.busy || phNow === 'downloading' || phNow === 'verifying')) {
+					ui.addNotification(null, E('p', {}, _('当前有下载或校验任务正在运行，请先点击“取消下载”并等待结束。')), 'error');
+					refreshStatus();
+					return;
+				}
 				ui.uploadFile('/tmp/sr7410-upload.bin', ev.target).then(function() {
 					stageBoxEl.replaceChildren(E('p', { 'class': 'spinning' }, _('上传完成，正在校验 SHA-256 / CRC32 与硬件基线…')));
 					return callOtaVerifyLocal('/tmp/sr7410-upload.bin');

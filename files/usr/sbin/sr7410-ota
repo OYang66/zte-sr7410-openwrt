@@ -12,6 +12,7 @@ set -e
 
 RUN=/tmp/sr7410-ota
 LOCK="$RUN/work.lock"
+CANCEL_FLAG="$RUN/cancel.flag"
 STATE="$RUN/state.json"
 PKG="$RUN/firmware.bin"
 LOG="$RUN/worker.log"
@@ -271,6 +272,10 @@ worker_download() {
 	flock -n 9 || exit 1
 	printf '%s\n' "$$" > "$RUN/worker.pid"
 	trap 'rm -f "$RUN/worker.pid"' EXIT
+	if [ -f "$CANCEL_FLAG" ]; then
+		rm -f "$PKG" "$PKG.part"
+		exit 0
+	fi
 	rm -f "$PKG" "$PKG.part"
 	write_state "downloading" "github" "$tag" "$asset_name" "$expected_size" 0 "" "" "" "" "" ""
 
@@ -278,10 +283,18 @@ worker_download() {
 		-H "User-Agent: SR7410-ImmortalWrt-OTA" \
 		"$url" -o "$PKG.part" 2>"$LOG"; then
 		rm -f "$PKG.part"
+		if [ -f "$CANCEL_FLAG" ]; then
+			exit 0
+		fi
 		local err
 		err="$(tail -n 3 "$LOG" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
 		write_state "error" "github" "$tag" "$asset_name" "$expected_size" 0 "" "" "" "" "" "下载固件失败：${err:-网络中断}"
 		exit 1
+	fi
+
+	if [ -f "$CANCEL_FLAG" ]; then
+		rm -f "$PKG" "$PKG.part"
+		exit 0
 	fi
 
 	local got_size
@@ -303,6 +316,11 @@ worker_download() {
 	v_prof="$(printf '%s' "$vout" | jsonfilter -e '@.profile_id' 2>/dev/null || true)"
 	v_date="$(printf '%s' "$vout" | jsonfilter -e '@.build_date' 2>/dev/null || true)"
 	v_ver="$(printf '%s' "$vout" | jsonfilter -e '@.soft_version' 2>/dev/null || true)"
+
+	if [ -f "$CANCEL_FLAG" ]; then
+		rm -f "$PKG" "$PKG.part"
+		exit 0
+	fi
 
 	if [ "$v_ok" != "true" ]; then
 		rm -f "$PKG"
@@ -336,8 +354,10 @@ cmd_download() {
 		return 1
 	fi
 
+	rm -f "$CANCEL_FLAG"
 	write_state "downloading" "github" "$tag" "$asset_name" "$expected_size" 0 "" "" "" "" "" ""
 	"$0" _worker_download "$url" "$expected_size" "$tag" "$asset_name" </dev/null >/dev/null 2>&1 &
+	printf '%s\n' "$!" > "$RUN/worker.pid"
 	printf '{"ok":true,"started":true}\n'
 }
 
@@ -381,22 +401,87 @@ cmd_verify_local() {
 	printf '%s\n' "$vout"
 }
 
-cmd_cancel() {
-	if [ -f "$RUN/worker.pid" ]; then
-		local pid
-		pid="$(cat "$RUN/worker.pid" 2>/dev/null || true)"
-		if [ -n "$pid" ]; then
-			kill "$pid" 2>/dev/null || true
-			# Also stop child curl if still running
-			local child
-			for child in $(awk -v p="$pid" '$4 == p { print $1 }' /proc/[0-9]*/stat 2>/dev/null || true); do
-				kill "$child" 2>/dev/null || true
-			done
-			sleep 1
-		fi
-		rm -f "$RUN/worker.pid"
+collect_ota_pids() {
+	local root_pid="${1:-}" p fd target stat_line ppid_line
+	# 1) Descendants of recorded worker pid (collected BEFORE killing worker so children are not reparented to PID 1)
+	if [ -n "$root_pid" ]; then
+		awk -v root="$root_pid" '
+		{
+			pid = $1 + 0
+			line = $0
+			sub(/^[^)]*\)[ \t]*/, "", line)
+			split(line, f, /[ \t]+/)
+			ppid[pid] = f[2] + 0
+			seen[pid] = 1
+		}
+		END {
+			want[root + 0] = 1
+			changed = 1
+			while (changed) {
+				changed = 0
+				for (p in seen) {
+					if (!(p in want) && (ppid[p] in want)) {
+						want[p] = 1
+						changed = 1
+					}
+				}
+			}
+			# Emit children first, worker root last
+			for (p in want) if (p != root + 0) print p
+			if (root + 0 > 0) print root + 0
+		}' /proc/[0-9]*/stat 2>/dev/null || true
 	fi
-	rm -f "$PKG" "$PKG.part" /tmp/sr7410-upload.bin
+	# 2) Any process holding open work.lock / firmware.bin / firmware.bin.part (even if worker.pid vanished or curl reparented)
+	for fd in /proc/[0-9]*/fd/*; do
+		[ -e "$fd" ] || continue
+		target="$(readlink "$fd" 2>/dev/null || true)"
+		case "$target" in
+			"$LOCK"|"$LOCK "*|"$PKG"|"$PKG "*|"$PKG.part"|"$PKG.part "*)
+				p="${fd#/proc/}"
+				p="${p%%/*}"
+				[ "$p" = "$$" ] || printf '%s\n' "$p"
+				;;
+		esac
+	done
+}
+
+signal_ota_pids() {
+	local sig="$1" pid
+	shift
+	for pid in "$@"; do
+		[ -n "$pid" ] && [ "$pid" != "$$" ] || continue
+		kill "-$sig" "$pid" 2>/dev/null || true
+	done
+}
+
+cmd_cancel() {
+	local wpid="" pids="" p wait_i=0
+	: > "$CANCEL_FLAG"
+	if [ -f "$RUN/worker.pid" ]; then
+		wpid="$(cat "$RUN/worker.pid" 2>/dev/null || true)"
+	fi
+	pids="$(collect_ota_pids "$wpid" | awk '!seen[$0]++')"
+	if [ -n "$pids" ]; then
+		signal_ota_pids TERM $pids
+		while is_worker_busy && [ "$wait_i" -lt 2 ]; do
+			sleep 1
+			wait_i=$((wait_i + 1))
+		done
+		if is_worker_busy; then
+			pids="$(collect_ota_pids "$wpid" | awk '!seen[$0]++')"
+			signal_ota_pids KILL $pids
+			wait_i=0
+			while is_worker_busy && [ "$wait_i" -lt 2 ]; do
+				sleep 1
+				wait_i=$((wait_i + 1))
+			done
+		fi
+	fi
+	if is_worker_busy; then
+		printf '{"ok":false,"error":"后台下载进程仍在释放中，请稍后再试"}\n'
+		return 1
+	fi
+	rm -f "$RUN/worker.pid" "$PKG" "$PKG.part" /tmp/sr7410-upload.bin "$CANCEL_FLAG"
 	write_state "idle" "" "" "" 0 0 "" "" "" "" "" ""
 	printf '{"ok":true}\n'
 }
