@@ -1,15 +1,15 @@
 # 中兴 SR7410（BE7200 Pro+）ImmortalWrt 25.12.1 最终优化修复版
 
-> **⭐ V5R24 综合更新（2026-12-16）**
-> - **Ksmbd Samba（SMB3 局域网共享）彻底修复**：修正 [sr7410_extra](files/usr/share/rpcd/ucode/sr7410_extra) UCI 共享节类型（`sambashare` → `share`）并启用 `browseable=yes` / `force_root=1` / `allow_guest_ipc=1`；同时对齐 `#2258` 内核 `sk_buff` 偏移重新编译 `ksmbd.ko`，解决 Netlink 登录消息长度错位导致 Windows 访问报错误 `86` 的问题，实机免密挂载与读写删均正常通过。
-> - **承接 V5R23 / V5R22 完整能力**：OpenClash 开机自启与防膨胀/断网保护、Overlay `/etc/sr7410-overlay-stamp` 防回滚保护、USB 状态轮询超时放宽（`20000ms`）、LuCI 双模式 USB 系统空间扩容（Extroot）、机械硬盘唤醒超时与 `ntfs3`/`exfat` UTF-8 兼容、后台安全更新与 `#2258` 外挂驱动全集，详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
+> **⭐ V5R25 综合更新（2026-12-16）**
+> - **OTA 取消下载与本地上传防阻塞修复**：[sr7410-ota](files/usr/sbin/sr7410-ota) 在取消下载时彻底终止整棵下载进程树并校验 `work.lock` 真正释放后再清理状态，[flash.js](files/www/luci-static/resources/view/system/flash.js) 增加取消结果校验与下载期间本地上传前拦截，解决取消在线下载后仍提示「当前有下载任务正在运行」无法本地刷写的问题。
+> - **承接 V5R24 / V5R23 / V5R22 完整能力**：Ksmbd Samba（SMB3 局域网共享）UCI 配置与 `ksmbd.ko` `#2258` Netlink ABI 修复（Windows 免密直连与读写删通过）、OpenClash 开机自启与防膨胀/断网保护、Overlay `/etc/sr7410-overlay-stamp` 防回滚保护、USB 状态轮询超时放宽（`20000ms`）、LuCI 双模式 USB 系统空间扩容（Extroot）、机械硬盘唤醒超时与 `ntfs3`/`exfat` UTF-8 兼容、后台安全更新与 `#2258` 外挂驱动全集，详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
 [![Target](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#硬件规格与实测支持状态)
 [![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#v5r16-原厂高级功能移植与满速测速图文介绍)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R24-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R25-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
-面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R24`）** + **LuCI 后台安全在线更新** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
+面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R25`）** + **LuCI 后台安全在线更新** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
 
 本仓库完整收录最新最终版的 **不死 Web 恢复 U-Boot（Reset 按键触发 + 内置 DHCP + 中文 Web 刷机/双系统无损切换）**、内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**。
 
@@ -53,15 +53,15 @@
 
 ![SR7410 不死 Web U-Boot 恢复后台界面](docs/images/10-web-uboot-recovery.png)
 
-- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R24.bin` 或 `SR7410-WEB-7B4-V5R24.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
+- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R25.bin` 或 `SR7410-WEB-7B4-V5R25.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
 - **② 切换启动原厂 A 槽（保留不死 Web U-Boot）**：方案一无损双系统切换，重启直接进原厂系统，但**按住 Reset 上电依然可以随时呼出不死 Web U-Boot**。
 - **③ 彻底卸载恢复纯原厂**：随时一键清除 B 槽校验头，完全还原出厂状态。
 
 ### 下载地址与配套教程
 
-- **📦 最新 V5R24 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r24-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r24-2258-full)** 下载（已刷 V5R17/V5R20/V5R21/V5R22/V5R23 的路由器也可在 **「系统 → 备份与升级」** 直接一键在线检测更新）：
-  - **`SR7410-WEB-7B4-V5R24.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
-  - **`SR7410-WEB-6B3-V5R24.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
+- **📦 最新 V5R25 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r25-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r25-2258-full)** 下载（已刷 V5R17/V5R20/V5R21/V5R22/V5R23/V5R24 的路由器也可在 **「系统 → 备份与升级」** 直接一键在线检测更新）：
+  - **`SR7410-WEB-7B4-V5R25.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
+  - **`SR7410-WEB-6B3-V5R25.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
   - **`SR7410-SSH-Flasher.exe`**（v1.3.0 独立 Windows 图形化刷机工具，已内置 6B3 & 7B4 不死 Web U-Boot）
 - **📖 不死 Web U-Boot 图文完整教程（必读）**：**[docs/WEB-UBOOT-GUIDE.md](docs/WEB-UBOOT-GUIDE.md)**
 - **📖 免拆机 SSH 图形刷机工具详细说明**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
@@ -72,7 +72,7 @@
 ### 极简两步刷机流程
 
 1. **第一步（原厂 SSH 一键刷入不死 Web U-Boot）**：电脑网线**务必接路由器背面的 `LAN2` 口**，双击 **`SR7410-SSH-Flasher.exe v1.3.0`** 连接原厂 SSH 完成自动体检，点击顶部 **「一键刷入不死 Web U-Boot」**（5~10 秒完成，全程只操作 B 槽，失败自动回退原厂 A 槽）。
-2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：确认电脑网线**接在路由器 `LAN2` 口** → 路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2`（⚠️ **若红白灯已交替闪烁但打不开 `http://192.168.5.1/`，请确认网线插在 `LAN2` 口并将网线拔掉再重新插上**，强制网卡重新向 U-Boot DHCP 获取网络信息，避免旧网络缓存干扰） → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R24.bin` 或 `SR7410-WEB-7B4-V5R24.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
+2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：确认电脑网线**接在路由器 `LAN2` 口** → 路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2`（⚠️ **若红白灯已交替闪烁但打不开 `http://192.168.5.1/`，请确认网线插在 `LAN2` 口并将网线拔掉再重新插上**，强制网卡重新向 U-Boot DHCP 获取网络信息，避免旧网络缓存干扰） → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R25.bin` 或 `SR7410-WEB-7B4-V5R25.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
 
 > ⏳ **重要提醒①（防心急误断电）**：无论是 **刷机完成后自动重启**，还是 **切换/恢复原厂系统后自动重启**，请不要着急，**耐心等待约 2 ~ 3 分钟让路由器自行完成初始化启动**，切勿心急提前拔电或反复插拔重启！
 >
@@ -472,7 +472,7 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 
 ## 校验清单与版本历史
 
-- 最新公开发布页见 **[GitHub Releases · v5r24-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r24-2258-full)**（含 `SR7410-WEB-6B3-V5R24.bin` / `SR7410-WEB-7B4-V5R24.bin` + 不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0`，支持路由器后台「系统 → 备份与升级」直接检测在线更新）；校验清单见 [`MANIFEST-V5R24-2258.json`](MANIFEST-V5R24-2258.json)（历史清单保留于 [`MANIFEST-V5R23-2258.json`](MANIFEST-V5R23-2258.json)、[`MANIFEST-V5R22-2258.json`](MANIFEST-V5R22-2258.json)、[`MANIFEST-V5R21-2258.json`](MANIFEST-V5R21-2258.json)、[`MANIFEST-V5R20-2258.json`](MANIFEST-V5R20-2258.json)、[`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json) 与 [`MANIFEST-V5R15-2258-7B4.json`](MANIFEST-V5R15-2258-7B4.json)）。
+- 最新公开发布页见 **[GitHub Releases · v5r25-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r25-2258-full)**（含 `SR7410-WEB-6B3-V5R25.bin` / `SR7410-WEB-7B4-V5R25.bin` + 不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0`，支持路由器后台「系统 → 备份与升级」直接检测在线更新）；校验清单见 [`MANIFEST-V5R25-2258.json`](MANIFEST-V5R25-2258.json)（历史清单保留于 [`MANIFEST-V5R24-2258.json`](MANIFEST-V5R24-2258.json)、[`MANIFEST-V5R23-2258.json`](MANIFEST-V5R23-2258.json)、[`MANIFEST-V5R22-2258.json`](MANIFEST-V5R22-2258.json)、[`MANIFEST-V5R21-2258.json`](MANIFEST-V5R21-2258.json)、[`MANIFEST-V5R20-2258.json`](MANIFEST-V5R20-2258.json)、[`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json) 与 [`MANIFEST-V5R15-2258-7B4.json`](MANIFEST-V5R15-2258-7B4.json)）。
 - 详细演进与修复说明见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
 ---

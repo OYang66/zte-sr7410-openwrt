@@ -1,6 +1,13 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R24 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R25 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R24`**（2026-12-16）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R25`**（2026-12-16）。
+
+---
+
+## V5R25 OTA 取消下载彻底终止进程与锁释放修复（2026-12-16）
+
+- **修复取消下载后残留进程继续占用锁、阻塞本地上传固件问题**：[sr7410-ota](../files/usr/sbin/sr7410-ota) 的 `cmd_cancel()` 改用先置 `cancel.flag` 再在杀父进程前递归枚举整棵进程树及所有持有 `work.lock` / `firmware.bin*` 文件描述符的进程，依次 `TERM → 等待 → KILL` 彻底清理，并确认 `work.lock` 真正解锁后才重置 `idle` 状态与返回成功。
+- **前端取消状态反馈与上传前门禁拦截**：[flash.js](../files/www/luci-static/resources/view/system/flash.js) 点击「取消下载」时禁用按钮并校验后端返回结果，点击「本地上传刷写固件…」时若存在进行中的下载或校验任务会在上传前立即拦截提示，避免耗时上传后报错；同步新增 [test_ota_cancel.sh](../tests/test_ota_cancel.sh) 与 [test_flash_ui.cjs](../tests/test_flash_ui.cjs) 回归用例。
 
 ---
 
