@@ -1,7 +1,7 @@
 # 中兴 SR7410（BE7200 Pro+）ImmortalWrt 25.12.1 最终优化修复版
 
 > **⭐ V5R26 综合更新（2026-12-19 · Kernel `#2258` + 超频保护 / 去广告 / 测速与无线优化）**
-> - **CPU 五档超频控制与看门狗安全回退（已合入内核并在实机完整验收）**：默认**安全以 `1.0 GHz` 启动**（不修改 U-Boot 或开机时钟），`sr7410-overclock.dtb` 正式启用硬件 `watchdog0`（30s 超时）并开放 **`1.1 / 1.2 / 1.3 / 1.4 GHz`** 五档按需选择；启用高频前原子落盘异常标记，若超频期间死机/断电则自动触发硬件看门狗复位并在下次开机回退锁定为 `1.0 GHz`（7B4 实机在 `1.4 GHz` 下已通过 **66 秒双核 100% 满载烤机 + 全球网测 `1016.06 Mbps` / 终端实测 `1344.48 Mbps`**，满载最高温 `47.9 °C`）。因主板 PWM 供电 `vcc0v8_a53` 硬件上限为 `0.881 V` 及驱动 PLL 查表限制，最高支持 `1.4 GHz`（不支持 `2 GHz`）。
+> - **CPU 五档超频控制与看门狗安全回退（已合入内核并在实机完整验收）**：默认**安全以 `1.0 GHz` 启动**（不修改 U-Boot 或开机时钟），`sr7410-overclock.dtb` 正式启用硬件 `watchdog0`（30s 超时）并开放 **`1.1 / 1.2 / 1.3 / 1.4 GHz`** 五档按需选择；启用高频前原子落盘异常标记，若超频期间死机/断电则自动触发硬件看门狗复位并在下次开机回退锁定为 `1.0 GHz`（7B4 实机在 `1.4 GHz` 下已通过 **66 秒双核 100% 满载烤机 + 全球网测 `1155.06 Mbps` / 终端实测 `1344.48 Mbps`**，满载最高温 `47.9 °C`）。因主板 PWM 供电 `vcc0v8_a53` 硬件上限为 `0.881 V` 及驱动 PLL 查表限制，最高支持 `1.4 GHz`（不支持 `2 GHz`）。
 > - **AdBlock Fast 广告过滤 + OpenClash & 全球网测兼容性修复**：集成 `adblock-fast`（启用 `anti-AD` / `AdAway` / `Yoyo`，每日 `04:00` 自动更新并开启压缩缓存）；新增 `SR7410_Optimize` 覆写与 `openclash_custom_overwrite.sh`（支持 UTF-8 中文策略组、自动将全球网测域名直连分流、优化 Google Play 与 GitHub 访问链路）；`taier-speedtest` 补充可用调度入口并新增「本机 CPU 测速 vs NPU 硬件转发卸载」提示说明。
 > - **Wi-Fi 智能信道体检、IRQ 均衡与默认 160MHz 优化**：5GHz 默认信道 `36` / `EHT160`，双频增加 `wpa_group_rekey '86400'` 提升 2.4G IoT 稳定性；`sr7410-irq-balance` 优化中断亲和力；修复 Homebox / iperf3 服务状态确认（`sr7410_extra`）。
 > - **完整承接 V5R25 ~ V5R20 全部能力**：OTA 取消下载彻底终止进程与锁释放修复、Ksmbd Samba（SMB3）共享与 ABI 对齐、OpenClash 防膨胀/断网保护、LuCI 双模式 USB Extroot、Wi-Fi 智能信道扫描与 802.11h CSA 切换等，详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
