@@ -19,6 +19,8 @@ cp -a "$SRC/." "$ROOT/"
 
 # Enforce executable permissions on scripts/init/hotplug/uci-defaults and compiled binaries
 for rel in \
+    usr/sbin/sr7410-cpu \
+    etc/uci-defaults/99-z-sr7410-cpu-v1 \
     usr/sbin/sr7410-ledgpio \
     usr/sbin/sr7410-webflash \
     usr/sbin/sr7410-ota \
@@ -65,6 +67,15 @@ for rel in \
     etc/uci-defaults/99zz-sr7410-optimized-defaults \
     etc/uci-defaults/99-z-sr7410-auto-dns-dhcp \
     etc/uci-defaults/99-z-sr7410-stability-v18 \
+    etc/uci-defaults/99-z-sr7410-netopt-v26 \
+    etc/uci-defaults/99-z-sr7410-wifi-irq-v1 \
+    etc/uci-defaults/40_luci-adblock-fast \
+    etc/uci-defaults/90-adblock-fast \
+    etc/uci-defaults/95_adblock-fast-api \
+    etc/uci-defaults/luci-i18n-adblock-fast-zh-cn \
+    etc/init.d/adblock-fast \
+    usr/bin/resolveip \
+    etc/openclash/custom/openclash_custom_overwrite.sh \
     usr/sbin/sr7410-wifi-mac-auto \
     etc/init.d/sr7410-wifi-mac \
     etc/hotplug.d/iface/01-dialcheck \
@@ -72,6 +83,7 @@ for rel in \
     etc/hotplug.d/iface/95-sr7410-pppoe-rps \
     etc/hotplug.d/iface/99-sr7410-openclash-wan \
     etc/init.d/done \
+    etc/init.d/homebox \
     etc/init.d/openclash \
     etc/init.d/sr7410-cpufreq \
     etc/init.d/sr7410-feature-guard \
@@ -86,6 +98,13 @@ do
     [ -f "$ROOT/$rel" ] && chmod 0755 "$ROOT/$rel"
 done
 
+# Both start and stop hooks are required for the crash journal.
+if [ -f "$ROOT/etc/init.d/sr7410-cpufreq" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-cpufreq" "$ROOT/etc/rc.d/S97sr7410-cpufreq"
+    ln -sf "../init.d/sr7410-cpufreq" "$ROOT/etc/rc.d/K01sr7410-cpufreq"
+fi
+
 # Ensure syncdial and sr7410-wifi-watchdog init are enabled
 if [ -f "$ROOT/etc/init.d/syncdial" ]; then
     mkdir -p "$ROOT/etc/rc.d"
@@ -94,6 +113,11 @@ fi
 if [ -f "$ROOT/etc/init.d/sr7410-wifi-watchdog" ]; then
     mkdir -p "$ROOT/etc/rc.d"
     ln -sf "../init.d/sr7410-wifi-watchdog" "$ROOT/etc/rc.d/S99sr7410-wifi-watchdog"
+fi
+
+if [ -f "$ROOT/etc/init.d/sr7410-irq-balance" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-irq-balance" "$ROOT/etc/rc.d/S98sr7410-irq-balance"
 fi
 
 if [ -f "$ROOT/etc/init.d/sr7410-wifi-mac" ]; then
@@ -109,6 +133,11 @@ fi
 if [ -f "$ROOT/etc/init.d/sr7410-usb" ]; then
     mkdir -p "$ROOT/etc/rc.d"
     ln -sf "../init.d/sr7410-usb" "$ROOT/etc/rc.d/S18sr7410-usb"
+fi
+
+if [ -f "$ROOT/etc/init.d/adblock-fast" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/adblock-fast" "$ROOT/etc/rc.d/S20adblock-fast"
 fi
 
 # Create Linux shared library and mkfs/fsck symlinks cleanly (avoid Windows symlink copies)
@@ -151,13 +180,29 @@ if [ -f "$ROOT/usr/sbin/e2fsck" ]; then
 fi
 
 # Restrict sensitive config files
-for rel in     etc/config/wireless     etc/config/network
+for rel in     etc/config/wireless     etc/config/network     etc/config/adblock-fast
 do
     [ -f "$ROOT/$rel" ] && chmod 0600 "$ROOT/$rel"
 done
 
 # Enforce 0644 on LuCI/rpcd/ucode assets
 for rel in \
+    lib/upgrade/keep.d/sr7410-cpu \
+    usr/share/rpcd/ucode/sr7410_cpu \
+    usr/share/rpcd/acl.d/luci-app-sr7410-cpu.json \
+    usr/share/luci/menu.d/luci-app-sr7410-cpu.json \
+    www/luci-static/resources/view/system/sr7410-cpu.js \
+    lib/adblock-fast/adblock-fast.uc \
+    lib/adblock-fast/cli.uc \
+    usr/lib/lua/luci/i18n/adblock-fast.zh-cn.lmo \
+    usr/share/luci/menu.d/luci-app-adblock-fast.json \
+    usr/share/rpcd/acl.d/adblock-fast-api.json \
+    usr/share/rpcd/acl.d/luci-app-adblock-fast.json \
+    usr/share/rpcd/ucode/luci.adblock-fast \
+    www/luci-static/resources/adblock-fast/status.js \
+    www/luci-static/resources/view/adblock-fast/overview.js \
+    www/luci-static/resources/view/status/include/70_adblock-fast.js \
+    etc/openclash/overwrite/SR7410_Optimize \
     usr/share/ucode/fw4.uc \
     usr/share/firewall4/templates/ruleset.uc \
     usr/share/rpcd/ucode/sr7410_extra \
@@ -210,6 +255,9 @@ find "$ROOT" -type f -perm -0002 -exec chmod go-w {} +
 
 # Verify shell syntax on core scripts
 for rel in \
+    usr/sbin/sr7410-cpu \
+    etc/init.d/sr7410-cpufreq \
+    etc/uci-defaults/99-z-sr7410-cpu-v1 \
     usr/sbin/sr7410-usb \
     etc/init.d/sr7410-usb \
     lib/functions/fsck/e2fsck.sh \
@@ -239,6 +287,7 @@ for rel in \
     etc/init.d/sr7410-nat \
     etc/init.d/sr7410-usb \
     etc/init.d/sr7410-feature-guard \
+    etc/init.d/sr7410-irq-balance \
     etc/init.d/sr7410-wifi-watchdog \
     etc/board.d/99-z-sr7410-physical-ports \
     etc/uci-defaults/98-sr7410-ppu5-eth0-migrate \
@@ -246,9 +295,18 @@ for rel in \
     etc/uci-defaults/99zz-sr7410-optimized-defaults \
     etc/uci-defaults/99-z-sr7410-auto-dns-dhcp \
     etc/uci-defaults/99-z-sr7410-stability-v18 \
+    etc/uci-defaults/99-z-sr7410-netopt-v26 \
+    etc/uci-defaults/99-z-sr7410-wifi-irq-v1 \
+    etc/uci-defaults/40_luci-adblock-fast \
+    etc/uci-defaults/90-adblock-fast \
+    etc/uci-defaults/95_adblock-fast-api \
+    etc/uci-defaults/luci-i18n-adblock-fast-zh-cn \
+    etc/init.d/adblock-fast \
+    etc/openclash/custom/openclash_custom_overwrite.sh \
     usr/sbin/sr7410-wifi-mac-auto \
     etc/init.d/sr7410-wifi-mac \
     etc/init.d/done \
+    etc/init.d/homebox \
     etc/init.d/openclash \
     etc/init.d/syncdial
 do

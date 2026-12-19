@@ -1,0 +1,59 @@
+[YAML]
+dns:
+  +fake-ip-filter:
+    - '+.cnspeedtest.com'
+    - '+.cnspeedtest.cn'
+    - '+.duoweisoft.com'
+    - '+.chinataier.cn'
+    - '+.chinataier.com'
+    - '+.caict.ac.cn'
+    - '+.taier.cn'
+    - '+.taierapp.com'
+    - '+.speedtest.cn'
+  fallback:
+    - https://1.1.1.1/dns-query#RULES
+    - https://8.8.8.8/dns-query#RULES
+    - https://dns.quad9.net/dns-query#RULES
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    ipcidr:
+      - 240.0.0.0/4
+      - 0.0.0.0/32
+  nameserver-policy+:
+    '+.cnspeedtest.com':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.cnspeedtest.cn':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.duoweisoft.com':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.chinataier.cn':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.chinataier.com':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.caict.ac.cn':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.taier.cn':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.taierapp.com':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.speedtest.cn':
+      - 223.5.5.5
+      - 119.29.29.29
+    '+.gvt1.com':
+      - https://1.1.1.1/dns-query#RULES
+      - https://8.8.8.8/dns-query#RULES
+    '+.gvt2.com':
+      - https://1.1.1.1/dns-query#RULES
+      - https://8.8.8.8/dns-query#RULES
+    '+.gvt3.com':
+      - https://1.1.1.1/dns-query#RULES
+      - https://8.8.8.8/dns-query#RULES

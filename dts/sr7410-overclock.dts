@@ -1,0 +1,40 @@
+/include/ "sr7410-persistent-bdata.dts"
+
+&{/opp-table-cpu} {
+	opp-1100000000 {
+		opp-hz = /bits/ 64 <1100000000>;
+		opp-microvolt = <865000>;
+		clock-latency-ns = <310000>;
+	};
+
+	opp-1200000000 {
+		opp-hz = /bits/ 64 <1200000000>;
+		opp-microvolt = <873000>;
+		clock-latency-ns = <290000>;
+	};
+
+	opp-1300000000 {
+		opp-hz = /bits/ 64 <1300000000>;
+		opp-microvolt = <873000>;
+		clock-latency-ns = <290000>;
+	};
+
+	opp-1400000000 {
+		opp-hz = /bits/ 64 <1400000000>;
+		opp-microvolt = <881000>;
+	};
+};
+
+&{/opp-table-cpu/opp-1000000000} {
+	opp-suspend;
+};
+
+&{/cpus/cpu@0} {
+	assigned-clocks = <&{/soc/clock-controller@10e10000} 0x10>;
+	assigned-clock-rates = <1000000000>;
+};
+
+&{/soc/watchdog@14f09000} {
+	timeout-sec = <30>;
+	status = "okay";
+};

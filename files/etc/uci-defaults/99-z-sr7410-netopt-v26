@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# One-shot SR7410 V5R26+ defaults for adblock-fast, OpenClash DNS/Play Store
+# optimization, and Wi-Fi GTK rekey stability. Safe for fresh flash & keep-config.
+set -u
+
+# 1. Refresh OpenClash overwrite & custom hook from /rom when upgrading with keep-config
+for f in \
+	/etc/openclash/overwrite/SR7410_Optimize \
+	/etc/openclash/custom/openclash_custom_overwrite.sh
+do
+	if [ -f "/rom$f" ] && { [ ! -f "$f" ] || ! cmp -s "/rom$f" "$f"; }; then
+		mkdir -p "$(dirname "$f")"
+		cp -p "/rom$f" "$f" 2>/dev/null || true
+	fi
+done
+[ -f /etc/openclash/custom/openclash_custom_overwrite.sh ] && \
+	chmod 0755 /etc/openclash/custom/openclash_custom_overwrite.sh 2>/dev/null || true
+[ -f /etc/init.d/homebox ] && chmod 0755 /etc/init.d/homebox 2>/dev/null || true
+
+# 2. Configure adblock-fast (anti-AD + Google Play CDN whitelist + 04:00 daily update)
+if uci -q get adblock-fast.config >/dev/null 2>&1; then
+	adbf_changed=0
+	if [ "$(uci -q get adblock-fast.config.enabled)" != "1" ]; then
+		uci set adblock-fast.config.enabled='1'
+		adbf_changed=1
+	fi
+	if [ "$(uci -q get adblock-fast.config.compressed_cache)" != "1" ]; then
+		uci set adblock-fast.config.compressed_cache='1'
+		adbf_changed=1
+	fi
+	for d in \
+		gvt1.com gvt2.com gvt3.com gvt1-cn.com xn--ngstr-lra8j.com \
+		clientservices.googleapis.com play.googleapis.com play-fe.googleapis.com \
+		android.clients.google.com mtalk.google.com dl.google.com \
+		cnspeedtest.com cnspeedtest.cn duoweisoft.com \
+		chinataier.cn chinataier.com caict.ac.cn taier.cn taierapp.com speedtest.cn \
+		amap-aos-info-nogw.amap.com amdcopen.m.taobao.com
+	do
+		if ! uci -q get adblock-fast.config.allowed_domain | tr ' ' '\n' | grep -qx "$d"; then
+			uci add_list "adblock-fast.config.allowed_domain=$d"
+			adbf_changed=1
+		fi
+	done
+	if ! uci -q show adblock-fast | grep -q 'anti-ad-domains.txt'; then
+		sec="$(uci add adblock-fast file_url)"
+		uci set "adblock-fast.${sec}.name=anti-AD (中文去广告)"
+		uci set "adblock-fast.${sec}.url=https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt"
+		uci set "adblock-fast.${sec}.action=block"
+		uci set "adblock-fast.${sec}.enabled=1"
+		adbf_changed=1
+	fi
+	i=0
+	while uci -q get "adblock-fast.@file_url[$i]" >/dev/null 2>&1; do
+		n="$(uci -q get "adblock-fast.@file_url[$i].name")"
+		case "$n" in
+			"AdAway - Hosts"|"Yoyo.org - Hosts")
+				if [ "$(uci -q get "adblock-fast.@file_url[$i].enabled")" != "1" ]; then
+					uci set "adblock-fast.@file_url[$i].enabled=1"
+					adbf_changed=1
+				fi
+				;;
+		esac
+		i=$((i + 1))
+	done
+	[ "$adbf_changed" = 1 ] && uci commit adblock-fast
+
+	[ -x /etc/init.d/adblock-fast ] && /etc/init.d/adblock-fast enable >/dev/null 2>&1 || true
+
+	CRON_FILE="/etc/crontabs/root"
+	mkdir -p /etc/crontabs
+	if ! grep -q '# adblock-fast-auto' "$CRON_FILE" 2>/dev/null; then
+		printf '%s\n' '0 4 * * * /etc/init.d/adblock-fast dl # adblock-fast-auto' >> "$CRON_FILE"
+		chmod 0600 "$CRON_FILE"
+		[ -x /etc/init.d/cron ] && /etc/init.d/cron reload >/dev/null 2>&1 || true
+	fi
+fi
+
+# 3. Enable OpenClash Google_Play & SR7410_Optimize overwrites cleanly
+if uci -q get openclash.config >/dev/null 2>&1; then
+	oc_changed=0
+	i=0
+	while uci -q get "openclash.@config_overwrite[$i]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "openclash.@config_overwrite[$i].name")" = "Google_Play" ]; then
+			if [ "$(uci -q get "openclash.@config_overwrite[$i].enable")" != "1" ]; then
+				uci set "openclash.@config_overwrite[$i].enable=1"
+				oc_changed=1
+			fi
+		fi
+		i=$((i + 1))
+	done
+	if ! uci -q get openclash.sr7410_optimize >/dev/null 2>&1; then
+		uci set openclash.sr7410_optimize='config_overwrite'
+		uci set openclash.sr7410_optimize.name='SR7410_Optimize'
+		uci set openclash.sr7410_optimize.official='0'
+		uci set openclash.sr7410_optimize.enable='1'
+		uci set openclash.sr7410_optimize.type='file'
+		uci set openclash.sr7410_optimize.order='5'
+		uci add_list openclash.sr7410_optimize.config='all'
+		oc_changed=1
+	fi
+	[ "$oc_changed" = 1 ] && uci commit openclash
+fi
+
+# 4. Set Wi-Fi GTK group rekey interval to 24h when unset to avoid 2.4G IoT bursts
+wifi_changed=0
+for iface in default_radio0 default_radio1; do
+	if uci -q get "wireless.${iface}" >/dev/null 2>&1 && [ -z "$(uci -q get "wireless.${iface}.wpa_group_rekey")" ]; then
+		uci set "wireless.${iface}.wpa_group_rekey=86400"
+		wifi_changed=1
+	fi
+done
+[ "$wifi_changed" = 1 ] && uci commit wireless
+
+exit 0

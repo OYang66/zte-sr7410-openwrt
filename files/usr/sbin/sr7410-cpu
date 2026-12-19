@@ -1,0 +1,188 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+umask 077
+POLICY=/sys/devices/system/cpu/cpufreq/policy0
+STATE_DIR=/etc/sr7410-cpu
+STATE=$STATE_DIR/state
+LOCK=/var/lock/sr7410-cpu.lock
+BOOT_ID=/proc/sys/kernel/random/boot_id
+ERROR=
+
+valid_frequency() {
+    case "$1" in 1000000|1100000|1200000|1300000|1400000) return 0 ;; *) return 1 ;; esac
+}
+
+load_state() {
+    requested=1000000
+    armed=-
+    reason=default
+    [ -e "$STATE" ] || return 0
+    read -r version requested armed reason extra < "$STATE" || version=invalid
+    if [ "$version" != v1 ] || ! valid_frequency "$requested" || [ -n "$extra" ]; then
+        requested=1000000; armed=-; reason=invalid_state
+        return
+    fi
+    case "$reason" in default|selected|unclean_restart|unsupported_frequency|watchdog_unavailable|storage_unavailable|apply_failed|restore_failed|invalid_state) ;;
+        *) requested=1000000; armed=-; reason=invalid_state; return ;;
+    esac
+    case "$armed" in -) ;; *[!a-f0-9-]*|'') requested=1000000; armed=-; reason=invalid_state ;; esac
+}
+
+save_state() {
+    mkdir -p "$STATE_DIR" || return 1
+    local tmp="$STATE.new.$$"
+    printf 'v1 %s %s %s\n' "$requested" "$armed" "$reason" > "$tmp" || return 1
+    chmod 0600 "$tmp" && mv -f "$tmp" "$STATE" || return 1
+    # The crash marker must reach persistent storage before the clock is raised.
+    sync
+}
+
+supported() {
+    [ -r "$POLICY/scaling_available_frequencies" ] || return 1
+    local available
+    read -r available < "$POLICY/scaling_available_frequencies" || return 1
+    case " $available " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+watchdog_ready() {
+    local identity state driver info
+    [ -r /sys/class/watchdog/watchdog0/identity ] || return 1
+    read -r identity < /sys/class/watchdog/watchdog0/identity || return 1
+    read -r state < /sys/class/watchdog/watchdog0/state || return 1
+    [ "$state" = active ] && [ -n "$identity" ] || return 1
+    driver=$(readlink -f /sys/class/watchdog/watchdog0/device/driver) || return 1
+    [ -d "$driver" ] || return 1
+    case "$driver:$identity" in *softdog*|*Software*) return 1 ;; esac
+    info=$(ubus call system watchdog 2>/dev/null) || return 1
+    [ "$(printf '%s' "$info" | jsonfilter -e '@.status' 2>/dev/null)" = running ]
+}
+
+persistent_storage() {
+    # Both internal flash and USB extroot are supported; tmpfs is never a journal.
+    awk '$2 == "/overlay" && ($3 == "jffs2" || $3 == "ubifs" || $3 == "ext4" || $3 == "f2fs") { found=1 } END { exit !found }' /proc/mounts
+}
+
+read_number() {
+    local value
+    read -r value < "$1" 2>/dev/null || value=0
+    case "$value" in ''|*[!0-9]*) value=0 ;; esac
+    printf '%s' "$value"
+}
+
+apply_clock() {
+    local target="$1" governor
+    [ -d "$POLICY" ] && supported "$target" || return 1
+    # Lower the minimum first so both upclocking and downclocking are valid.
+    printf '%s\n' 1000000 > "$POLICY/scaling_min_freq" || return 1
+    printf '%s\n' "$target" > "$POLICY/scaling_max_freq" || return 1
+    printf '%s\n' "$target" > "$POLICY/scaling_min_freq" || return 1
+    printf '%s\n' performance > "$POLICY/scaling_governor" || return 1
+    read -r governor < "$POLICY/scaling_governor" || return 1
+    [ "$(read_number "$POLICY/scaling_min_freq")" = "$target" ] &&
+        [ "$(read_number "$POLICY/scaling_max_freq")" = "$target" ] && [ "$governor" = performance ]
+}
+
+check_guard() {
+    ERROR=
+    supported "$1" || { ERROR=unsupported_frequency; return 1; }
+    [ "$1" = 1000000 ] && return 0
+    persistent_storage || { ERROR=storage_unavailable; return 1; }
+    watchdog_ready || { ERROR=watchdog_unavailable; return 1; }
+}
+
+status_json() {
+    load_state
+    local cur max min guard= ready=false list= sep= n phase
+    cur=$(read_number "$POLICY/scaling_cur_freq")
+    max=$(read_number "$POLICY/scaling_max_freq")
+    min=$(read_number "$POLICY/scaling_min_freq")
+    for n in 1000000 1100000 1200000 1300000 1400000; do
+        if supported "$n"; then list="$list$sep$n"; sep=,; fi
+    done
+    if ! persistent_storage; then guard=storage_unavailable
+    elif ! watchdog_ready; then guard=watchdog_unavailable
+    else ready=true; fi
+    phase=unknown
+    if [ "$max" = 1000000 ] && [ "$min" = 1000000 ]; then phase=safe
+    elif [ "$armed" != - ] && [ "$max" = "$requested" ] && [ "$min" = "$requested" ]; then phase=active; fi
+    printf '{"requested_khz":%s,"current_khz":%s,"min_khz":%s,"max_khz":%s,"supported_khz":[%s],"guard_ready":%s,"guard_error":"%s","armed":%s,"reason":"%s","phase":"%s"}' \
+        "$requested" "$cur" "$min" "$max" "$list" "$ready" "$guard" "$([ "$armed" = - ] && printf false || printf true)" "$reason" "$phase"
+}
+
+reply() {
+    printf '{"ok":%s,"error":"%s","status":' "$1" "$ERROR"
+    status_json
+    printf '}\n'
+}
+
+restore_safe() {
+    if ! apply_clock 1000000; then
+        ERROR=restore_failed
+        return 1
+    fi
+    requested=1000000; armed=-; reason="$1"
+    save_state || { ERROR=storage_unavailable; return 1; }
+}
+
+select_clock() {
+    local target="$1" boot
+    valid_frequency "$target" || { ERROR=invalid_frequency; return 1; }
+    check_guard "$target" || return 1
+    load_state
+    if [ "$target" = 1000000 ]; then restore_safe selected; return; fi
+    read -r boot < "$BOOT_ID" || { ERROR=boot_id_unavailable; return 1; }
+    [ -n "$boot" ] || { ERROR=boot_id_unavailable; return 1; }
+    requested="$target"; armed="$boot"; reason=selected
+    save_state || { ERROR=storage_unavailable; return 1; }
+    if ! apply_clock "$target"; then
+        restore_safe apply_failed || return 1
+        ERROR=apply_failed
+        return 1
+    fi
+}
+
+boot_clock() {
+    local desired old_armed old_reason
+    load_state
+    desired="$requested"; old_armed="$armed"; old_reason="$reason"
+    apply_clock 1000000 || { ERROR=restore_failed; return 1; }
+    if [ "$old_armed" != - ]; then
+        requested=1000000; armed=-; reason=unclean_restart
+        save_state || { ERROR=storage_unavailable; return 1; }
+        return 0
+    fi
+    [ "$desired" != 1000000 ] || return 0
+    if ! check_guard "$desired"; then
+        old_reason="$ERROR"
+        restore_safe "$old_reason"
+        return
+    fi
+    select_clock "$desired"
+}
+
+stop_clock() {
+    load_state
+    # A clean shutdown keeps the selection, but only clears the crash marker after downclocking.
+    apply_clock 1000000 || { ERROR=restore_failed; return 1; }
+    armed=-
+    save_state || { ERROR=storage_unavailable; return 1; }
+}
+
+case "${1:-}" in
+    status) status_json; printf '\n'; exit 0 ;;
+    set|boot|stop) ;;
+    *) printf '%s\n' 'Usage: sr7410-cpu status | set <khz> | boot | stop' >&2; exit 2 ;;
+esac
+
+mkdir -p /var/lock || exit 1
+exec 9> "$LOCK" || exit 1
+if ! flock -n 9; then ERROR=busy; reply false; exit 1; fi
+rc=0
+case "$1" in
+    set) [ "$#" = 2 ] && select_clock "$2" || rc=1 ;;
+    boot) boot_clock || rc=1 ;;
+    stop) stop_clock || rc=1 ;;
+esac
+if [ "$rc" = 0 ]; then reply true; else reply false; fi
+exit "$rc"

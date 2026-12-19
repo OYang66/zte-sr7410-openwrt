@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -e
+
+TARGET=/etc/init.d/sr7410-irq-balance
+if [ -f "/rom$TARGET" ] && ! cmp -s "/rom$TARGET" "$TARGET"; then
+    cp -p "/rom$TARGET" "$TARGET"
+fi
+[ -f "$TARGET" ] || exit 0
+chmod 0755 "$TARGET"
+"$TARGET" enable
+exit 0

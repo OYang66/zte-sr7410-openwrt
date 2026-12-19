@@ -1,0 +1,19 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const sourcePath = path.join(__dirname, '../files/www/luci-static/resources/view/system/sr7410-cpu.js');
+const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SR7410 CPU 超频回归预览</title>
+<style>body{font:15px system-ui,sans-serif;margin:24px;color:#242424;background:#f4f5f6;line-height:1.65}main{max-width:900px;margin:auto}h1{font-size:22px}h2{font-size:24px}h3{font-size:17px}.cbi-section{padding:24px;background:#fff;border:1px solid #ccd0d4}.warning{color:#a1272d}p{max-width:76ch}.cbi-value{display:flex;align-items:center;gap:24px;margin:24px 0}.cbi-value-title{min-width:90px}select,.btn{font:inherit;padding:8px 14px;border:1px solid #a7acb1;background:white;color:inherit}.cbi-button-apply{background:#176ab5;color:white;border-color:#176ab5}.cbi-page-actions{text-align:right;margin-top:24px}button:disabled{opacity:.5}input{accent-color:#176ab5}:focus-visible{outline:3px solid #176ab5;outline-offset:3px}#notifications p{padding:12px;border-left:4px solid #176ab5;background:white}#notifications .error{border-color:#a1272d}@media(max-width:600px){body{margin:12px}.cbi-section{padding:16px}.cbi-value{gap:12px;flex-wrap:wrap}}</style>
+<main><h1>CPU 超频回归预览</h1><p>执行项目真实页面代码，使用模拟 RPC。不会连接或更改路由器。</p>
+<label>模拟条件：<select id="fixture"><option value="actual">当前实机条件（最高 1.0 GHz、看门狗离线）</option><option value="ready">五档与保护就绪</option><option value="rollback">异常重启已回退</option><option value="failure">写入失败</option><option value="unknown">后端不可用</option></select></label><div id="notifications"></div><div id="app"></div></main>
+<script>
+const _=s=>s;
+function E(tag,attrs,children){const el=document.createElement(tag);for(const [k,v]of Object.entries(attrs||{})){if(v==null)continue;if(k==='click')el.addEventListener('click',v);else el.setAttribute(k,v)}for(const c of [children].flat(Infinity)){if(c!=null)el.append(c)}return el}
+let state,fixture;
+const base={requested_khz:1000000,current_khz:1000000,max_khz:1000000,min_khz:1000000,phase:'safe',reason:'default',guard_ready:true,supported_khz:[1000000,1100000,1200000,1300000,1400000]};
+const rpc={declare:({method})=>(frequency,confirm)=>new Promise(resolve=>setTimeout(()=>{if(method==='status')return resolve({...state});if(fixture==='failure')return resolve({ok:false,error:'apply_failed'});if(frequency>1000000&&(!confirm||!state.guard_ready||!state.supported_khz.includes(frequency)))return resolve({ok:false,error:'watchdog_unavailable'});state={...state,requested_khz:frequency,current_khz:frequency,max_khz:frequency,min_khz:frequency,phase:frequency>1000000?'active':'safe',reason:'selected',armed:frequency>1000000};resolve({ok:true,status:{...state}})},150))};
+const ui={addNotification:(_,el,level)=>{el.className=level;document.querySelector('#notifications').append(el)}};
+const view={extend:v=>v};
+fetch('/view.js').then(r=>r.text()).then(code=>{const page=new Function('E','_','view','rpc','ui',code)(E,_,view,rpc,ui);function render(){fixture=document.querySelector('#fixture').value;state=fixture==='unknown'?{}:{...base};if(fixture==='actual')state={...state,supported_khz:[1000000],guard_ready:false,guard_error:'watchdog_unavailable'};if(fixture==='rollback')state.reason='unclean_restart';document.querySelector('#notifications').replaceChildren();document.querySelector('#app').replaceChildren(page.render(state))}document.querySelector('#fixture').addEventListener('change',render);render()});
+</script>`;
+http.createServer((req,res)=>{res.setHeader('Cache-Control','no-store');if(req.url==='/view.js'){res.setHeader('Content-Type','text/javascript; charset=utf-8');res.end(fs.readFileSync(sourcePath,'utf8'))}else{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html)}}).listen(8841,'127.0.0.1',()=>console.log('CPU regression preview ready at http://127.0.0.1:8841 (mock RPC only)'));

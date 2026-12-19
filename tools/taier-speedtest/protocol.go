@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,6 +25,7 @@ const (
 )
 
 var ctrlServers = []string{
+	"https://down.cnspeedtest.cn:8043",
 	"https://dlcv2.cnspeedtest.cn:8443",
 	"http://dlc.duoweisoft.com:8096",
 	"http://dlcv2.duoweisoft.com:8088",
@@ -76,9 +78,16 @@ func httpGet(raw string, timeout time.Duration) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	const maxBody = 1 << 20
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return "", err
+	}
+	if len(b) > maxBody {
+		return "", fmt.Errorf("响应超过 %d 字节", maxBody)
 	}
 	return string(b), nil
 }
@@ -104,42 +113,49 @@ func httpPost(raw string, timeout time.Duration) (string, error) {
 	return string(b), nil
 }
 
-func fetchClient() (base string, info ClientInfo, err error) {
-	var last error
-	for _, b := range ctrlServers {
-		body, e := httpGet(b+"/dataServer/getIpLocSP.php", 6*time.Second)
-		if e != nil {
-			last = e
-			continue
-		}
-		parts := strings.Split(strings.TrimSpace(body), "|")
-		if len(parts) == 0 || parts[0] == "" {
-			continue
-		}
-		info.IP = parts[0]
-		if len(parts) > 1 {
-			var loc []string
-			if json.Unmarshal([]byte(parts[1]), &loc) == nil {
-				if len(loc) > 1 {
-					info.Province = loc[1]
-				}
-				if len(loc) > 2 {
-					info.City = loc[2]
-				}
-				if len(loc) > 4 {
-					info.Oper = loc[4]
-				}
+func parseClientInfo(body string) (ClientInfo, error) {
+	parts := strings.Split(strings.TrimSpace(body), "|")
+	if len(parts) < 2 || net.ParseIP(strings.TrimSpace(parts[0])) == nil {
+		return ClientInfo{}, fmt.Errorf("调度响应缺少有效出口 IP")
+	}
+	var loc []string
+	if err := json.Unmarshal([]byte(parts[1]), &loc); err != nil || len(loc) < 3 {
+		return ClientInfo{}, fmt.Errorf("调度响应地区格式无效")
+	}
+	info := ClientInfo{
+		IP:       strings.TrimSpace(parts[0]),
+		Province: strings.TrimSpace(loc[1]),
+		City:     strings.TrimSpace(loc[2]),
+	}
+	if len(loc) > 4 {
+		info.Oper = strings.TrimSpace(loc[4])
+	}
+	if info.Oper == "" && len(parts) > 3 {
+		info.Oper = strings.TrimSpace(parts[3])
+	}
+	if info.Province == "" || info.Oper == "" {
+		return ClientInfo{}, fmt.Errorf("调度响应缺少地区或运营商")
+	}
+	return info, nil
+}
+
+func fetchClient() (string, ClientInfo, error) {
+	var failures []error
+	for _, base := range ctrlServers {
+		body, err := httpGet(base+"/dataServer/getIpLocSP.php", 6*time.Second)
+		if err == nil {
+			var info ClientInfo
+			info, err = parseClientInfo(body)
+			if err == nil {
+				return base, info, nil
 			}
 		}
-		if info.Oper == "" && len(parts) > 3 {
-			info.Oper = parts[3]
-		}
-		return b, info, nil
+		failures = append(failures, fmt.Errorf("%s: %w", base, err))
 	}
-	if last == nil {
-		last = fmt.Errorf("无法获取出口 IP")
+	if len(failures) == 0 {
+		return "", ClientInfo{}, fmt.Errorf("未配置全球网测调度入口")
 	}
-	return "", ClientInfo{}, last
+	return "", ClientInfo{}, errors.Join(failures...)
 }
 
 func matchServers(base, ip, province, city, oper string, ipv6 bool) ([]Server, error) {

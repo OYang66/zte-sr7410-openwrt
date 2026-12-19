@@ -1,0 +1,7 @@
+{
+	"luci-app-sr7410-cpu": {
+		"description": "Read SR7410 CPU frequency and control guarded runtime overclocking",
+		"read": { "ubus": { "luci.sr7410-cpu": [ "status" ] } },
+		"write": { "ubus": { "luci.sr7410-cpu": [ "set" ] } }
+	}
+}

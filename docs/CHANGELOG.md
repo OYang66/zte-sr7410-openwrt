@@ -1,6 +1,38 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R25 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R26 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258` + RootFS `V5R25`**（2026-12-16）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R26`**（2026-12-19）。
+
+---
+
+## V5R26 CPU 五档超频合入验收、AdBlock Fast 与网络测速深度优化（2026-12-19）
+
+- **CPU 五档超频控制 + 硬件看门狗护栏正式合入并完成实机完整验收**：
+  - `V5R26` 内核保留原 Foresee `#2258` 稳定 Linux `Image`（零内核模块 ABI 改动），正式启用 [sr7410-overclock.dts](../dts/sr7410-overclock.dts) 设备树：**开机默认始终以安全的 `1.0 GHz` 启动**，启用硬件 `watchdog0`（30s 超时）并在 LuCI「系统 → CPU 超频」开放 `1.0 / 1.1 / 1.2 / 1.3 / 1.4 GHz` 按需选择（受 `/etc/sr7410-cpu/state` 异常重启自动回退保护；因主板 PWM `vcc0v8_a53` 上限为 `0.881 V` 及驱动 PLL 查表限制，最高支持 `1.4 GHz`，不支持 `2 GHz`）；
+  - **7B4 实机实测数据**：`256 MiB` 单线程 SHA-256 由 `10.29 s`（`1.0 GHz`）缩短至 `7.39 s`（`1.4 GHz`，提速 `+39.2%`）；路由器本机全球网测下行由 `824.60 Mbps` 升至 **`1016.06 Mbps`**（峰值 `1060.89 Mbps`）；终端直测下行 **`1344.48 Mbps`**、延迟 `6 ms`；`1.4 GHz` 下连续 `66 s` 双核 100% 满载烤机无死机/重启，最高温 **`47.9 °C`**。
+- **AdBlock Fast DNS 去广告 + OpenClash / Google Play / GitHub 链路优化**：
+  - 新增并默认配置 [adblock-fast](../files/etc/config/adblock-fast)（`anti-AD` + `AdAway` + `Yoyo`，`compressed_cache=1` 不膨胀 `/overlay`，每日 `04:00` 自动更新，内置 Google Play CDN 与国内测速域名白名单）；
+  - 新增 [SR7410_Optimize](../files/etc/openclash/overwrite/SR7410_Optimize)、[openclash_custom_overwrite.sh](../files/etc/openclash/custom/openclash_custom_overwrite.sh) 与 [99-z-sr7410-netopt-v26](../files/etc/uci-defaults/99-z-sr7410-netopt-v26)，修复 UTF-8 策略组名兼容、自动将国内测速域名直连分流、优化 Google Play 与移动端 GitHub 访问链路。
+- **测速提示完善、Wi-Fi 160MHz 默认与服务异步状态确认修复**：
+  - [sr7410-speedtest.js](../files/www/luci-static/resources/view/network/sr7410-speedtest.js) 增加「路由器本机 CPU 收发不走 NPU 硬件卸载」的明确提示；`taier-speedtest` 增加调度入口 `https://down.cnspeedtest.cn:8043` 与响应校验；
+  - `files/etc/config/wireless` 5G 默认改为 `channel '36'` / `EHT160` 并为双频设置 `wpa_group_rekey '86400'`；[sr7410-irq-balance](../files/etc/init.d/sr7410-irq-balance) 优化 `zx279133-idm-local` 亲和力；[sr7410_extra](../files/usr/share/rpcd/ucode/sr7410_extra) 修复 Homebox/iperf3 服务状态异步收敛。
+- **⚠️ 插件使用提示**：去广告（AdBlock Fast）、OpenClash 以及其他自行安装的插件均可能占用额外 CPU/内存或介入 DNS/转发路径，**可能影响网速上限、网络延迟或部分站点/应用稳定性**，请根据个人需要自行判断取舍。
+
+---
+
+## 超频内核设备树与 RAM 测试 FIT（2026-12-19，早期离线阶段存档）
+
+- 新增 `sr7410-overclock.dts`，恢复 1.1～1.4 GHz 工作点与历史电压参数，保持 1.0 GHz 默认/挂起频率，启用 watchdog0、30 秒超时；稳定版设备树不变。
+- 已核实时钟驱动原有高频 PLL 支持与实机 userspace 默认 governor；保留原 #2258 Image，生成两机型 RAM-test FIT，只替换设备树及 FDT SHA256，不改变无线/NPU/USB 模块 ABI。
+- 17 项内核/DTB/FIT 测试、真实产物属性/哈希校验通过；原有 74 项 DTC 警告未增加。未重启、未刷入、未实机超频，不提供可直接 Web 升级的固件；详见 [CPU-OVERCLOCK-KERNEL.md](CPU-OVERCLOCK-KERNEL.md)。
+
+---
+
+## CPU 五档控制与异常重启回退（2026-12-19，本地热更新）
+
+- 新增「系统 → CPU 超频」页面、独立只读/写 ACL 和 `luci.sr7410-cpu` 原生 RPC，可显示 1.0、1.1、1.2、1.3、1.4 GHz 五档并读回实际频率。
+- 先以 1.0 GHz 启动；高频前原子落盘异常标记并 sync。异常重启后保存并回退 1.0 GHz，不循环重试；正常关机先降频，再清除标记并保留选择。写入/恢复失败不报告成功。
+- 当前实机仅有最高 1.0 GHz 工作点且硬件看门狗离线，后台禁止启用 1.1～1.4 GHz。已热安装并验证真实 RPC，但未刷入新内核、未实机超频或制造卡死重启。
+- 14 项 CPU UI、59 项计数运行时断言、19 项原生 RPC 断言通过；浏览器预览被平台服务错误阻断。完整机制、证据与局限见 [CPU-OVERCLOCK.md](CPU-OVERCLOCK.md)。本项不改变最新公开完整固件 V5R25 的版本号。
 
 ---
 

@@ -290,24 +290,29 @@ const methods = {
 		args: { enabled: true, port: 'string' },
 		call: function(req) {
 			let port = replace(req.args.port || '3300', /[^0-9]/g, '') || '3300';
+			if (+port < 1 || +port > 65535)
+				return { ok: false, error: '端口必须为 1 ~ 65535 的整数' };
 			let en = req.args.enabled ? '1' : '0';
-			system(`uci set sr7410_speedtest.homebox.enabled='${en}'; uci set sr7410_speedtest.homebox.port='${port}'; uci commit sr7410_speedtest`);
-			if (en == '1')
-				system(`/etc/init.d/homebox enable; /etc/init.d/homebox restart`);
-			else
-				system(`/etc/init.d/homebox stop; /etc/init.d/homebox disable`);
-			return { ok: true };
+			let cmd = (en == '1')
+				? `uci set sr7410_speedtest.homebox.enabled='1' && uci set sr7410_speedtest.homebox.port='${port}' && uci commit sr7410_speedtest && chmod 0755 /etc/init.d/homebox 2>/dev/null; /etc/init.d/homebox enable && /etc/init.d/homebox restart`
+				: `uci set sr7410_speedtest.homebox.enabled='0' && uci set sr7410_speedtest.homebox.port='${port}' && uci commit sr7410_speedtest && /etc/init.d/homebox stop && /etc/init.d/homebox disable`;
+			let result = service_command(cmd);
+			if (result.ok && !wait_service_state('homebox', !!req.args.enabled))
+				return { ok: false, error: 'Homebox 配置命令已执行，但服务状态尚未确认' };
+			return result;
 		}
 	},
 
 	set_iperf3: {
 		args: { enabled: true },
 		call: function(req) {
-			if (req.args.enabled)
-				system(`killall iperf3 2>/dev/null; iperf3 -s -D`);
-			else
-				system(`killall iperf3 2>/dev/null || true`);
-			return { ok: true };
+			let cmd = req.args.enabled
+				? 'killall iperf3 2>/dev/null; iperf3 -s -D'
+				: 'killall iperf3 2>/dev/null || true';
+			let result = service_command(cmd);
+			if (result.ok && !wait_service_state('iperf3', !!req.args.enabled))
+				return { ok: false, error: 'iperf3 状态尚未确认' };
+			return result;
 		}
 	},
 

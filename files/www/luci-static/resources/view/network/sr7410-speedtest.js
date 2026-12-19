@@ -114,9 +114,15 @@ return view.extend({
 				]),
 				E('div', { 'style': 'display:flex;gap:12px;margin-top:12px;flex-wrap:wrap;' }, [
 					E('button', { 'class': 'btn', 'style': btnStyle, 'click': function() {
-						callSetHb(tgHb.input.checked, port).then(function() {
+						callSetHb(tgHb.input.checked, port).then(function(res) {
+							if (!res || res.ok === false) {
+								ui.addNotification(null, E('p', {}, _('保存失败：') + ((res && res.error) || _('无法修改 Homebox 服务状态。'))), 'error');
+								return;
+							}
 							ui.addNotification(null, E('p', {}, _('Homebox 状态已更新。')), 'info');
 							setTimeout(function() { location.reload(); }, 1000);
+						}).catch(function(err) {
+							ui.addNotification(null, E('p', {}, _('保存失败：') + (err && err.message ? err.message : String(err))), 'error');
 						});
 					} }, _('保存开关')),
 					E('a', { 'class': 'btn cbi-button-positive', 'href': hbUrl, 'target': '_blank', 'style': 'line-height:34px;border-radius:18px;padding:0 18px;' }, _('打开 Homebox 局域网测速页 ↗'))
@@ -125,6 +131,8 @@ return view.extend({
 
 			E('div', { 'class': 'cbi-section', 'style': 'padding:18px 22px;margin-top:16px;' }, [
 				E('h3', { 'style': 'margin-top:0;' }, _('② 外网宽带满速测速（中国信通院 · 全球网测，自动选择本省最近节点）')),
+				E('p', { 'style': 'margin:4px 0 10px;padding:8px 12px;border-left:3px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:4px;font-size:13px;line-height:1.6;' },
+					_('提示：本机测速由路由器 CPU 收发数据，不走转发流量的 NPU 硬件卸载；只有测速期间的 CPU 采样才能确认是否达到算力上限。对比原厂时请保持相同终端、节点和接入方式。要验证 1100 Mbps，请使用协商到 2.5G 的 WAN 和 LAN1，或支持 160MHz 的高速无线终端；千兆网卡和 LAN2～LAN4 无法验证超过 1000 Mbps 的吞吐。')),
 				logPre,
 				E('div', { 'style': 'display:flex;gap:12px;margin-top:10px;' }, [
 					btnWan
@@ -138,9 +146,15 @@ return view.extend({
 				]),
 				E('div', { 'style': 'margin-top:10px;' }, [
 					E('button', { 'class': 'btn', 'style': btnStyle, 'click': function() {
-						callSetIperf(tgIp.input.checked).then(function() {
+						callSetIperf(tgIp.input.checked).then(function(res) {
+							if (!res || res.ok === false) {
+								ui.addNotification(null, E('p', {}, _('保存失败：') + ((res && res.error) || _('无法修改 iperf3 状态。'))), 'error');
+								return;
+							}
 							ui.addNotification(null, E('p', {}, _('iperf3 服务端状态已更新。')), 'info');
 							setTimeout(function() { location.reload(); }, 800);
+						}).catch(function(err) {
+							ui.addNotification(null, E('p', {}, _('保存失败：') + (err && err.message ? err.message : String(err))), 'error');
 						});
 					} }, _('保存开关'))
 				])

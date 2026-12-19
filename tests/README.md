@@ -10,6 +10,7 @@
 node --test tests/test_*.cjs
 ```
 
+- `test_cpu_ui.cjs`（14 项）：CPU 五档选择、硬件条件门禁、风险确认、真实状态刷新、防重入与只读 ACL。
 - `test_mesh_ui.cjs`（60 项）：ZTE EasyMesh 中文 SSID、实际型号展示、陈旧/离线节点门禁、子路由指示灯状态新鲜度与真实经过时间验证。
 - `test_ui_optimization.cjs`（27 项）：Wi-Fi 高级特性、满速测速、首页硬件诊断延后加载与 Mesh 降级回归。
 - `test_usb_ui.cjs`（21 项）：USB 设备列表、任务提交/轮询/超时锁、Samba/FTP 错误传播与动态 LAN 地址回显。
@@ -18,6 +19,8 @@ node --test tests/test_*.cjs
 
 ## 2. 后端运行时 / RPC / C 编解码测试
 
+- `test_cpu_kernel.py`（17 项）：高频工作点、电压/安全启动频率、硬件看门狗、非 CPU 属性与分区不变、FIT 内核数据保留及 FDT SHA256 更新。
+- `test_cpu_runtime.sh`、`test_cpu_rpc.sh`：CPU 标记落盘先于升频、四档异常启动回退、正常停止保留选择、恢复失败不撤标、硬件看门狗/持久存储门禁、原生 RPC 白名单。需 Linux/OpenWrt 的 flock/jsonfilter/ucode；参数分别为 helper 文件路径、源码 files 目录。测试只操作临时文件，不访问真实 CPU sysfs。
 - `test_mesh_runtime.py`、`test_mesh_rpc.py`、`test_status_led.py`、`test_mesh_utf8.py`：Mesh 初始化/回程/中文校验/RPC 与从节点 LAN 状态灯回归。
 - `test_nat_runtime.sh`、`test_nat_rpc.sh`：Fullcone NAT 启动隔离、多 WAN 拦截、光猫管理口（`defaultroute='0'`）放行、fw4 管道错误传播与有界锁回归。
 - `test_usb_runtime.sh`、`test_usb_rpc.sh`、`test_usb_bootstrap.sh`：USB 挂载/卸载锁（含 `/var -> /tmp` 软链规范化）、`vfat` UTF-8 选项、共享服务配置与 S18 恢复迁移回归。
@@ -27,5 +30,6 @@ node --test tests/test_*.cjs
 
 ## 3. 本地预览与打包校验
 
+- `cpu_preview_server.cjs`：CPU 页面真实代码与模拟 RPC，包含当前硬件条件、保护就绪、异常回退、写入失败与未知状态。
 - `nat_preview_server.cjs` / `usb_preview_server.cjs`：纯本地模拟 RPC 预览页，不连接真实路由器。
 - `scripts/apply_overlay.sh` & `scripts/repack_optimized_rootfs.sh`：RootFS 叠加权限/语法门禁、隐私脱敏断言与 ELF/`vermagic` 校验。

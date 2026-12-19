@@ -1,0 +1,78 @@
+{
+  "version": "V5R26",
+  "profiles": [
+    "6B3",
+    "7B4"
+  ],
+  "kernel_build_label": 2258,
+  "kernel_baseline": "final-release/v5r17-foresee-fix (2026-12-13) + sr7410-overclock dtb (1.0GHz safe default / 1.1-1.4GHz opt-in / watchdog0 30s)",
+  "firmware_flashing_performed": false,
+  "git_commit_created": false,
+  "git_pushed": false,
+  "web_keep_overlay": true,
+  "wireless_mac_policy": "per-device permanent Ethernet MAC + radio; persistent random fallback",
+  "dns_policy": "WAN peer DNS; dnsmasq resolver auto file; sr7410.lan follows LAN interface",
+  "dhcp_policy": "no fixed IPv4 router/DNS options; default router and DNS are local LAN address",
+  "files": {
+    "B-root-V5R26.bin": {
+      "size": 53739520,
+      "sha256": "be7c6e38027ef27ea181993af9f1196bd6fda251853044476d0e0b6d52e5c1f2"
+    },
+    "B-kernel-V5R26-6B3.bin": {
+      "size": 5373952,
+      "sha256": "b383a505ab80d3e75ad95a653b4baf7d8210dd78e8eee6c377d1e782ecdf3983"
+    },
+    "B-header-V5R26-6B3.bin": {
+      "size": 131072,
+      "sha256": "2e597b09cd2f9445538fbdd054834fc7d7761eb7ca9813f98574e478c71d9cba"
+    },
+    "SR7410-WEB-6B3-V5R26.bin": {
+      "size": 59244624,
+      "sha256": "5aae6c7b8fd1a2f949d244cb4c2cd0f0d16612fc54719371034d4cfa9a4fc4a6"
+    },
+    "B-kernel-V5R26-7B4.bin": {
+      "size": 5636096,
+      "sha256": "6a4bd2941e7390991b01c80cdeaeb0a082e7ef5ffb763ab11a4be47e3d57792a"
+    },
+    "B-header-V5R26-7B4.bin": {
+      "size": 131072,
+      "sha256": "bc8459f83ee58f346c546a09e3eda48c82908a7cabb4bee177eec9013173fd5c"
+    },
+    "SR7410-WEB-7B4-V5R26.bin": {
+      "size": 59506768,
+      "sha256": "aa93bc7ccbdc211d7d8863f50716c6d4db02ee155a7ecc70b79385e79629c5e5"
+    }
+  },
+  "validation": [
+    {
+      "ok": true,
+      "profile": "6B3",
+      "header_serial": 19,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "foresee_kernel_image_unchanged": true,
+      "overclock_dtb_included": true,
+      "kernel_image_sha256": "f3c782e420c901e637898af5ec15309c3156b6635a47deb2e04f261433121e08",
+      "kernel_sha256": "b383a505ab80d3e75ad95a653b4baf7d8210dd78e8eee6c377d1e782ecdf3983",
+      "rootfs_sha256": "be7c6e38027ef27ea181993af9f1196bd6fda251853044476d0e0b6d52e5c1f2",
+      "header_sha256": "2e597b09cd2f9445538fbdd054834fc7d7761eb7ca9813f98574e478c71d9cba",
+      "rootfs_size": 53739520
+    },
+    {
+      "ok": true,
+      "profile": "7B4",
+      "header_serial": 19,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "foresee_kernel_image_unchanged": true,
+      "overclock_dtb_included": true,
+      "kernel_image_sha256": "f3c782e420c901e637898af5ec15309c3156b6635a47deb2e04f261433121e08",
+      "kernel_sha256": "6a4bd2941e7390991b01c80cdeaeb0a082e7ef5ffb763ab11a4be47e3d57792a",
+      "rootfs_sha256": "be7c6e38027ef27ea181993af9f1196bd6fda251853044476d0e0b6d52e5c1f2",
+      "header_sha256": "bc8459f83ee58f346c546a09e3eda48c82908a7cabb4bee177eec9013173fd5c",
+      "rootfs_size": 53739520
+    }
+  ]
+}

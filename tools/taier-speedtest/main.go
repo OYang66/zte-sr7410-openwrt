@@ -83,6 +83,7 @@ func main() {
 		fmt.Printf("错误: 无法连接全球网测调度服务器: %v\n", err)
 		os.Exit(1)
 	}
+	fmt.Printf("  调度入口: %s\n", base)
 	prov := strings.TrimSpace(info.Province)
 	city := strings.TrimSpace(info.City)
 	oper := strings.TrimSpace(info.Oper)

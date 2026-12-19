@@ -1,0 +1,39 @@
+'use strict';
+
+import { popen } from 'fs';
+
+function run_cpu(args) {
+	let fd = popen('/usr/sbin/sr7410-cpu ' + args + ' 2>/dev/null', 'r');
+	if (!fd)
+		return { ok: false, error: 'backend_unavailable' };
+	let out = fd.read('all') || '';
+	let rc = fd.close();
+	try {
+		let data = json(out);
+		if (type(data) == 'object') {
+			if (rc && data.ok !== false)
+				return { ok: false, error: 'backend_failed' };
+			return data;
+		}
+	} catch (e) {}
+	return { ok: false, error: 'backend_invalid_response' };
+}
+
+return {
+	'luci.sr7410-cpu': {
+		status: {
+			call: function() { return run_cpu('status'); }
+		},
+		set: {
+			args: { frequency: 0, confirm: false },
+			call: function(req) {
+				let frequency = req.args.frequency;
+				if (index([1000000, 1100000, 1200000, 1300000, 1400000], frequency) < 0)
+					return { ok: false, error: 'invalid_frequency' };
+				if (frequency > 1000000 && req.args.confirm !== true)
+					return { ok: false, error: 'confirmation_required' };
+				return run_cpu('set ' + frequency);
+			}
+		}
+	}
+};
