@@ -50,16 +50,27 @@ platform_do_upgrade() {
 	fi
 
 	# Ensure /dev/mtdN node exists in RAMFS for newly registered b_firmware
-	local bfw_idx
+	local bfw_idx ov_idx
 	bfw_idx="$(awk -F: '/"b_firmware"/ { sub(/^mtd/, "", $1); print $1; exit }' /proc/mtd)"
 	if [ -n "$bfw_idx" ] && [ ! -e "/dev/mtd$bfw_idx" ]; then
 		mknod "/dev/mtd$bfw_idx" c 90 "$((bfw_idx * 2))" 2>/dev/null || true
+	fi
+	# Ensure /dev/mtdblockN node exists in RAMFS for rootfs_data JFFS2 staging
+	ov_idx="$(awk -F: '/"rootfs_data"/ { sub(/^mtd/, "", $1); print $1; exit }' /proc/mtd)"
+	if [ -n "$ov_idx" ] && [ ! -e "/dev/mtdblock$ov_idx" ]; then
+		mknod "/dev/mtdblock$ov_idx" b 31 "$ov_idx" 2>/dev/null || true
 	fi
 
 	# In OpenWrt procd stage2, SAVE_CONFIG is not propagated into the RAMFS
 	# environment; UPGRADE_BACKUP is set and points to /tmp/sysupgrade.tgz iff
 	# sysupgrade was invoked to keep configuration (without -n).
-	if [ -n "${UPGRADE_BACKUP:-}" ] && [ -f "$UPGRADE_BACKUP" ]; then
+	if [ -n "${UPGRADE_BACKUP:-}" ]; then
+		if [ ! -s "$UPGRADE_BACKUP" ]; then
+			v "ERROR: UPGRADE_BACKUP ($UPGRADE_BACKUP) is missing or empty; aborting keep-config upgrade"
+			rmmod sr7410_bfw 2>/dev/null || true
+			return 1
+		fi
+		v "SR7410 keep-config backup detected: $UPGRADE_BACKUP ($(wc -c < "$UPGRADE_BACKUP" 2>/dev/null || echo 0) bytes)"
 		/usr/sbin/sr7410-webflash flash "$img" --keep-config --backup "$UPGRADE_BACKUP" || rc=$?
 	else
 		/usr/sbin/sr7410-webflash flash "$img" --wipe-config || rc=$?

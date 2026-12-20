@@ -67,7 +67,7 @@ for ko_name in (
     'exfat.ko', 'fat.ko', 'ksmbd.ko', 'nft_fullcone.ko',
     'nls_cp437.ko', 'nls_cp936.ko', 'nls_iso8859-1.ko',
     'nls_ucs2_utils.ko', 'nls_utf8.ko', 'ntfs3.ko', 'vfat.ko',
-    'sr7410_bfw.ko',
+    'sr7410_bfw.ko', 'sr7410_uboot_env.ko',
 ):
     ko = root/'lib/modules/6.18.38+'/ko_name
     assert ko.is_file() and (ko.stat().st_mode & 0o777) == 0o644, f'Missing or bad mode on kmod: {ko_name}'
@@ -102,13 +102,13 @@ assert data[:4] == b'hsqs'
 assert struct.unpack_from('<I', data, 12)[0] == 524288
 padded = data + b'\xff' * (-len(data) % 0x20000)
 assert len(padded) <= 0x3540000
-(work/'B-root-V5R26.bin').write_bytes(padded)
+(work/'B-root-V5R27.bin').write_bytes(padded)
 manifest = {'rootfs_size':len(padded),'rootfs_sha256':hashlib.sha256(padded).hexdigest(),
             'squashfs_size':len(data),'squashfs_block_size':524288,'compression':'xz',
-            'profiles':['6B3','7B4'],'version':'V5R26','kernel_build':2258,'privacy_checked':True}
+            'profiles':['6B3','7B4'],'version':'V5R27','kernel_build':2258,'privacy_checked':True}
 (work/'root-build.json').write_text(json.dumps(manifest,indent=2))
 print(json.dumps(manifest))
 PY
 printf 'ROOT_BUILD_OK\n' >"$WORK/complete"
 chmod 0755 "$WORK"
-chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R26.bin,complete}
+chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R27.bin,complete}

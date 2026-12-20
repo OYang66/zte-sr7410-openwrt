@@ -1,6 +1,20 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R26 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R27 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R26`**（2026-12-19）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R27`**（2026-12-20）。
+
+---
+
+## V5R27 无损切回原厂（保留不死 U-Boot）、保留配置升级修复与 5GHz 高吞吐防回退红线（2026-12-20）
+
+- **支持「切回原厂 A 槽并保留不死 Web U-Boot」无损双系统切换**：
+  - 新增受保护内核围栏模块 [sr7410_uboot_env.c](../src/webflash/sr7410_uboot_env.c)（`sr7410_uboot_env.ko`）：仅在校验 `bootloader` 与 `b_header` 同一 SPI-NAND 主设备与擦除几何后，按需瞬态暴露 `[0x00080000, 0x000a0000)` 单个 128 KiB `u-boot-env` 分区，**SPL（`[0..0x40000)`）、保留保护块、射频校准及 B 槽 1.5 MiB 不死 Web U-Boot 前缀全程物理隔离**；
+  - 扩展 [sr7410_webflash.c](../src/webflash/sr7410_webflash.c) 新增 `boot-target get / set <stock|openwrt>`（IEEE CRC32 校验、回读比对与失败自动回滚）；
+  - 重构 [sr7410-switch-stock](../files/usr/sbin/sr7410-switch-stock)、[sr7410_system](../files/usr/share/rpcd/ucode/sr7410_system) 与 LuCI 页面 [switch-stock.js](../files/www/luci-static/resources/view/system/switch-stock.js)：默认提供「切回原厂（保留不死 Web U-Boot · 推荐）」，通过写入 `sr7410_boot=stock` 直接进入原厂 A 槽且不擦除 `b_header`（通电按住 Reset 键仍可进入 `http://192.168.5.1/` 切回 ImmortalWrt）；同时独立保留「彻底卸载不死 Web U-Boot（擦除 `b_header` 恢复纯原厂）」危险入口。
+- **修复「保留本机配置」固件升级（`libfstools` `fstools-shared-overlay` 兼容）与 OTA 刷写失败可观测性**：
+  - 修复 [sr7410_webflash.c](../src/webflash/sr7410_webflash.c) `stage_overlay_dir()` 与 `mount_jffs2_rw()`：将备份 `sysupgrade.tgz` 暂存于 `.owrt/sysupgrade.tgz`（而非 `.owrt/upper/sysupgrade.tgz`），同步更新新 SquashFS 96 字节 `.owrt/.rom_id` 与 `.owrt/.fs_state -> 2`（防止首启触发 `zte-overlay-rescue` 清空 `.owrt` 或 `overlay_delete` 删掉白名单），清理残留 `etc/config/fstab` / `upper`，并对旧版默认初始化脚本写入 overlay whiteout；`mount_jffs2_rw()` 增加 `EBUSY` 场景 `MS_RDONLY -> MS_REMOUNT` 回退；
+  - [platform.sh](../files/lib/upgrade/platform.sh) 在 RAMFS 中补全 `/dev/mtdblockN` 节点并在 `UPGRADE_BACKUP` 为空/缺失时中止刷写；[sr7410-extra](../files/lib/upgrade/keep.d/sr7410-extra) 补充保留 `/etc/sysupgrade.conf`；[sr7410-ota](../files/usr/sbin/sr7410-ota) 新增 `_worker_flash` 捕获 `sysupgrade` 进入 `stage2` 前的错误并写入状态文件。
+- **5GHz Wi-Fi 1405 Mbps 黄金基线与防负优化红线归档**：
+  - 新增 [WIFI-THROUGHPUT-GUARDRAILS.md](WIFI-THROUGHPUT-GUARDRAILS.md)，固化 `packet_steering='2'`、`steering_flows='2048'`、`sr7410-irq-balance` 双核隔离与默认 `mq + fq_codel 5ms` 基线，严防重复引入单核 RPS/IRQ/GRO 负优化。
 
 ---
 

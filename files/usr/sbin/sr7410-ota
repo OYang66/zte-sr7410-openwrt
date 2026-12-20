@@ -529,13 +529,28 @@ cmd_flash() {
 	write_state "flashing" "staged" "" "firmware.bin" 0 0 "$staged_sha" "" "" "" "$PKG" ""
 	logger -t sr7410-ota "Starting safe B-slot sysupgrade (keep_config=$keep sha256=$staged_sha)"
 
-	if [ "$keep" = "0" ]; then
-		sh -c "sleep 2; /sbin/sysupgrade -n '$PKG'" </dev/null >/dev/null 2>&1 &
-	else
-		sh -c "sleep 2; /sbin/sysupgrade '$PKG'" </dev/null >/dev/null 2>&1 &
-	fi
+	"$0" _worker_flash "$keep" "$staged_sha" </dev/null >/dev/null 2>&1 &
 
 	printf '{"ok":true,"flashing":true,"keep_config":%s,"message":"固件校验通过，已进入 RAMFS 安全刷写流程（全程不触碰不死 U-Boot），约 90 秒后自动重启。"}\n' "$( [ "$keep" = "0" ] && echo false || echo true )"
+}
+
+worker_flash() {
+	local keep="$1" staged_sha="$2"
+	local slog="$RUN/sysupgrade.log"
+	local rc=0
+	sleep 2
+	if [ "$keep" = "0" ]; then
+		/sbin/sysupgrade -n "$PKG" >"$slog" 2>&1 || rc=$?
+	else
+		/sbin/sysupgrade "$PKG" >"$slog" 2>&1 || rc=$?
+	fi
+	if [ "$rc" -ne 0 ]; then
+		local serr
+		serr="$(tail -n 5 "$slog" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"
+		logger -t sr7410-ota "sysupgrade failed before stage2 (rc=$rc): $serr"
+		write_state "error" "staged" "" "firmware.bin" 0 0 "$staged_sha" "" "" "" "$PKG" "刷写启动失败 (rc=$rc)：${serr:-请检查系统日志}"
+		return "$rc"
+	fi
 }
 
 case "${1:-status}" in
@@ -544,6 +559,7 @@ case "${1:-status}" in
 	check) cmd_check ;;
 	download) shift; cmd_download "${1:-}" "${2:-0}" "${3:-}" "${4:-}" ;;
 	_worker_download) shift; worker_download "$1" "$2" "$3" "$4" ;;
+	_worker_flash) shift; worker_flash "$1" "$2" ;;
 	verify-local) shift; cmd_verify_local "${1:-}" ;;
 	cancel) cmd_cancel ;;
 	flash) shift; cmd_flash "${1:-1}" ;;

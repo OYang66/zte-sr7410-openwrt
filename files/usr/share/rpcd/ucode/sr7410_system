@@ -40,28 +40,78 @@ function run_ota(args) {
 const methods = {
 	status: {
 		call: function() {
-			let chk = run_cmd('/usr/sbin/sr7410-switch-stock --check 2>&1');
-			let ready = (chk.code === 0 && index(chk.output, 'OK:') === 0);
+			let chk = run_cmd('/usr/sbin/sr7410-switch-stock --check-json 2>/dev/null');
+			let parsed = null;
+			try {
+				parsed = json(chk.output);
+			} catch (e) {}
+			if (type(parsed) == 'object') {
+				return {
+					ready: !!(parsed.keep_uboot_ready || parsed.uninstall_ready),
+					keep_uboot_ready: !!parsed.keep_uboot_ready,
+					keep_uboot_reason: parsed.keep_uboot_reason || '',
+					uninstall_ready: !!parsed.uninstall_ready,
+					uninstall_reason: parsed.uninstall_reason || '',
+					web_uboot_installed: !!parsed.web_uboot_installed,
+					b_header_valid: !!parsed.b_header_valid,
+					env_ok: !!parsed.env_ok,
+					env_crc32: parsed.env_crc32 || '',
+					uboot_env_module_ready: !!parsed.uboot_env_module_ready,
+					boot_target: parsed.boot_target || 'openwrt',
+					detail: parsed.detail || '',
+					kernel: rtxt('/proc/version')
+				};
+			}
+			let fb = run_cmd('/usr/sbin/sr7410-switch-stock --check 2>&1');
+			let ready = (fb.code === 0 && index(fb.output, 'OK:') === 0);
 			return {
 				ready: ready,
-				detail: chk.output,
+				keep_uboot_ready: false,
+				keep_uboot_reason: '状态探测未返回有效 JSON',
+				uninstall_ready: ready,
+				uninstall_reason: ready ? '' : fb.output,
+				web_uboot_installed: false,
+				b_header_valid: false,
+				env_ok: false,
+				env_crc32: '',
+				uboot_env_module_ready: false,
+				boot_target: 'openwrt',
+				detail: fb.output,
 				kernel: rtxt('/proc/version')
 			};
 		}
 	},
 	switch_stock: {
-		call: function() {
-			let chk = run_cmd('/usr/sbin/sr7410-switch-stock --check 2>&1');
-			if (chk.code !== 0) {
+		args: { mode: 'string' },
+		call: function(req) {
+			let mode = (req && req.args && req.args.mode) ? req.args.mode : 'keep_uboot';
+			let flag = '';
+			let msg = '';
+			if (mode == 'keep_uboot') {
+				flag = '--keep-uboot';
+				msg = '已设置 sr7410_boot=stock 并触发重启至原厂 A 系统（不死 Web U-Boot 已保留，通电按住 Reset 仍可进入 192.168.5.1 切回 ImmortalWrt），请等待约 60 秒。';
+			} else if (mode == 'uninstall_uboot') {
+				flag = '--uninstall-uboot';
+				msg = '已擦除 B 槽校验头（b_header）并触发重启至纯原厂 A 系统（不死 Web U-Boot 入口已移除），请等待约 60 秒。';
+			} else {
 				return {
 					ok: false,
-					error: chk.output
+					error: '不支持的切换模式（仅允许 keep_uboot 或 uninstall_uboot）'
 				};
 			}
-			system('sh -c "sleep 1; /usr/sbin/sr7410-switch-stock --confirm" >/dev/null 2>&1 &');
+			let res = run_cmd('/usr/sbin/sr7410-switch-stock ' + flag + ' --no-reboot 2>&1');
+			if (res.code !== 0) {
+				return {
+					ok: false,
+					mode: mode,
+					error: res.output || '切换操作执行失败'
+				};
+			}
+			system('sh -c "sleep 1; /sbin/reboot" >/dev/null 2>&1 &');
 			return {
 				ok: true,
-				message: '已触发擦除 B 槽校验头并重启至原厂 A 系统，请等待约 60 秒后重新连接。'
+				mode: mode,
+				message: msg
 			};
 		}
 	},

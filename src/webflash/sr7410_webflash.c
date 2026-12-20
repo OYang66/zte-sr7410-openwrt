@@ -17,8 +17,10 @@
  */
 
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +63,9 @@ struct mtd_info_user {
 #define EB_SIZE         0x00020000u
 #define LEN_PREFIX      0x00180000u
 #define LEN_HEADER      0x00020000u
+#define UBOOT_ENV_OFF   0x00080000u
+#define UBOOT_ENV_SIZE  0x00020000u
+#define ROM_ID_SIZE     96u
 #define SR74_MAGIC_0    0x34375253u /* "SR74" */
 #define SR74_MAGIC_1    0x31424557u /* "WEB1" */
 #define WEB_HDR_SIZE    80u
@@ -326,6 +331,10 @@ static int read_mtd_flags(const char *mtd_dev, uint32_t *flags_out) {
 }
 
 static const char *identify_uboot_sha256(const char *sha) {
+	if (strcmp(sha, "6bafecb0c7750dc2f2a6f37c9019ce8a91bcbb305fb37addae000b67c1fb0bf4") == 0)
+		return "6B3 不死 Web U-Boot 前缀";
+	if (strcmp(sha, "eea45ee4542bedc5f65d127bcf0783d9cbdd607b55f2bc8480228df15422abf5") == 0)
+		return "7B4 不死 Web U-Boot 前缀";
 	if (strcmp(sha, "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133") == 0)
 		return "原厂 6B3 U-Boot 前缀";
 	if (strcmp(sha, "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69") == 0)
@@ -335,9 +344,88 @@ static const char *identify_uboot_sha256(const char *sha) {
 	return "不死 Web U-Boot / 自定义 B 槽前缀 (CRC32 已校验)";
 }
 
+/* ---------------- U-Boot Environment (0x080000, 128 KiB) ---------------- */
+static int uboot_env_verify(const uint8_t *buf, size_t len) {
+	if (!buf || len != UBOOT_ENV_SIZE) return -1;
+	uint32_t stored = rd_le32(buf);
+	uint32_t calc = crc32_update(0, buf + 4, len - 4);
+	return (stored == calc) ? 0 : -1;
+}
+
+static int uboot_env_get(const uint8_t *buf, size_t len, const char *key, char *val_out, size_t cap) {
+	if (uboot_env_verify(buf, len) != 0 || !key || !key[0]) return -1;
+	size_t klen = strlen(key);
+	size_t pos = 4;
+	while (pos < len && buf[pos] != '\0') {
+		const char *entry = (const char *)(buf + pos);
+		size_t max_rem = len - pos;
+		size_t elen = strnlen(entry, max_rem);
+		if (elen == max_rem) return -1;
+		if (elen > klen && memcmp(entry, key, klen) == 0 && entry[klen] == '=') {
+			if (val_out && cap > 0) {
+				snprintf(val_out, cap, "%s", entry + klen + 1);
+			}
+			return 0;
+		}
+		pos += elen + 1;
+	}
+	return 1; /* key not present */
+}
+
+static int uboot_env_set(uint8_t *buf, size_t len, const char *key, const char *val) {
+	if (uboot_env_verify(buf, len) != 0 || !key || !key[0] || strchr(key, '=') != NULL) return -1;
+	uint8_t *out = (uint8_t *)calloc(1, UBOOT_ENV_SIZE);
+	if (!out) return -1;
+
+	size_t klen = strlen(key);
+	size_t pos = 4;
+	size_t opos = 4;
+	while (pos < len && buf[pos] != '\0') {
+		const char *entry = (const char *)(buf + pos);
+		size_t max_rem = len - pos;
+		size_t elen = strnlen(entry, max_rem);
+		if (elen == max_rem) { free(out); return -1; }
+		if (!(elen > klen && memcmp(entry, key, klen) == 0 && entry[klen] == '=')) {
+			if (opos + elen + 2 > UBOOT_ENV_SIZE) { free(out); return -1; }
+			memcpy(out + opos, entry, elen + 1);
+			opos += elen + 1;
+		}
+		pos += elen + 1;
+	}
+
+	if (val && val[0]) {
+		size_t vlen = strlen(val);
+		if (opos + klen + 1 + vlen + 2 > UBOOT_ENV_SIZE) { free(out); return -1; }
+		memcpy(out + opos, key, klen);
+		opos += klen;
+		out[opos++] = '=';
+		memcpy(out + opos, val, vlen);
+		opos += vlen;
+		out[opos++] = '\0';
+	}
+	/* out is zero-initialized, so double-NUL terminator and zero-padding are already in place */
+	uint32_t crc = crc32_update(0, out + 4, UBOOT_ENV_SIZE - 4);
+	wr_le32(out, crc);
+
+	/* Self-verify repacked env before mutating caller buffer */
+	if (uboot_env_verify(out, UBOOT_ENV_SIZE) != 0) { free(out); return -1; }
+	char chk[128] = {0};
+	int grc = uboot_env_get(out, UBOOT_ENV_SIZE, key, chk, sizeof(chk));
+	if (val && val[0]) {
+		if (grc != 0 || strcmp(chk, val) != 0) { free(out); return -1; }
+	} else {
+		if (grc != 1) { free(out); return -1; }
+	}
+
+	memcpy(buf, out, UBOOT_ENV_SIZE);
+	free(out);
+	return 0;
+}
+
 typedef struct {
 	int ok;
 	const SlotProfile *profile;
+	char bl_dev[32];
 	char k1_dev[32];
 	char k2_dev[32];
 	char hdr_dev[32];
@@ -346,10 +434,16 @@ typedef struct {
 	uint32_t ov_size;
 	int k2_readonly;
 	int hdr_writable;
+	int b_header_valid;
 	int bfw_ko_present;
+	int uboot_env_ko_present;
 	int b_prefix_ok;
+	int web_uboot_installed;
 	uint32_t b_prefix_crc32;
 	char b_prefix_sha256[65];
+	int uboot_env_ok;
+	uint32_t uboot_env_crc32;
+	char boot_target[32];
 	uint32_t a_serial;
 	uint32_t b_serial;
 	char b_soft_ver[48];
@@ -374,8 +468,14 @@ static int probe_device(DeviceInfo *di) {
 		di->tmp_free_mib = (int)(((uint64_t)stv.f_bavail * stv.f_frsize) / (1024ULL * 1024ULL));
 
 	di->bfw_ko_present = (access("/lib/modules/6.18.38+/sr7410_bfw.ko", R_OK) == 0) ? 1 : 0;
+	{
+		char env_tmp[32];
+		di->uboot_env_ko_present = (access("/lib/modules/6.18.38+/sr7410_uboot_env.ko", R_OK) == 0 ||
+		                            find_mtd_by_name("u-boot-env", env_tmp, sizeof(env_tmp), NULL, NULL) == 0) ? 1 : 0;
+	}
 
-	uint32_t k1_sz=0, k1_er=0, k2_er=0, hdr_sz=0, hdr_er=0, ov_er=0;
+	uint32_t bl_sz=0, bl_er=0, k1_sz=0, k1_er=0, k2_er=0, hdr_sz=0, hdr_er=0, ov_er=0;
+	find_mtd_by_name("bootloader", di->bl_dev, sizeof(di->bl_dev), &bl_sz, &bl_er);
 	if (find_mtd_by_name("kernel1", di->k1_dev, sizeof(di->k1_dev), &k1_sz, &k1_er) != 0 ||
 	    find_mtd_by_name("kernel2", di->k2_dev, sizeof(di->k2_dev), &di->k2_size, &k2_er) != 0 ||
 	    find_mtd_by_name("b_header", di->hdr_dev, sizeof(di->hdr_dev), &hdr_sz, &hdr_er) != 0 ||
@@ -414,6 +514,7 @@ static int probe_device(DeviceInfo *di) {
 	Sha256Ctx sctx;
 	sha256_init(&sctx);
 	uint32_t pcrc = 0;
+	int seen_boot_marker = 0, seen_web_marker = 0;
 	for (uint32_t off = 0; off < LEN_PREFIX; off += EB_SIZE) {
 		if (pread_full(fd_k2, buf, EB_SIZE, (off_t)off) != 0) {
 			free(buf); close(fd_k2);
@@ -422,6 +523,10 @@ static int probe_device(DeviceInfo *di) {
 		}
 		pcrc = crc32_update(pcrc, buf, EB_SIZE);
 		sha256_update(&sctx, buf, EB_SIZE);
+		if (off == 0x0e0000u) {
+			if (memmem(buf, EB_SIZE, "sr7410_boot", 11) != NULL) seen_boot_marker = 1;
+			if (memmem(buf, EB_SIZE, "SR7410 U-Boot Web Recovery", 26) != NULL) seen_web_marker = 1;
+		}
 	}
 	close(fd_k2);
 	uint8_t dig[32];
@@ -429,8 +534,28 @@ static int probe_device(DeviceInfo *di) {
 	hex_encode(dig, 32, di->b_prefix_sha256);
 	di->b_prefix_crc32 = pcrc;
 	di->b_prefix_ok = (pcrc == di->profile->prefix_crc32) ? 1 : 0;
+	di->web_uboot_installed = (di->b_prefix_ok && seen_boot_marker && seen_web_marker) ? 1 : 0;
 
-	/* Read b_header */
+	/* Read U-Boot env at bootloader + 0x80000 (read-only) */
+	snprintf(di->boot_target, sizeof(di->boot_target), "openwrt");
+	if (di->bl_dev[0] && bl_sz >= UBOOT_ENV_OFF + UBOOT_ENV_SIZE) {
+		int fd_bl = open(di->bl_dev, O_RDONLY);
+		if (fd_bl >= 0) {
+			if (pread_full(fd_bl, buf, UBOOT_ENV_SIZE, (off_t)UBOOT_ENV_OFF) == 0 &&
+			    uboot_env_verify(buf, UBOOT_ENV_SIZE) == 0) {
+				di->uboot_env_ok = 1;
+				di->uboot_env_crc32 = rd_le32(buf);
+				char bt[32] = {0};
+				if (uboot_env_get(buf, UBOOT_ENV_SIZE, "sr7410_boot", bt, sizeof(bt)) == 0 &&
+				    strcmp(bt, "stock") == 0) {
+					snprintf(di->boot_target, sizeof(di->boot_target), "stock");
+				}
+			}
+			close(fd_bl);
+		}
+	}
+
+	/* Read & verify b_header */
 	int fd_hdr = open(di->hdr_dev, O_RDONLY);
 	if (fd_hdr >= 0) {
 		uint8_t hdr[512];
@@ -439,6 +564,11 @@ static int probe_device(DeviceInfo *di) {
 			di->b_serial = rd_le32(hdr + 0x1f4);
 			sanitize_ascii(hdr + 0x10, 32, di->b_soft_ver, sizeof(di->b_soft_ver));
 			sanitize_ascii(hdr + 0xa8, 20, di->b_build_date, sizeof(di->b_build_date));
+			if (rd_le32(hdr + 0x98) == di->profile->prefix_crc32 &&
+			    crc32_update(0, hdr, 0xa4) == rd_le32(hdr + 0xa4) &&
+			    crc32_update(0, hdr, 0x1fc) == rd_le32(hdr + 0x1fc)) {
+				di->b_header_valid = 1;
+			}
 		}
 		close(fd_hdr);
 	}
@@ -721,10 +851,17 @@ static int erase_mtd_skip_bad(int fd, uint32_t start, uint32_t len) {
 	return failed == 0 ? 0 : -1;
 }
 
-static int copy_file_simple(const char *src, const char *dst) {
+static int copy_file_atomic(const char *src, const char *dst) {
+	struct stat st;
+	if (stat(src, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) return -1;
 	int in = open(src, O_RDONLY);
 	if (in < 0) return -1;
-	int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	char tmp[PATH_MAX];
+	if (snprintf(tmp, sizeof(tmp), "%s.tmp", dst) >= (int)sizeof(tmp)) {
+		close(in);
+		return -1;
+	}
+	int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (out < 0) { close(in); return -1; }
 	uint8_t buf[32768];
 	ssize_t n;
@@ -734,17 +871,195 @@ static int copy_file_simple(const char *src, const char *dst) {
 		if (pwrite_full(out, buf, (size_t)n, pos) != 0) { rc = -1; break; }
 		pos += n;
 	}
-	if (n < 0) rc = -1;
-	fsync(out);
+	if (n < 0 || pos != st.st_size) rc = -1;
+	if (rc == 0 && fsync(out) != 0) rc = -1;
 	close(out);
 	close(in);
+	if (rc != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	if (rename(tmp, dst) != 0) {
+		unlink(tmp);
+		return -1;
+	}
+	return 0;
+}
+
+static int rm_rf_tree(const char *path) {
+	struct stat st;
+	if (lstat(path, &st) != 0) {
+		return (errno == ENOENT) ? 0 : -1;
+	}
+	if (!S_ISDIR(st.st_mode)) {
+		return unlink(path);
+	}
+	DIR *d = opendir(path);
+	if (!d) return -1;
+	int rc = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+		char child[PATH_MAX];
+		if (snprintf(child, sizeof(child), "%s/%s", path, de->d_name) >= (int)sizeof(child)) {
+			rc = -1;
+			continue;
+		}
+		if (rm_rf_tree(child) != 0) rc = -1;
+	}
+	closedir(d);
+	if (rmdir(path) != 0) rc = -1;
 	return rc;
 }
 
-static int rm_rf_cmd(const char *path) {
-	char cmd[256];
-	snprintf(cmd, sizeof(cmd), "/bin/rm -rf '%s'", path);
-	return system(cmd);
+static int mkdir_p_one(const char *path, mode_t mode) {
+	if (mkdir(path, mode) == 0 || errno == EEXIST) return 0;
+	return -1;
+}
+
+/*
+ * Stage sysupgrade.tgz and shared-overlay metadata onto mounted rootfs_data.
+ *
+ * Critical libfstools.so contract (with /etc/fstools-shared-overlay = "rootfs_data"):
+ *   1. mount_overlay() compares <ov>/.owrt/.rom_id (96-byte SquashFS superblock)
+ *      against the newly booted SquashFS. If mismatched AND <ov>/.owrt/sysupgrade.tgz
+ *      does NOT exist, it invokes /usr/libexec/zte-overlay-rescue which wipes .owrt!
+ *   2. mount_overlay() checks <ov>/.owrt/.fs_state -> "2" (FS_STATE_READY); if
+ *      missing or != 2, it runs overlay_delete() which deletes whiteouts!
+ *   3. fopivot() moves <ov>/.owrt/sysupgrade.tgz -> <ov>/.owrt/upper/sysupgrade.tgz
+ *      before mounting overlayfs, making /sysupgrade.tgz visible to 80_mount_root.
+ *   4. Stale <ov>/etc/config/fstab or <ov>/upper from USB extroot must be cleared
+ *      so mount_extroot() cannot preempt first-boot sysupgrade.tgz restoration.
+ */
+static int stage_overlay_dir(const char *ov_root, const char *backup_tgz,
+                             const uint8_t new_rom_id[ROM_ID_SIZE], int allow_no_mknod) {
+	char p[PATH_MAX];
+	static const char *const stale_paths[] = {
+		".owrt/upper",
+		".owrt/work",
+		".owrt/sysupgrade.tgz",
+		".owrt/sysupgrade.tgz.tmp",
+		"upper",
+		"etc/config/fstab",
+	};
+	for (size_t i = 0; i < sizeof(stale_paths)/sizeof(stale_paths[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", ov_root, stale_paths[i]);
+		rm_rf_tree(p);
+	}
+
+	static const char *const dirs[] = {
+		".owrt",
+		".owrt/upper",
+		".owrt/work",
+		".owrt/upper/etc",
+		".owrt/upper/etc/uci-defaults",
+	};
+	for (size_t i = 0; i < sizeof(dirs)/sizeof(dirs[0]); i++) {
+		snprintf(p, sizeof(p), "%s/%s", ov_root, dirs[i]);
+		if (mkdir_p_one(p, 0755) != 0) {
+			fprintf(stderr, "ERROR: mkdir %s failed: %s\n", p, strerror(errno));
+			return -1;
+		}
+	}
+
+	/* Whiteout legacy first-boot scripts in ROM so restored user config cannot be overwritten */
+	static const char *const whiteouts[] = {
+		"99zz-sr7410-optimized-defaults",
+		"50-root-passwd",
+		"98-sr1010-defaults",
+		"99-zx279133-theme",
+		"99-sr1010-netled",
+	};
+	for (size_t i = 0; i < sizeof(whiteouts)/sizeof(whiteouts[0]); i++) {
+		snprintf(p, sizeof(p), "%s/.owrt/upper/etc/uci-defaults/%s", ov_root, whiteouts[i]);
+		if (mknod(p, S_IFCHR | 0, makedev(0, 0)) != 0) {
+			if (!(allow_no_mknod && errno == EPERM)) {
+				fprintf(stderr, "WARN: mknod whiteout %s failed: %s\n", whiteouts[i], strerror(errno));
+			}
+		}
+	}
+
+	/* Write new ROM SquashFS superblock (96 bytes) to .owrt/.rom_id */
+	snprintf(p, sizeof(p), "%s/.owrt/.rom_id", ov_root);
+	int rfd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (rfd < 0) {
+		fprintf(stderr, "ERROR: open %s failed: %s\n", p, strerror(errno));
+		return -1;
+	}
+	if (pwrite_full(rfd, new_rom_id, ROM_ID_SIZE, 0) != 0 || fsync(rfd) != 0) {
+		fprintf(stderr, "ERROR: write %s failed: %s\n", p, strerror(errno));
+		close(rfd);
+		return -1;
+	}
+	close(rfd);
+
+	/* Mark overlay as FS_STATE_READY ("2") so mount_overlay skips overlay_delete */
+	snprintf(p, sizeof(p), "%s/.owrt/.fs_state", ov_root);
+	unlink(p);
+	if (symlink("2", p) != 0) {
+		fprintf(stderr, "ERROR: symlink %s -> 2 failed: %s\n", p, strerror(errno));
+		return -1;
+	}
+
+	/* Stage backup tarball at .owrt/sysupgrade.tgz (moved to .owrt/upper/ by fopivot) */
+	snprintf(p, sizeof(p), "%s/.owrt/sysupgrade.tgz", ov_root);
+	if (copy_file_atomic(backup_tgz, p) != 0) {
+		fprintf(stderr, "ERROR: 写入 %s 失败: %s\n", p, strerror(errno));
+		return -1;
+	}
+
+	struct stat src_st, dst_st;
+	if (stat(backup_tgz, &src_st) != 0 || stat(p, &dst_st) != 0 || src_st.st_size != dst_st.st_size) {
+		fprintf(stderr, "ERROR: 校验已暂存 sysupgrade.tgz 大小失败\n");
+		return -1;
+	}
+	return 0;
+}
+
+static int mount_jffs2_rw(const char *mtd_dev, const char *mtdblk, const char *mnt_dir, uint32_t ov_size) {
+	if (access(mtdblk, F_OK) != 0) {
+		const char *idx_s = strstr(mtd_dev, "mtd");
+		if (idx_s) {
+			unsigned int idx = (unsigned int)strtoul(idx_s + 3, NULL, 10);
+			mknod(mtdblk, S_IFBLK | 0600, makedev(31, idx));
+		}
+	}
+	mkdir_p_one(mnt_dir, 0700);
+
+	int last_err = 0;
+	for (int attempt = 0; attempt < 5; attempt++) {
+		if (mount(mtdblk, mnt_dir, "jffs2", 0, NULL) == 0)
+			return 0;
+		last_err = errno;
+		if (last_err == EBUSY) {
+			/* stage2 remounts /overlay ro then lazy-unmounts it; if the superblock is
+			 * still in-core with SB_RDONLY, attach RO then remount RW. */
+			if (mount(mtdblk, mnt_dir, "jffs2", MS_RDONLY, NULL) == 0) {
+				if (mount(NULL, mnt_dir, NULL, MS_REMOUNT, NULL) == 0)
+					return 0;
+				last_err = errno;
+				umount2(mnt_dir, MNT_DETACH);
+			}
+		}
+		usleep(200000);
+	}
+
+	/* If JFFS2 is unformatted/corrupted (not EBUSY), erase overlay & mount clean JFFS2 */
+	if (last_err != EBUSY) {
+		fprintf(stderr, "WARN: 首次挂载 %s 失败 (%s)，尝试格式化 JFFS2 后重试写入配置备份\n",
+		        mtdblk, strerror(last_err));
+		int fd_ov = open(mtd_dev, O_RDWR);
+		if (fd_ov >= 0) {
+			erase_mtd_skip_bad(fd_ov, 0, ov_size);
+			close(fd_ov);
+			sync();
+			if (mount(mtdblk, mnt_dir, "jffs2", 0, NULL) == 0)
+				return 0;
+			last_err = errno;
+		}
+	}
+	errno = last_err;
+	return -1;
 }
 
 static int cmd_probe(void) {
@@ -760,11 +1075,17 @@ static int cmd_probe(void) {
 		"\"profile_id\":\"%s\","
 		"\"profile_label\":\"%s\","
 		"\"uboot_prefix_ok\":%s,"
+		"\"web_uboot_installed\":%s,"
 		"\"uboot_prefix_crc32\":\"0x%08x\","
 		"\"uboot_prefix_sha256\":\"%s\","
 		"\"uboot_kind\":\"%s\","
+		"\"uboot_env_ok\":%s,"
+		"\"uboot_env_crc32\":\"0x%08x\","
+		"\"uboot_env_module_ready\":%s,"
+		"\"boot_target\":\"%s\","
 		"\"kernel2_readonly\":%s,"
 		"\"b_header_writable\":%s,"
+		"\"b_header_valid\":%s,"
 		"\"bfw_module_ready\":%s,"
 		"\"a_serial\":%u,"
 		"\"b_serial\":%u,"
@@ -777,11 +1098,17 @@ static int cmd_probe(void) {
 		di.profile ? di.profile->id : "",
 		di.profile ? di.profile->label : "",
 		di.b_prefix_ok ? "true" : "false",
+		di.web_uboot_installed ? "true" : "false",
 		di.b_prefix_crc32,
 		di.b_prefix_sha256,
 		e_uboot,
+		di.uboot_env_ok ? "true" : "false",
+		di.uboot_env_crc32,
+		di.uboot_env_ko_present ? "true" : "false",
+		di.boot_target[0] ? di.boot_target : "openwrt",
 		di.k2_readonly ? "true" : "false",
 		di.hdr_writable ? "true" : "false",
+		di.b_header_valid ? "true" : "false",
 		di.bfw_ko_present ? "true" : "false",
 		di.a_serial,
 		di.b_serial,
@@ -998,34 +1325,36 @@ static int cmd_flash(const char *pkg_path, int keep_config, const char *backup_t
 			close(fd_ov);
 		}
 	} else if (backup_tgz && backup_tgz[0] && access(backup_tgz, R_OK) == 0) {
-		/* Clean stale upper binaries/kmods and stage sysupgrade.tgz for 80_mount_root */
-		char mtdblk[32];
-		const char *ov_idx = strstr(di.ov_dev, "mtd");
-		if (ov_idx) {
-			snprintf(mtdblk, sizeof(mtdblk), "/dev/mtdblock%s", ov_idx + 3);
-			mkdir("/tmp/ov_stage", 0700);
-			if (mount(mtdblk, "/tmp/ov_stage", "jffs2", 0, NULL) == 0) {
-				rm_rf_cmd("/tmp/ov_stage/.owrt/upper");
-				rm_rf_cmd("/tmp/ov_stage/.owrt/work");
-				mkdir("/tmp/ov_stage/.owrt", 0755);
-				mkdir("/tmp/ov_stage/.owrt/upper", 0755);
-				mkdir("/tmp/ov_stage/.owrt/work", 0755);
-				/* Create overlayfs whiteouts (char 0:0) so legacy first-boot scripts in ROM
-				 * cannot overwrite restored user network/wifi/mesh/password settings. */
-				mkdir("/tmp/ov_stage/.owrt/upper/etc", 0755);
-				mkdir("/tmp/ov_stage/.owrt/upper/etc/uci-defaults", 0755);
-				mknod("/tmp/ov_stage/.owrt/upper/etc/uci-defaults/99zz-sr7410-optimized-defaults", S_IFCHR | 0, makedev(0, 0));
-				mknod("/tmp/ov_stage/.owrt/upper/etc/uci-defaults/50-root-passwd", S_IFCHR | 0, makedev(0, 0));
-				mknod("/tmp/ov_stage/.owrt/upper/etc/uci-defaults/98-sr1010-defaults", S_IFCHR | 0, makedev(0, 0));
-				if (copy_file_simple(backup_tgz, "/tmp/ov_stage/.owrt/upper/sysupgrade.tgz") != 0) {
-					fprintf(stderr, "WARN: 写入 sysupgrade.tgz 失败\n");
+		/* Stage .owrt/sysupgrade.tgz + new .owrt/.rom_id + .owrt/.fs_state -> 2
+		 * so libfstools mount_overlay skips zte-overlay-rescue and fopivot moves
+		 * .owrt/sysupgrade.tgz -> .owrt/upper/sysupgrade.tgz for 80_mount_root. */
+		uint8_t new_rom_id[ROM_ID_SIZE];
+		if (pread_full(fd_pkg, new_rom_id, ROM_ID_SIZE, (off_t)pi.root_off) != 0 ||
+		    memcmp(new_rom_id, "hsqs", 4) != 0) {
+			fprintf(stderr, "WARN: 读取新固件 SquashFS superblock 失败，无法暂存配置备份\n");
+		} else {
+			char mtdblk[32];
+			const char *ov_idx = strstr(di.ov_dev, "mtd");
+			if (ov_idx) {
+				snprintf(mtdblk, sizeof(mtdblk), "/dev/mtdblock%s", ov_idx + 3);
+				if (mount_jffs2_rw(di.ov_dev, mtdblk, "/tmp/ov_stage", di.ov_size) == 0) {
+					int src_rc = stage_overlay_dir("/tmp/ov_stage", backup_tgz, new_rom_id, 0);
+					sync();
+					if (umount("/tmp/ov_stage") != 0)
+						umount2("/tmp/ov_stage", MNT_DETACH);
+					if (src_rc == 0) {
+						fprintf(stdout, "[SR7410-WEBFLASH] 4/6 Staged .owrt/sysupgrade.tgz + .rom_id + .fs_state OK.\n");
+					} else {
+						fprintf(stderr, "WARN: 暂存保留配置失败，请检查日志\n");
+					}
+				} else {
+					fprintf(stderr, "WARN: 挂载 JFFS2 overlay (%s) 失败: %s\n", mtdblk, strerror(errno));
 				}
-				sync();
-				umount("/tmp/ov_stage");
-			} else {
-				fprintf(stderr, "WARN: 挂载 JFFS2 overlay 失败，保持原 overlay 不动\n");
 			}
 		}
+	} else {
+		fprintf(stderr, "WARN: keep_config=1 但未找到可读备份包 (%s)，保持原 overlay 不动\n",
+		        backup_tgz ? backup_tgz : "null");
 	}
 
 	/* STEP 5: Re-verify 1.5 MiB Immortal U-Boot B-prefix ZERO DRIFT */
@@ -1082,9 +1411,231 @@ fail:
 	return 10;
 }
 
+static int cmd_boot_target_get(const char *env_file) {
+	if (env_file && env_file[0]) {
+		uint8_t *buf = (uint8_t *)malloc(UBOOT_ENV_SIZE);
+		if (!buf) return 1;
+		int fd = open(env_file, O_RDONLY);
+		if (fd < 0 || pread_full(fd, buf, UBOOT_ENV_SIZE, 0) != 0) {
+			if (fd >= 0) close(fd);
+			free(buf);
+			printf("{\"ok\":false,\"error\":\"读取 U-Boot 环境文件失败\"}\n");
+			return 1;
+		}
+		close(fd);
+		if (uboot_env_verify(buf, UBOOT_ENV_SIZE) != 0) {
+			free(buf);
+			printf("{\"ok\":false,\"env_ok\":false,\"error\":\"U-Boot 环境区 CRC32 校验失败\"}\n");
+			return 1;
+		}
+		char bt[32] = {0};
+		const char *target = "openwrt";
+		if (uboot_env_get(buf, UBOOT_ENV_SIZE, "sr7410_boot", bt, sizeof(bt)) == 0 && strcmp(bt, "stock") == 0)
+			target = "stock";
+		printf("{\"ok\":true,\"env_ok\":true,\"boot_target\":\"%s\",\"env_crc32\":\"0x%08x\"}\n",
+		       target, rd_le32(buf));
+		free(buf);
+		return 0;
+	}
+
+	DeviceInfo di;
+	if (probe_device(&di) != 0) {
+		char e_err[512];
+		json_escape(di.err, e_err, sizeof(e_err));
+		printf("{\"ok\":false,\"error\":\"%s\"}\n", e_err);
+		return 1;
+	}
+	printf("{"
+		"\"ok\":true,"
+		"\"web_uboot_installed\":%s,"
+		"\"b_header_valid\":%s,"
+		"\"env_ok\":%s,"
+		"\"env_crc32\":\"0x%08x\","
+		"\"uboot_env_module_ready\":%s,"
+		"\"boot_target\":\"%s\""
+		"}\n",
+		di.web_uboot_installed ? "true" : "false",
+		di.b_header_valid ? "true" : "false",
+		di.uboot_env_ok ? "true" : "false",
+		di.uboot_env_crc32,
+		di.uboot_env_ko_present ? "true" : "false",
+		di.boot_target[0] ? di.boot_target : "openwrt");
+	return 0;
+}
+
+static int cmd_boot_target_set(const char *target, int dry_run, const char *env_file) {
+	int want_stock = 0;
+	if (strcmp(target, "stock") == 0) want_stock = 1;
+	else if (strcmp(target, "openwrt") == 0) want_stock = 0;
+	else {
+		printf("{\"ok\":false,\"error\":\"非法目标参数（仅支持 stock 或 openwrt）\"}\n");
+		return 2;
+	}
+
+	const char *new_val = want_stock ? "stock" : NULL;
+	uint8_t *orig = (uint8_t *)malloc(UBOOT_ENV_SIZE);
+	uint8_t *upd  = (uint8_t *)malloc(UBOOT_ENV_SIZE);
+	uint8_t *chk  = (uint8_t *)malloc(UBOOT_ENV_SIZE);
+	if (!orig || !upd || !chk) {
+		free(orig); free(upd); free(chk);
+		return 1;
+	}
+
+	int is_file = (env_file && env_file[0]) ? 1 : 0;
+	char dev_path[PATH_MAX] = {0};
+
+	if (is_file) {
+		snprintf(dev_path, sizeof(dev_path), "%s", env_file);
+	} else {
+		if (want_stock) {
+			DeviceInfo di;
+			if (probe_device(&di) != 0) {
+				char e_err[512];
+				json_escape(di.err, e_err, sizeof(e_err));
+				printf("{\"ok\":false,\"error\":\"硬件探测失败: %s\"}\n", e_err);
+				free(orig); free(upd); free(chk);
+				return 1;
+			}
+			if (!di.b_prefix_ok || !di.web_uboot_installed) {
+				printf("{\"ok\":false,\"error\":\"未检测到不死 Web U-Boot（B 槽前缀非 Web Recovery 版本），无法使用无损保留模式切回原厂\"}\n");
+				free(orig); free(upd); free(chk);
+				return 1;
+			}
+			if (!di.b_header_valid) {
+				printf("{\"ok\":false,\"error\":\"B 槽校验头无效，无法使用无损保留模式切回原厂\"}\n");
+				free(orig); free(upd); free(chk);
+				return 1;
+			}
+		}
+
+		uint32_t esz = 0, eer = 0, eflags = 0;
+		if (find_mtd_by_name("u-boot-env", dev_path, sizeof(dev_path), &esz, &eer) != 0) {
+			printf("{\"ok\":false,\"error\":\"未找到受保护的 u-boot-env 分区（请先加载 sr7410_uboot_env.ko）\"}\n");
+			free(orig); free(upd); free(chk);
+			return 1;
+		}
+		if (esz != UBOOT_ENV_SIZE || eer != EB_SIZE) {
+			printf("{\"ok\":false,\"error\":\"u-boot-env 分区尺寸异常 (size=0x%x erase=0x%x)\"}\n", esz, eer);
+			free(orig); free(upd); free(chk);
+			return 1;
+		}
+		if (read_mtd_flags(dev_path, &eflags) != 0 || (eflags & MTD_WRITEABLE_F) == 0) {
+			printf("{\"ok\":false,\"error\":\"u-boot-env 分区不可写\"}\n");
+			free(orig); free(upd); free(chk);
+			return 1;
+		}
+	}
+
+	int fd = open(dev_path, dry_run ? O_RDONLY : O_RDWR);
+	if (fd < 0) {
+		char e_err[256];
+		json_escape(strerror(errno), e_err, sizeof(e_err));
+		printf("{\"ok\":false,\"error\":\"打开 %s 失败: %s\"}\n", dev_path, e_err);
+		free(orig); free(upd); free(chk);
+		return 1;
+	}
+
+	if (!is_file && scan_bad_blocks(fd, 0, UBOOT_ENV_SIZE) != 0) {
+		printf("{\"ok\":false,\"error\":\"u-boot-env 闪存块存在坏块，已中止写入\"}\n");
+		close(fd); free(orig); free(upd); free(chk);
+		return 1;
+	}
+
+	if (pread_full(fd, orig, UBOOT_ENV_SIZE, 0) != 0) {
+		printf("{\"ok\":false,\"error\":\"读取当前 U-Boot 环境块失败\"}\n");
+		close(fd); free(orig); free(upd); free(chk);
+		return 1;
+	}
+	if (uboot_env_verify(orig, UBOOT_ENV_SIZE) != 0) {
+		printf("{\"ok\":false,\"error\":\"当前 U-Boot 环境块 CRC32 校验异常，已拒绝改写以保护设备\"}\n");
+		close(fd); free(orig); free(upd); free(chk);
+		return 1;
+	}
+
+	char cur_bt[32] = {0};
+	int cur_is_stock = (uboot_env_get(orig, UBOOT_ENV_SIZE, "sr7410_boot", cur_bt, sizeof(cur_bt)) == 0 &&
+	                    strcmp(cur_bt, "stock") == 0) ? 1 : 0;
+	if (cur_is_stock == want_stock) {
+		printf("{\"ok\":true,\"changed\":false,\"dry_run\":%s,\"boot_target\":\"%s\",\"env_crc32\":\"0x%08x\"}\n",
+		       dry_run ? "true" : "false", target, rd_le32(orig));
+		close(fd); free(orig); free(upd); free(chk);
+		return 0;
+	}
+
+	memcpy(upd, orig, UBOOT_ENV_SIZE);
+	if (uboot_env_set(upd, UBOOT_ENV_SIZE, "sr7410_boot", new_val) != 0) {
+		printf("{\"ok\":false,\"error\":\"构造新 U-Boot 环境变量失败\"}\n");
+		close(fd); free(orig); free(upd); free(chk);
+		return 1;
+	}
+
+	if (dry_run) {
+		printf("{\"ok\":true,\"changed\":true,\"dry_run\":true,\"boot_target\":\"%s\",\"old_crc32\":\"0x%08x\",\"new_crc32\":\"0x%08x\"}\n",
+		       target, rd_le32(orig), rd_le32(upd));
+		close(fd); free(orig); free(upd); free(chk);
+		return 0;
+	}
+
+	if (!is_file) {
+		if (erase_mtd_region(fd, 0, UBOOT_ENV_SIZE) != 0) {
+			printf("{\"ok\":false,\"error\":\"擦除 u-boot-env 分区失败\"}\n");
+			close(fd); free(orig); free(upd); free(chk);
+			return 1;
+		}
+	}
+
+	if (pwrite_full(fd, upd, UBOOT_ENV_SIZE, 0) != 0 ||
+	    pread_full(fd, chk, UBOOT_ENV_SIZE, 0) != 0 ||
+	    memcmp(upd, chk, UBOOT_ENV_SIZE) != 0) {
+		/* Attempt rollback to original U-Boot env block */
+		if (!is_file) erase_mtd_region(fd, 0, UBOOT_ENV_SIZE);
+		pwrite_full(fd, orig, UBOOT_ENV_SIZE, 0);
+		sync();
+		printf("{\"ok\":false,\"error\":\"写入或回读校验 u-boot-env 失败（已尝试回滚原环境块）\"}\n");
+		close(fd); free(orig); free(upd); free(chk);
+		return 1;
+	}
+
+	if (is_file) fsync(fd);
+	sync();
+	printf("{\"ok\":true,\"changed\":true,\"dry_run\":false,\"boot_target\":\"%s\",\"old_crc32\":\"0x%08x\",\"new_crc32\":\"0x%08x\"}\n",
+	       target, rd_le32(orig), rd_le32(upd));
+	close(fd); free(orig); free(upd); free(chk);
+	return 0;
+}
+
+static int cmd_stage_overlay(const char *ov_dir, const char *backup_tgz, const char *pkg_path, int allow_no_mknod) {
+	PkgInfo pi;
+	if (verify_package(pkg_path, NULL, &pi) != 0) {
+		fprintf(stderr, "ERROR: verify_package failed: %s\n", pi.err);
+		return 1;
+	}
+	int fd_pkg = open(pkg_path, O_RDONLY);
+	if (fd_pkg < 0) {
+		fprintf(stderr, "ERROR: open %s failed: %s\n", pkg_path, strerror(errno));
+		return 1;
+	}
+	uint8_t new_rom_id[ROM_ID_SIZE];
+	if (pread_full(fd_pkg, new_rom_id, ROM_ID_SIZE, (off_t)pi.root_off) != 0) {
+		close(fd_pkg);
+		fprintf(stderr, "ERROR: read new rom_id failed\n");
+		return 1;
+	}
+	close(fd_pkg);
+	if (stage_overlay_dir(ov_dir, backup_tgz, new_rom_id, allow_no_mknod) != 0)
+		return 1;
+	printf("STAGE_OVERLAY_OK\n");
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) {
-		fprintf(stderr, "Usage: %s <probe | verify <pkg.bin> [--profile 6B3|7B4] | flash <pkg.bin> [--keep-config|--wipe-config] [--backup <tgz>] [--dry-run]>\n", argv[0]);
+		fprintf(stderr,
+			"Usage: %s <probe | verify <pkg.bin> [--profile 6B3|7B4] | "
+			"flash <pkg.bin> [--keep-config|--wipe-config] [--backup <tgz>] [--dry-run] | "
+			"boot-target <get|set <stock|openwrt>> [--dry-run] [--env-file <path>] | "
+			"stage-overlay <ov_dir> <backup.tgz> <pkg.bin> [--allow-no-mknod]>\n",
+			argv[0]);
 		return 2;
 	}
 	if (strcmp(argv[1], "probe") == 0) {
@@ -1107,6 +1658,30 @@ int main(int argc, char **argv) {
 			else if (strcmp(argv[i], "--backup") == 0 && i + 1 < argc) backup = argv[++i];
 		}
 		return cmd_flash(argv[2], keep, backup, dry);
+	}
+	if (strcmp(argv[1], "boot-target") == 0 && argc >= 3) {
+		const char *env_file = NULL;
+		int dry = 0;
+		if (strcmp(argv[2], "get") == 0) {
+			for (int i = 3; i < argc; i++) {
+				if (strcmp(argv[i], "--env-file") == 0 && i + 1 < argc) env_file = argv[++i];
+			}
+			return cmd_boot_target_get(env_file);
+		}
+		if (strcmp(argv[2], "set") == 0 && argc >= 4) {
+			for (int i = 4; i < argc; i++) {
+				if (strcmp(argv[i], "--dry-run") == 0) dry = 1;
+				else if (strcmp(argv[i], "--env-file") == 0 && i + 1 < argc) env_file = argv[++i];
+			}
+			return cmd_boot_target_set(argv[3], dry, env_file);
+		}
+	}
+	if (strcmp(argv[1], "stage-overlay") == 0 && argc >= 5) {
+		int allow_no_mknod = 0;
+		for (int i = 5; i < argc; i++) {
+			if (strcmp(argv[i], "--allow-no-mknod") == 0) allow_no_mknod = 1;
+		}
+		return cmd_stage_overlay(argv[2], argv[3], argv[4], allow_no_mknod);
 	}
 	fprintf(stderr, "Invalid arguments\n");
 	return 2;

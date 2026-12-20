@@ -235,6 +235,7 @@ for rel in \
     lib/upgrade/keep.d/sr7410-extra \
     etc/sr7410-version \
     lib/modules/6.18.38+/sr7410_bfw.ko \
+    lib/modules/6.18.38+/sr7410_uboot_env.ko \
     lib/modules/6.18.38+/exfat.ko \
     lib/modules/6.18.38+/fat.ko \
     lib/modules/6.18.38+/ksmbd.ko \

@@ -1,70 +1,371 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Safely switch SR7410 from B-slot (ImmortalWrt) back to stock A-slot
-# by erasing only the 128 KiB b_header partition (0x93e0000).
+# Switch SR7410 from B-slot (ImmortalWrt) back to stock A-slot.
+#
+# Default / recommended mode (--keep-uboot / --confirm):
+#   Writes sr7410_boot=stock into the 128 KiB U-Boot environment block
+#   (mtd0 + 0x80000) via the transient kernel-fenced sr7410_uboot_env.ko
+#   module, leaving b_header and the 1.5 MiB Immortal Web U-Boot intact.
+#   Holding Reset on power-on still enters http://192.168.5.1/ Web Recovery.
+#
+# Destructive uninstall mode (--uninstall-uboot):
+#   Clears sr7410_boot (if set) and erases the 128 KiB b_header partition,
+#   restoring pure stock A-slot boot and removing Immortal Web U-Boot entry.
 set -eu
+
+WEBFLASH="${SR7410_WEBFLASH:-/usr/sbin/sr7410-webflash}"
+UBOOT_ENV_KO="${SR7410_UBOOT_ENV_KO:-/lib/modules/6.18.38+/sr7410_uboot_env.ko}"
+MTD_PROC="${SR7410_MTD_PROC:-/proc/mtd}"
+MTD_SYS="${SR7410_MTD_SYS:-/sys/class/mtd}"
+MTD_CMD="${SR7410_MTD_CMD:-mtd}"
+INSMOD_CMD="${SR7410_INSMOD:-insmod}"
+RMMOD_CMD="${SR7410_RMMOD:-rmmod}"
+REBOOT_CMD="${SR7410_REBOOT:-reboot}"
+LOGGER_CMD="${SR7410_LOGGER:-logger}"
+MKNOD_CMD="${SR7410_MKNOD:-mknod}"
+ENV_FILE="${SR7410_UBOOT_ENV_FILE:-}"
+
+ENV_MOD_LOADED=0
+NO_REBOOT=0
 
 usage() {
 	cat <<'EOF'
-Usage: sr7410-switch-stock [--check | --confirm]
-  --check    Verify b_header (128 KiB) and stock kernel1 partitions without writing.
-  --confirm  Erase b_header and reboot into stock A-slot system.
+Usage: sr7410-switch-stock [--check | --check-json | --keep-uboot | --confirm | --uninstall-uboot] [--no-reboot]
+  --check            Verify lossless switch & uninstall readiness (text summary).
+  --check-json       Output structured JSON readiness state for LuCI/RPC.
+  --keep-uboot       Lossless switch: set sr7410_boot=stock and reboot into stock A-slot
+                     while keeping Immortal Web U-Boot (Reset -> http://192.168.5.1/).
+  --confirm          Alias for --keep-uboot (safe default).
+  --uninstall-uboot  Destructive: erase b_header (128 KiB) and reboot into pure stock A-slot
+                     (removes Immortal Web U-Boot entry; requires serial/UART to return).
+  --no-reboot        Perform flash/env update without calling reboot (used by RPC).
 EOF
 }
 
-check_partitions() {
-	B_LINE="$(grep '"b_header"' /proc/mtd 2>/dev/null || true)"
-	A_LINE="$(grep '"kernel1"' /proc/mtd 2>/dev/null || true)"
-	[ -n "$B_LINE" ] || { echo "ERROR: b_header partition not found in /proc/mtd (requires V5R12+ DTB)." >&2; return 1; }
-	[ -n "$A_LINE" ] || { echo "ERROR: kernel1 (stock A-slot) not found in /proc/mtd." >&2; return 1; }
+log_msg() {
+	if command -v "$LOGGER_CMD" >/dev/null 2>&1; then
+		"$LOGGER_CMD" -t sr7410-switch-stock "$1" 2>/dev/null || true
+	fi
+}
 
-	B_DEV="$(echo "$B_LINE" | awk -F: '{print $1}')"
-	B_SIZE="$(echo "$B_LINE" | awk '{print $2}')"
-	B_ERASE="$(echo "$B_LINE" | awk '{print $3}')"
-	[ "$B_SIZE" = "00020000" ] && [ "$B_ERASE" = "00020000" ] || {
-		echo "ERROR: Unexpected b_header geometry: size=$B_SIZE erase=$B_ERASE (expected 00020000)." >&2
-		return 1
-	}
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr '\n' ' '
+}
 
-	B_FLAGS="$(cat "/sys/class/mtd/$B_DEV/flags" 2>/dev/null || echo 0)"
-	if [ "$((B_FLAGS & 0x400))" -eq 0 ]; then
-		echo "ERROR: $B_DEV (b_header) is read-only (flags=$B_FLAGS)." >&2
-		return 1
+json_field_str() {
+	local raw="$1" key="$2"
+	if command -v jsonfilter >/dev/null 2>&1; then
+		printf '%s' "$raw" | jsonfilter -e "@.${key}" 2>/dev/null || true
+	else
+		printf '%s' "$raw" | sed -n "s/.*\"${key}\":\"\([^\"]*\)\".*/\1/p" | head -n 1
+	fi
+}
+
+json_field_bool() {
+	local raw="$1" key="$2"
+	if command -v jsonfilter >/dev/null 2>&1; then
+		printf '%s' "$raw" | jsonfilter -e "@.${key}" 2>/dev/null || echo false
+	else
+		if printf '%s' "$raw" | grep -q "\"${key}\":true"; then
+			echo true
+		else
+			echo false
+		fi
+	fi
+}
+
+cleanup_env_mod() {
+	if [ "$ENV_MOD_LOADED" -eq 1 ]; then
+		"$RMMOD_CMD" sr7410_uboot_env 2>/dev/null || true
+		ENV_MOD_LOADED=0
+	fi
+}
+
+trap cleanup_env_mod EXIT INT TERM
+
+check_state() {
+	UNINSTALL_READY=false
+	UNINSTALL_REASON=""
+	KEEP_READY=false
+	KEEP_REASON=""
+	B_DEV=""
+	WEB_UBOOT=false
+	B_HEADER_VALID=false
+	ENV_OK=false
+	ENV_CRC32="0x00000000"
+	ENV_MOD_READY=false
+	BOOT_TARGET="openwrt"
+
+	local b_line a_line b_size b_erase b_flags
+	b_line="$(grep '"b_header"' "$MTD_PROC" 2>/dev/null || true)"
+	a_line="$(grep '"kernel1"' "$MTD_PROC" 2>/dev/null || true)"
+
+	if [ -z "$b_line" ]; then
+		UNINSTALL_REASON="b_header partition not found in $MTD_PROC"
+	elif [ -z "$a_line" ]; then
+		UNINSTALL_REASON="kernel1 (stock A-slot) not found in $MTD_PROC"
+	else
+		B_DEV="$(printf '%s' "$b_line" | awk -F: '{print $1}')"
+		b_size="$(printf '%s' "$b_line" | awk '{print $2}')"
+		b_erase="$(printf '%s' "$b_line" | awk '{print $3}')"
+		if [ "$b_size" != "00020000" ] || [ "$b_erase" != "00020000" ]; then
+			UNINSTALL_REASON="Unexpected b_header geometry: size=$b_size erase=$b_erase (expected 00020000)"
+		else
+			b_flags="$(cat "$MTD_SYS/$B_DEV/flags" 2>/dev/null || echo 0)"
+			if [ "$((b_flags & 0x400))" -eq 0 ]; then
+				UNINSTALL_REASON="$B_DEV (b_header) is read-only (flags=$b_flags)"
+			elif ! command -v "$MTD_CMD" >/dev/null 2>&1; then
+				UNINSTALL_REASON="$MTD_CMD command not found"
+			else
+				UNINSTALL_READY=true
+			fi
+		fi
 	fi
 
-	command -v mtd >/dev/null 2>&1 || { echo "ERROR: /sbin/mtd not found." >&2; return 1; }
-	echo "OK: b_header=$B_DEV (128KiB, writable), stock=kernel1"
+	# Probe Immortal Web U-Boot & U-Boot environment via sr7410-webflash
+	local probe_out=""
+	if [ -x "$WEBFLASH" ] || command -v "$WEBFLASH" >/dev/null 2>&1; then
+		if [ -n "$ENV_FILE" ]; then
+			probe_out="$("$WEBFLASH" boot-target get --env-file "$ENV_FILE" 2>/dev/null || true)"
+			if [ "$(json_field_bool "$probe_out" ok)" = "true" ]; then
+				WEB_UBOOT=true
+				B_HEADER_VALID=true
+				ENV_OK="$(json_field_bool "$probe_out" env_ok)"
+				ENV_CRC32="$(json_field_str "$probe_out" env_crc32)"
+				ENV_MOD_READY=true
+				BOOT_TARGET="$(json_field_str "$probe_out" boot_target)"
+			fi
+		else
+			probe_out="$("$WEBFLASH" boot-target get 2>/dev/null || true)"
+			if [ "$(json_field_bool "$probe_out" ok)" = "true" ]; then
+				WEB_UBOOT="$(json_field_bool "$probe_out" web_uboot_installed)"
+				B_HEADER_VALID="$(json_field_bool "$probe_out" b_header_valid)"
+				ENV_OK="$(json_field_bool "$probe_out" env_ok)"
+				ENV_CRC32="$(json_field_str "$probe_out" env_crc32)"
+				ENV_MOD_READY="$(json_field_bool "$probe_out" uboot_env_module_ready)"
+				BOOT_TARGET="$(json_field_str "$probe_out" boot_target)"
+			fi
+		fi
+	fi
+
+	if [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
+		ENV_MOD_READY=true
+	elif [ -f "$UBOOT_ENV_KO" ] || grep -q '"u-boot-env"' "$MTD_PROC" 2>/dev/null; then
+		ENV_MOD_READY=true
+	fi
+
+	if [ -z "$a_line" ]; then
+		KEEP_REASON="kernel1 (stock A-slot) not found in $MTD_PROC"
+	elif [ ! -x "$WEBFLASH" ] && ! command -v "$WEBFLASH" >/dev/null 2>&1; then
+		KEEP_REASON="sr7410-webflash not found"
+	elif [ "$WEB_UBOOT" != "true" ]; then
+		KEEP_REASON="当前 B 槽未检测到不死 Web U-Boot（需先安装不死 Web U-Boot 前缀后方可无损切回原厂）"
+	elif [ "$B_HEADER_VALID" != "true" ]; then
+		KEEP_REASON="B 槽校验头无效，无法使用无损保留模式"
+	elif [ "$ENV_OK" != "true" ]; then
+		KEEP_REASON="U-Boot 环境变量区 CRC32 校验未通过，为安全已禁用无损切换"
+	elif [ "$ENV_MOD_READY" != "true" ]; then
+		KEEP_REASON="缺少受保护环境写入模块 $UBOOT_ENV_KO"
+	else
+		KEEP_READY=true
+	fi
+
+	if [ "$KEEP_READY" = "true" ]; then
+		DETAIL="OK: keep-uboot ready (web_uboot=1 env_crc=${ENV_CRC32} boot_target=${BOOT_TARGET}); uninstall_ready=${UNINSTALL_READY}"
+	elif [ "$UNINSTALL_READY" = "true" ]; then
+		DETAIL="OK: uninstall-only ready (b_header=${B_DEV}, 128KiB writable); keep-uboot unavailable: ${KEEP_REASON}"
+	else
+		DETAIL="ERROR: keep-uboot=${KEEP_REASON}; uninstall=${UNINSTALL_REASON}"
+	fi
+}
+
+print_check_json() {
+	local ok_val="false"
+	if [ "$KEEP_READY" = "true" ] || [ "$UNINSTALL_READY" = "true" ]; then
+		ok_val="true"
+	fi
+	printf '{"ok":%s,"ready":%s,"keep_uboot_ready":%s,"keep_uboot_reason":"%s","uninstall_ready":%s,"uninstall_reason":"%s","web_uboot_installed":%s,"b_header_valid":%s,"env_ok":%s,"env_crc32":"%s","uboot_env_module_ready":%s,"boot_target":"%s","b_header_dev":"%s","detail":"%s"}\n' \
+		"$ok_val" \
+		"$ok_val" \
+		"$KEEP_READY" \
+		"$(json_escape "$KEEP_REASON")" \
+		"$UNINSTALL_READY" \
+		"$(json_escape "$UNINSTALL_REASON")" \
+		"$WEB_UBOOT" \
+		"$B_HEADER_VALID" \
+		"$ENV_OK" \
+		"$(json_escape "$ENV_CRC32")" \
+		"$ENV_MOD_READY" \
+		"$(json_escape "$BOOT_TARGET")" \
+		"$(json_escape "$B_DEV")" \
+		"$(json_escape "$DETAIL")"
+}
+
+load_uboot_env_mod() {
+	if [ -n "$ENV_FILE" ]; then
+		return 0
+	fi
+	if ! grep -q '"u-boot-env"' "$MTD_PROC" 2>/dev/null; then
+		if [ ! -f "$UBOOT_ENV_KO" ]; then
+			echo "ERROR: missing $UBOOT_ENV_KO" >&2
+			return 1
+		fi
+		"$INSMOD_CMD" "$UBOOT_ENV_KO" || {
+			echo "ERROR: failed to load $UBOOT_ENV_KO" >&2
+			return 1
+		}
+		ENV_MOD_LOADED=1
+		local tries=0
+		while ! grep -q '"u-boot-env"' "$MTD_PROC" 2>/dev/null; do
+			tries=$((tries + 1))
+			if [ "$tries" -ge 10 ]; then
+				echo "ERROR: u-boot-env MTD partition did not appear after insmod" >&2
+				return 1
+			fi
+			sleep 1
+		done
+	fi
+	local env_idx
+	env_idx="$(awk -F: '/"u-boot-env"/ { sub(/^mtd/, "", $1); print $1; exit }' "$MTD_PROC")"
+	if [ -n "$env_idx" ] && [ ! -e "/dev/mtd$env_idx" ]; then
+		"$MKNOD_CMD" "/dev/mtd$env_idx" c 90 "$((env_idx * 2))" 2>/dev/null || true
+	fi
 	return 0
 }
 
-case "${1:-}" in
-	--check)
-		check_partitions
-		;;
-	--confirm)
-		check_partitions
-		logger -t sr7410-switch-stock "Erasing b_header and rebooting to stock A-slot"
-		mtd erase b_header
-		sync
+do_switch_keep_uboot() {
+	check_state
+	if [ "$KEEP_READY" != "true" ]; then
+		echo "ERROR: $KEEP_REASON" >&2
+		return 1
+	fi
+
+	load_uboot_env_mod || return 1
+
+	local out rc=0
+	if [ -n "$ENV_FILE" ]; then
+		out="$("$WEBFLASH" boot-target set stock --env-file "$ENV_FILE" 2>&1)" || rc=$?
+	else
+		out="$("$WEBFLASH" boot-target set stock 2>&1)" || rc=$?
+	fi
+	cleanup_env_mod
+
+	if [ "$rc" -ne 0 ] || [ "$(json_field_bool "$out" ok)" != "true" ]; then
+		local err
+		err="$(json_field_str "$out" error)"
+		echo "ERROR: ${err:-$out}" >&2
+		return 1
+	fi
+
+	log_msg "Set sr7410_boot=stock (Immortal Web U-Boot preserved; b_header untouched)"
+	sync
+	echo "OK: 已设置 sr7410_boot=stock（保留不死 Web U-Boot，未擦除 b_header）"
+	if [ "$NO_REBOOT" -eq 0 ]; then
 		sleep 1
-		reboot
+		"$REBOOT_CMD"
+	fi
+	return 0
+}
+
+do_switch_uninstall_uboot() {
+	check_state
+	if [ "$UNINSTALL_READY" != "true" ]; then
+		echo "ERROR: $UNINSTALL_REASON" >&2
+		return 1
+	fi
+
+	# Best-effort reset of sr7410_boot before removing b_header so env stays clean
+	if [ "$BOOT_TARGET" = "stock" ] && [ "$ENV_MOD_READY" = "true" ] && { [ -x "$WEBFLASH" ] || command -v "$WEBFLASH" >/dev/null 2>&1; }; then
+		if load_uboot_env_mod 2>/dev/null; then
+			if [ -n "$ENV_FILE" ]; then
+				"$WEBFLASH" boot-target set openwrt --env-file "$ENV_FILE" >/dev/null 2>&1 || true
+			else
+				"$WEBFLASH" boot-target set openwrt >/dev/null 2>&1 || true
+			fi
+			cleanup_env_mod
+		fi
+	fi
+
+	log_msg "Uninstalling B-slot entry: erasing b_header and rebooting to stock A-slot"
+	"$MTD_CMD" erase b_header
+	sync
+	echo "OK: 已擦除 b_header（彻底卸载不死 Web U-Boot 入口并恢复纯原厂 A 槽启动）"
+	if [ "$NO_REBOOT" -eq 0 ]; then
+		sleep 1
+		"$REBOOT_CMD"
+	fi
+	return 0
+}
+
+MODE=""
+for arg in "$@"; do
+	case "$arg" in
+		--no-reboot)
+			NO_REBOOT=1
+			;;
+		--check|--check-json|--keep-uboot|--confirm|--uninstall-uboot)
+			if [ -n "$MODE" ]; then
+				usage >&2
+				exit 1
+			fi
+			MODE="$arg"
+			;;
+		--json)
+			if [ "$MODE" = "--check" ]; then
+				MODE="--check-json"
+			else
+				usage >&2
+				exit 1
+			fi
+			;;
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*)
+			usage >&2
+			exit 1
+			;;
+	esac
+done
+
+case "$MODE" in
+	--check)
+		check_state
+		echo "$DETAIL"
+		if [ "$KEEP_READY" = "true" ] || [ "$UNINSTALL_READY" = "true" ]; then
+			exit 0
+		fi
+		exit 1
+		;;
+	--check-json)
+		check_state
+		print_check_json
+		if [ "$KEEP_READY" = "true" ] || [ "$UNINSTALL_READY" = "true" ]; then
+			exit 0
+		fi
+		exit 1
+		;;
+	--keep-uboot|--confirm)
+		do_switch_keep_uboot
+		;;
+	--uninstall-uboot)
+		do_switch_uninstall_uboot
 		;;
 	"")
-		check_partitions
-		printf "Type STOCK to erase b_header and reboot into stock A-slot: "
-		read -r ans
-		if [ "$ans" != "STOCK" ]; then
-			echo "Aborted."
+		check_state
+		if [ "$KEEP_READY" = "true" ]; then
+			printf "Type STOCK to set sr7410_boot=stock and reboot into stock A-slot (keeps Immortal Web U-Boot): "
+			read -r ans
+			if [ "$ans" != "STOCK" ]; then
+				echo "Aborted."
+				exit 1
+			fi
+			do_switch_keep_uboot
+		else
+			echo "ERROR: Lossless keep-uboot switch unavailable: $KEEP_REASON" >&2
+			echo "If you explicitly want to erase b_header and remove Immortal Web U-Boot, run: sr7410-switch-stock --uninstall-uboot" >&2
 			exit 1
 		fi
-		logger -t sr7410-switch-stock "Erasing b_header and rebooting to stock A-slot"
-		mtd erase b_header
-		sync
-		sleep 1
-		reboot
-		;;
-	*)
-		usage
-		exit 1
 		;;
 esac
