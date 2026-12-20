@@ -1,6 +1,15 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R28 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R29 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R28`**（2026-12-20）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R29`**（2026-12-20）。
+
+---
+
+## V5R29 修复在线升级后版本号与系统组件被旧 Overlay / USB Extroot 遮蔽问题（2026-12-20）
+
+- **修复升级后「当前版本」仍显示旧版本（如 `V5R17`）问题**：
+  - [sr7410-ota](../files/usr/sbin/sr7410-ota) 的 `current_version_json()` 优先读取只读 ROM 中的 `/rom/etc/sr7410-version`，不再被历史 `/overlay` 或 USB Extroot（`/dev/sda1`）中残留的旧 `/etc/sr7410-version` 误导；
+  - 新增 [sr7410-rom-sync](../files/etc/init.d/sr7410-rom-sync)（`START=12`）：当检测到 `/rom` 固件指纹变更时，自动将 `/etc/sr7410-version`、`sr7410-ota`、`sr7410-webflash`、`sr7410-switch-stock`、`platform.sh`、`sr7410_system`、`sr7410-wifi-txpower` 等系统受管文件从 `/rom` 同步刷新至运行层（全程不动用户配置、密码、OpenClash 配置及在线热补丁）。
+- **完整包含 V5R28 Wi-Fi 功率上限解锁（5G 29 dBm / 2.4G 30 dBm）、无损切回原厂保留不死 U-Boot 与保留配置升级修复**。
 
 ---
 

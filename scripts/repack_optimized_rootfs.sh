@@ -26,6 +26,8 @@ assert txp_mod.is_file() and (txp_mod.stat().st_mode & 0o777) == 0o644, 'Missing
 assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == '2b4a03836144372ed34aead9706bca235cf68d91dcdda142b6a266f7d8571ada'
 assert (root/'etc/rc.d/S08sr7410-wifi-txpower').readlink() == Path('../init.d/sr7410-wifi-txpower')
 assert (root/'etc/init.d/sr7410-wifi-txpower').stat().st_mode & 0o111
+assert (root/'etc/rc.d/S12sr7410-rom-sync').readlink() == Path('../init.d/sr7410-rom-sync')
+assert (root/'etc/init.d/sr7410-rom-sync').stat().st_mode & 0o111
 for dirname in ['etc/dropbear', 'etc/ssl/private', 'root']:
     path = root/dirname
     assert not any(path.iterdir()) if path.exists() else True, f'Unexpected private files in {dirname}'
@@ -108,13 +110,13 @@ assert data[:4] == b'hsqs'
 assert struct.unpack_from('<I', data, 12)[0] == 524288
 padded = data + b'\xff' * (-len(data) % 0x20000)
 assert len(padded) <= 0x3540000
-(work/'B-root-V5R28.bin').write_bytes(padded)
+(work/'B-root-V5R29.bin').write_bytes(padded)
 manifest = {'rootfs_size':len(padded),'rootfs_sha256':hashlib.sha256(padded).hexdigest(),
             'squashfs_size':len(data),'squashfs_block_size':524288,'compression':'xz',
-            'profiles':['6B3','7B4'],'version':'V5R28','kernel_build':2258,'privacy_checked':True}
+            'profiles':['6B3','7B4'],'version':'V5R29','kernel_build':2258,'privacy_checked':True}
 (work/'root-build.json').write_text(json.dumps(manifest,indent=2))
 print(json.dumps(manifest))
 PY
 printf 'ROOT_BUILD_OK\n' >"$WORK/complete"
 chmod 0755 "$WORK"
-chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R28.bin,complete}
+chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R29.bin,complete}

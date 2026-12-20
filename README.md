@@ -1,7 +1,8 @@
 # 中兴 SR7410（BE7200 Pro+）ImmortalWrt 25.12.1 最终优化修复版
 
-> **⭐ V5R28 综合更新（2026-12-20 · 解锁 Wi-Fi 功率上限 5G 29 dBm / 2.4G 30 dBm · 无损切回原厂 · 保留配置升级修复）**
+> **⭐ V5R29 综合更新（2026-12-20 · 解锁 Wi-Fi 功率上限 5G 29 dBm / 2.4G 30 dBm · 修复升级后版本/组件被旧 Overlay/Extroot 遮蔽 · 无损切回原厂）**
 > - **🔥 重磅优化：全面解锁 Wi-Fi 2.4G / 5G 发射功率上限（监管上限 `33 dBm`，实测突破 `1405.23 Mbps`）**：内置经哈希校验的 `ath12k-2258-33dbm.ko` 与 `S08sr7410-wifi-txpower`（在 `ath12k_reg_build_regd()` 解锁 CN 区域 `reg_power` 至 `33 dBm`，实际受硬件校准表限幅保护）：**2.4GHz（EHT20）发射功率由 `20 dBm` 提升至 `30.00 dBm`（`1000 mW`）**，**5GHz 低频（CH36 `EHT160`）提升至 `29.00 dBm`（`~794 mW`）**，穿墙覆盖与远距速率显著增强；配合 `1.4 GHz` 与双核 RPS/IRQ 黄金基线，Wi-Fi 6 160MHz 实测高达 **`1405.23 Mbps`**（Ping `10 ms`，SoC 温度 `47.9 °C`），且支持一键禁用回退；详见 [docs/WIFI-THROUGHPUT-GUARDRAILS.md](docs/WIFI-THROUGHPUT-GUARDRAILS.md)。
+> - **修复在线升级后版本号显示旧版本及 USB Extroot 遮蔽系统文件问题**：`sr7410-ota` 优先读取只读 `/rom/etc/sr7410-version`，并新增 `S12sr7410-rom-sync` 在新固件首次启动时自动将 `/etc/sr7410-version`、OTA、Webflash、RPCD/LuCI 与升级脚本从 `/rom` 同步刷新（不动用户配置），彻底解决开启 USB Extroot 或历史热补丁后升级仍显示旧版本号问题。
 > - **支持「切回原厂 A 槽并保留不死 Web U-Boot」无损双系统切换**：新增受保护内核围栏模块 `sr7410_uboot_env.ko`（仅暴露 `[0x80000..0xa0000)` 单个 128 KiB `u-boot-env` 块，SPL 与不死 Web U-Boot 全程物理隔离）与 `sr7410-webflash boot-target`，在 LuCI「系统 → 切回原厂」默认通过写入 `sr7410_boot=stock` 切回原厂而不擦除 `b_header`（通电按住 Reset 键仍可进入 `http://192.168.5.1/` 切回 ImmortalWrt）；同时独立保留「彻底卸载不死 Web U-Boot」危险入口。
 > - **修复「保留本机配置」固件升级与 OTA 刷写失败可观测性**：修复 `stage_overlay_dir()` 将 `sysupgrade.tgz` 暂存于 `.owrt/sysupgrade.tgz` 并同步更新 96 字节 `.owrt/.rom_id` 与 `.owrt/.fs_state -> 2`（兼容 `libfstools` `fstools-shared-overlay`），补全 RAMFS `/dev/mtdblockN` 与 `keep.d` `/etc/sysupgrade.conf`，新增 `sr7410-ota` `_worker_flash` 捕获 `stage2` 前异常。
 > - **完整承接 V5R26 ~ V5R20 全部能力**：CPU 五档安全超频（默认 `1.0 GHz` 启动，支持 `1.1~1.4 GHz` + `watchdog0` 30s 与异常重启回退）、AdBlock Fast 去广告、OpenClash/全球网测/Wi-Fi 160MHz 与智能信道体检、OTA 取消锁清理、Ksmbd Samba（SMB3）、LuCI 双模式 USB Extroot 等，详见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
@@ -11,10 +12,10 @@
 
 [![Target](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#硬件规格与实测支持状态)
 [![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B-brightgreen)](#v5r16-原厂高级功能移植与满速测速图文介绍)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R28-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R29-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
-面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R28`）** + **LuCI 后台安全在线更新** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
+面向 **中兴问天 BE7200 Pro+（型号 `ZTE SR7410`，SoC `ZX279133`）** 的 **不死 Web 恢复 U-Boot（6B3 / 7B4 通用）** + **ImmortalWrt 25.12.1 / Linux 6.18.38+（Kernel `#2258` + RootFS `V5R29`）** + **LuCI 后台安全在线更新** + **Windows 图形化刷机工具 `SR7410-SSH-Flasher v1.3.0`** 完整开源仓库。
 
 本仓库完整收录最新最终版的 **不死 Web 恢复 U-Boot（Reset 按键触发 + 内置 DHCP + 中文 Web 刷机/双系统无损切换）**、内核驱动修复、设备树（DTS）、系统守护脚本、LuCI 硬件监控面板、LuCI/CLI 一键切回原厂 A 系统功能、SyncDial 多线多拨修复、双系统防变砖准入机制、公共默认配置模板及 FIT 构建/校验工具，**已彻底清除所有个人私有信息（无个人 Wi-Fi 密码、无个人 SSH 密钥、无本机 MAC/射频校准及宽带凭据）**。
 
@@ -58,15 +59,15 @@
 
 ![SR7410 不死 Web U-Boot 恢复后台界面](docs/images/10-web-uboot-recovery.png)
 
-- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R28.bin` 或 `SR7410-WEB-7B4-V5R28.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
+- **① 一键刷写 ImmortalWrt 固件**：上传对应的 `SR7410-WEB-6B3-V5R29.bin` 或 `SR7410-WEB-7B4-V5R29.bin`，U-Boot 自动校验 SHA256 / CRC32 / 版本匹配后以 **Header-Last 原子顺序**写入 B 槽并全段回读核验（2.6+ MiB/s，上传约 22 秒）。
 - **② 切换启动原厂 A 槽（保留不死 Web U-Boot）**：方案一无损双系统切换，重启直接进原厂系统，但**按住 Reset 上电依然可以随时呼出不死 Web U-Boot**。
 - **③ 彻底卸载恢复纯原厂**：随时一键清除 B 槽校验头，完全还原出厂状态。
 
 ### 下载地址与配套教程
 
-- **📦 最新 V5R28 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r28-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r28-2258-full)** 下载（已刷 V5R17~V5R27 的路由器也可在 **「系统 → 备份与升级」** 直接一键在线检测更新）：
-  - **`SR7410-WEB-7B4-V5R28.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
-  - **`SR7410-WEB-6B3-V5R28.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
+- **📦 最新 V5R29 完整发布页（推荐 · 6B3 + 7B4 双版本）**：前往 **[GitHub Releases · v5r29-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r29-2258-full)** 下载（已刷 V5R17~V5R28 的路由器也可在 **「系统 → 备份与升级」** 直接一键在线检测更新）：
+  - **`SR7410-WEB-7B4-V5R29.bin`**（原厂 `V1.0.0.7B4.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
+  - **`SR7410-WEB-6B3-V5R29.bin`**（原厂 `V1.0.0.6B3.8000` 专用 Web 单文件固件，支持后台直接刷写与不死 Web U-Boot 刷写）
   - **`SR7410-SSH-Flasher.exe`**（v1.3.0 独立 Windows 图形化刷机工具，已内置 6B3 & 7B4 不死 Web U-Boot）
 - **📖 不死 Web U-Boot 图文完整教程（必读）**：**[docs/WEB-UBOOT-GUIDE.md](docs/WEB-UBOOT-GUIDE.md)**
 - **📖 免拆机 SSH 图形刷机工具详细说明**：**[docs/SSH-FLASHER-GUIDE.md](docs/SSH-FLASHER-GUIDE.md)**
@@ -77,7 +78,7 @@
 ### 极简两步刷机流程
 
 1. **第一步（原厂 SSH 一键刷入不死 Web U-Boot）**：电脑网线**务必接路由器背面的 `LAN2` 口**，双击 **`SR7410-SSH-Flasher.exe v1.3.0`** 连接原厂 SSH 完成自动体检，点击顶部 **「一键刷入不死 Web U-Boot」**（5~10 秒完成，全程只操作 B 槽，失败自动回退原厂 A 槽）。
-2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：确认电脑网线**接在路由器 `LAN2` 口** → 路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2`（⚠️ **若红白灯已交替闪烁但打不开 `http://192.168.5.1/`，请确认网线插在 `LAN2` 口并将网线拔掉再重新插上**，强制网卡重新向 U-Boot DHCP 获取网络信息，避免旧网络缓存干扰） → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R28.bin` 或 `SR7410-WEB-7B4-V5R28.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
+2. **第二步（按住 Reset 进 Web 后台刷 ImmortalWrt）**：确认电脑网线**接在路由器 `LAN2` 口** → 路由器断电 → 按住背面 **Reset** 键不放再插电 → 看到 **红白灯交替闪烁** 后松开 → 电脑有线自动获取 `192.168.5.2`（⚠️ **若红白灯已交替闪烁但打不开 `http://192.168.5.1/`，请确认网线插在 `LAN2` 口并将网线拔掉再重新插上**，强制网卡重新向 U-Boot DHCP 获取网络信息，避免旧网络缓存干扰） → **建议用浏览器无痕/隐私模式**打开 **`http://192.168.5.1/`**（避免之前缓存的 `192.168.5.1` 后台记录导致进不去） → 上传对应的 `SR7410-WEB-6B3-V5R29.bin` 或 `SR7410-WEB-7B4-V5R29.bin` → 提示刷写成功并自动重启后，**先耐心等待约 2 ~ 3 分钟让路由器自行完成首次初始化**。
 
 > ⏳ **重要提醒①（防心急误断电）**：无论是 **刷机完成后自动重启**，还是 **切换/恢复原厂系统后自动重启**，请不要着急，**耐心等待约 2 ~ 3 分钟让路由器自行完成初始化启动**，切勿心急提前拔电或反复插拔重启！
 >
@@ -506,7 +507,7 @@ Kernel `#2258` 已将内核网络设备命名与路由器背面物理丝印 **10
 
 ## 校验清单与版本历史
 
-- 最新公开发布页见 **[GitHub Releases · v5r28-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r28-2258-full)**（含 `SR7410-WEB-6B3-V5R28.bin` / `SR7410-WEB-7B4-V5R28.bin` + 不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0`，支持路由器后台「系统 → 备份与升级」直接检测在线更新）；校验清单见 [`MANIFEST-V5R28-2258.json`](MANIFEST-V5R28-2258.json)（历史清单保留于 [`MANIFEST-V5R27-2258.json`](MANIFEST-V5R27-2258.json)、[`MANIFEST-V5R26-2258.json`](MANIFEST-V5R26-2258.json)、[`MANIFEST-V5R25-2258.json`](MANIFEST-V5R25-2258.json)、[`MANIFEST-V5R24-2258.json`](MANIFEST-V5R24-2258.json)、[`MANIFEST-V5R23-2258.json`](MANIFEST-V5R23-2258.json)、[`MANIFEST-V5R22-2258.json`](MANIFEST-V5R22-2258.json)、[`MANIFEST-V5R21-2258.json`](MANIFEST-V5R21-2258.json)、[`MANIFEST-V5R20-2258.json`](MANIFEST-V5R20-2258.json)、[`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json) 与 [`MANIFEST-V5R15-2258-7B4.json`](MANIFEST-V5R15-2258-7B4.json)）。
+- 最新公开发布页见 **[GitHub Releases · v5r29-2258-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r29-2258-full)**（含 `SR7410-WEB-6B3-V5R29.bin` / `SR7410-WEB-7B4-V5R29.bin` + 不死 Web U-Boot 6B3/7B4 + `SR7410-SSH-Flasher v1.3.0`，支持路由器后台「系统 → 备份与升级」直接检测在线更新）；校验清单见 [`MANIFEST-V5R29-2258.json`](MANIFEST-V5R29-2258.json)（历史清单保留于 [`MANIFEST-V5R28-2258.json`](MANIFEST-V5R28-2258.json)、[`MANIFEST-V5R27-2258.json`](MANIFEST-V5R27-2258.json)、[`MANIFEST-V5R26-2258.json`](MANIFEST-V5R26-2258.json)、[`MANIFEST-V5R25-2258.json`](MANIFEST-V5R25-2258.json)、[`MANIFEST-V5R24-2258.json`](MANIFEST-V5R24-2258.json)、[`MANIFEST-V5R23-2258.json`](MANIFEST-V5R23-2258.json)、[`MANIFEST-V5R22-2258.json`](MANIFEST-V5R22-2258.json)、[`MANIFEST-V5R21-2258.json`](MANIFEST-V5R21-2258.json)、[`MANIFEST-V5R20-2258.json`](MANIFEST-V5R20-2258.json)、[`MANIFEST-V5R15-2258.json`](MANIFEST-V5R15-2258.json) 与 [`MANIFEST-V5R15-2258-7B4.json`](MANIFEST-V5R15-2258-7B4.json)）。
 - 详细演进与修复说明见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
 
 ---

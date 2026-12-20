@@ -85,7 +85,9 @@ is_worker_busy() {
 }
 
 current_version_json() {
-	if [ -f /etc/sr7410-version ]; then
+	if [ -f /rom/etc/sr7410-version ]; then
+		cat /rom/etc/sr7410-version
+	elif [ -f /etc/sr7410-version ]; then
 		cat /etc/sr7410-version
 	else
 		printf '{"version":"V5R17","tag":"v5r17-2258-full","kernel_build":2258,"repo":"%s"}' "$DEFAULT_REPO"
