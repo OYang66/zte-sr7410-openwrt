@@ -1,6 +1,16 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R27 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R28 / Kernel #2258）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R27`**（2026-12-20）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R28`**（2026-12-20）。
+
+---
+
+## V5R28 全面解锁 Wi-Fi 发射功率上限（5G 29 dBm / 2.4G 30 dBm）、无损切回原厂与保留配置升级（2026-12-20）
+
+- **🔥 解锁 Wi-Fi 2.4G / 5G 发射功率上限（监管上限 `33 dBm`，大幅提升穿墙与远距吞吐）**：
+  - 在不改动原厂 `Image` 与 `/rom/lib/modules/6.18.38+/ath12k.ko`（保持 `preinit` 完整性校验）的前提下，新增 [build_ath12k_33dbm.py](../scripts/build_ath12k_33dbm.py) 生成 `ath12k-2258-33dbm.ko`（在 `ath12k_reg_build_regd()` 处仅精准修改 4 字节将 CN 区域监管功率上限解锁至 **`33 dBm` / `2000 mW`**），并由 [sr7410-wifi-txpower](../files/etc/init.d/sr7410-wifi-txpower)（`START=08`）在 `S10boot` 加载驱动前完成哈希校验并安全 `mount --bind` 生效（支持 `/etc/init.d/sr7410-wifi-txpower disable && reboot` 一键回退原厂功耗限制）；
+  - 实机开启后（受硬件校准表与板级安全限幅保护）：**2.4GHz（CH1 `EHT20`）实际发射功率从 `20.00 dBm` 提升至 `30.00 dBm`（`1000 mW`）**，**5GHz（CH36 `EHT160`）实际发射功率提升至 `29.00 dBm`（`~794 mW`）**，全部 CN 可用信道监管上限统一开放至 `33.0 dBm`；配合 `1.4 GHz` 与双核基线，Wi-Fi 6 160MHz 终端外网实测突破至 **`1405.23 Mbps`**（Ping `10 ms`）。
+- **承接并整合 V5R27 无损切回原厂（保留不死 Web U-Boot）、保留配置升级修复与 5GHz 防负优化红线**：
+  - 支持 `sr7410_uboot_env.ko` + `sr7410-switch-stock` 无损切回原厂 A 槽（保留不死 Web U-Boot），修复 `libfstools` `fstools-shared-overlay` 下保留配置升级暂存逻辑，并固化 `1405 Mbps` 5GHz 高吞吐防回退基线。
 
 ---
 

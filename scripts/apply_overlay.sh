@@ -89,6 +89,7 @@ for rel in \
     etc/init.d/sr7410-feature-guard \
     etc/init.d/sr7410-irq-balance \
     etc/init.d/sr7410-status-led \
+    etc/init.d/sr7410-wifi-txpower \
     etc/init.d/sr7410-wifi-watchdog \
     etc/init.d/syncdial \
     etc/init.d/turboacc \
@@ -133,6 +134,11 @@ fi
 if [ -f "$ROOT/etc/init.d/sr7410-usb" ]; then
     mkdir -p "$ROOT/etc/rc.d"
     ln -sf "../init.d/sr7410-usb" "$ROOT/etc/rc.d/S18sr7410-usb"
+fi
+
+if [ -f "$ROOT/etc/init.d/sr7410-wifi-txpower" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-wifi-txpower" "$ROOT/etc/rc.d/S08sr7410-wifi-txpower"
 fi
 
 if [ -f "$ROOT/etc/init.d/adblock-fast" ]; then
@@ -289,6 +295,7 @@ for rel in \
     etc/init.d/sr7410-usb \
     etc/init.d/sr7410-feature-guard \
     etc/init.d/sr7410-irq-balance \
+    etc/init.d/sr7410-wifi-txpower \
     etc/init.d/sr7410-wifi-watchdog \
     etc/board.d/99-z-sr7410-physical-ports \
     etc/uci-defaults/98-sr7410-ppu5-eth0-migrate \

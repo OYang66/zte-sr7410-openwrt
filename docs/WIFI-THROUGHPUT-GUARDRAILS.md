@@ -1,10 +1,14 @@
-# SR7410 5GHz 高吞吐（1400 Mbps+）防负优化基线与红线
+# SR7410 5GHz 高吞吐（1400 Mbps+）防负优化基线与 Wi-Fi 功率解锁说明
 
-本文记录 **ZTE SR7410（ZX279133 双核 A53 + 双 QCN9274 Wi-Fi 7）** 在 ImmortalWrt 25.12.1（Kernel `#2258` / V5R26）下的 5GHz 160MHz 实测高吞吐基线，以及已实证会导致吞吐大幅回退的“负优化”陷阱，供后续固件维护与性能调优作为回归红线遵守。
+本文记录 **ZTE SR7410（ZX279133 双核 A53 + 双 QCN9274 Wi-Fi 7）** 在 ImmortalWrt 25.12.1（Kernel `#2258` / V5R28）下的 Wi-Fi 发射功率解锁方案、5GHz 160MHz 实测高吞吐基线，以及已实证会导致吞吐大幅回退的“负优化”陷阱，供后续固件维护与性能调优作为回归红线遵守。
 
-## 一、已实证的高吞吐黄金基线（1.4 GHz + 160 MHz）
+## 一、已实证的高吞吐黄金基线（33 dBm 功率解锁 + 1.4 GHz + 160 MHz）
 
-在以下配置组合下，Wi-Fi 6 160MHz 终端（协商 `2401 Mbps`）外网实测可达 **1340 ~ 1405 Mbps**（Ping `10 ms`），有线 NPU 硬件转发维持千兆满速（`~949 Mbps`）：
+在以下配置组合下，Wi-Fi 6 160MHz 终端（协商 `2401 Mbps`）外网实测可达 **1340 ~ 1405.23 Mbps**（Ping `10 ms`），有线 NPU 硬件转发维持千兆满速（`~949 Mbps`）：
+
+0. **Wi-Fi 发射功率上限解锁（`/etc/init.d/sr7410-wifi-txpower` `S08` + `ath12k-2258-33dbm.ko`）**
+   - 在保留 `/rom/lib/modules/6.18.38+/ath12k.ko`（`8d132d9d...`）满足 `90-sr7410-qualified-wifi` 完整性校验的同时，`S08sr7410-wifi-txpower` 在 `S10boot` 前按 SHA-256（`2b4a0383...`）校验并 `mount --bind` 经 `ath12k_reg_build_regd()` 4 字节解锁至 **`33 dBm` 监管上限**的 `ath12k-2258-33dbm.ko`。
+   - 实际受无线硬件校准表（`board-2.bin`）限幅保护：**2.4GHz（CH1 `EHT20`）由 `20.00 dBm` 提升至 `30.00 dBm`**，**5GHz（CH36 `EHT160`）提升至 `29.00 dBm`**，穿墙覆盖增强且实测在 29.00 dBm 下达到 `1405.23 Mbps`。如需回退原厂功率限制可执行 `/etc/init.d/sr7410-wifi-txpower disable && reboot`。
 
 1. **包转向与流表（`/etc/config/network`）**
    - `network.globals.packet_steering='2'`
