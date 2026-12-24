@@ -52,10 +52,10 @@ module_param(woe_tx_bufs, uint, 0644);
 MODULE_PARM_DESC(woe_tx_bufs,
 		 "WOE TX buffer pool count per band (power of 2, default: 4096 = 8 MiB)");
 
-static unsigned int woe_tx_budget = 1024;
+static unsigned int woe_tx_budget = 4096;
 module_param(woe_tx_budget, uint, 0644);
 MODULE_PARM_DESC(woe_tx_budget,
-		 "Initial BP ring TX buffer budget per band (default: 1024 < QCN9274 512M num_tx_desc=1140)");
+		 "Initial BP ring TX buffer budget per band (default: 4096 = full 8 MiB pool)");
 
 static bool woe_ul_offload = true;
 module_param(woe_ul_offload, bool, 0644);
@@ -323,6 +323,10 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 	u32 total = 0;
 	bool more = false;
 	unsigned int r;
+	int work_done;
+
+	if (unlikely(budget <= 0))
+		return 0;
 
 	atomic64_inc(&woe->rls_poll_cnt);
 
@@ -393,7 +397,8 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 	if (more)
 		return budget;
 
-	if (napi_complete_done(napi, min_t(int, total, budget > 0 ? budget - 1 : 0))) {
+	work_done = min_t(int, total, budget > 0 ? budget - 1 : 0);
+	if (napi_complete_done(napi, work_done)) {
 		unsigned long flags;
 
 		spin_lock_irqsave(&eth->irq_lock, flags);
@@ -401,7 +406,7 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 			zx279133_idm_set_masked(eth, ZX279133_IDM_RLS_IRQ_MASK, false);
 		spin_unlock_irqrestore(&eth->irq_lock, flags);
 	}
-	return min_t(int, total, budget);
+	return work_done;
 }
 
 static irqreturn_t zx279133_woe_rls_irq(int irq, void *data)
@@ -1057,6 +1062,53 @@ int zx279133_woe_tx_reclaim_buf(struct zx279133_woe_band_handle *handle,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(zx279133_woe_tx_reclaim_buf);
+
+int zx279133_woe_tx_reclaim_batch(struct zx279133_woe_band_handle *handle,
+				  const u32 *paddrs, u32 count)
+{
+	struct zx279133_woe *woe = READ_ONCE(g_zx279133_woe);
+	struct zx279133_woe_band *b;
+	unsigned long flags;
+	u32 i, wr, mask, ok = 0, oob = 0;
+	u32 pool_start, pool_end;
+
+	if (unlikely(!woe || !handle || !handle->active ||
+		     !handle->tx_hw_enabled || !paddrs || !count ||
+		     handle->band_id >= ZX279133_WOE_MAX_BANDS))
+		return -EINVAL;
+
+	b = &woe->bands[handle->band_id];
+	pool_start = lower_32_bits(b->tx_pool_paddr);
+	pool_end = pool_start + b->tx_pool_size;
+	mask = b->bp_ring_entries - 1;
+
+	spin_lock_irqsave(&b->bp_lock, flags);
+	wr = b->bp_wr_ptr;
+	for (i = 0; i < count; i++) {
+		u32 p = paddrs[i];
+
+		if (unlikely(p < pool_start || p >= pool_end)) {
+			oob++;
+			continue;
+		}
+		wr = (wr + 1) & mask;
+		b->bp_ring_vaddr[wr] = cpu_to_be32(p);
+		ok++;
+	}
+	if (likely(ok)) {
+		wmb();
+		b->bp_wr_ptr = wr;
+		woe_wr32(woe->eth, ZX279133_IDM_REG_WOE_BP_WR_PTR(b->band_id), wr);
+	}
+	spin_unlock_irqrestore(&b->bp_lock, flags);
+
+	if (likely(ok))
+		atomic64_add(ok, &b->tx_reclaim_ok);
+	if (unlikely(oob))
+		atomic64_add(oob, &b->tx_reclaim_oob);
+	return ok;
+}
+EXPORT_SYMBOL_GPL(zx279133_woe_tx_reclaim_batch);
 
 u32 zx279133_woe_get_rx_rd_ptr(const struct zx279133_woe_band_handle *handle)
 {

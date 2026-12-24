@@ -1233,6 +1233,10 @@ void ath12k_dp_tx_completion_handler(struct ath12k_base *ab, int ring_id)
 	u8 free_pool_id = 0;
 	u32 pending_dec[MAX_RADIOS] = {};
 	int i;
+	struct zx279133_woe_band_handle *woe_h =
+		(ring_id == 0 && dp->woe_band.tx_hw_enabled) ? &dp->woe_band : NULL;
+	u32 woe_batch[128];
+	u32 woe_cnt = 0;
 
 	spin_lock_bh(&status_ring->lock);
 
@@ -1243,6 +1247,24 @@ void ath12k_dp_tx_completion_handler(struct ath12k_base *ab, int ring_id)
 		desc = ath12k_hal_srng_dst_get_next_entry(ab, status_ring);
 		if (!desc)
 			break;
+
+		if (unlikely(woe_h)) {
+			const struct hal_wbm_completion_ring_tx *wtx =
+				(const struct hal_wbm_completion_ring_tx *)desc;
+			dma_addr_t woe_paddr =
+				((u64)(le32_to_cpu(wtx->buf_va_hi) & 0xff) << 32) |
+				le32_to_cpu(wtx->buf_va_lo);
+
+			if (likely(woe_paddr >= woe_h->tx_pool_paddr &&
+				   woe_paddr < woe_h->tx_pool_paddr + woe_h->tx_pool_size)) {
+				woe_batch[woe_cnt++] = (u32)woe_paddr;
+				if (unlikely(woe_cnt == ARRAY_SIZE(woe_batch))) {
+					zx279133_woe_tx_reclaim_batch(woe_h, woe_batch, woe_cnt);
+					woe_cnt = 0;
+				}
+				continue;
+			}
+		}
 
 		memcpy(&tx_ring->tx_status[tx_ring->tx_status_head],
 		       desc, sizeof(*desc));
@@ -1260,6 +1282,13 @@ void ath12k_dp_tx_completion_handler(struct ath12k_base *ab, int ring_id)
 	ath12k_hal_srng_access_end(ab, status_ring);
 
 	spin_unlock_bh(&status_ring->lock);
+
+	if (unlikely(woe_cnt))
+		zx279133_woe_tx_reclaim_batch(woe_h, woe_batch, woe_cnt);
+	if (unlikely(woe_h &&
+		     ATH12K_TX_COMPL_NEXT(ab, tx_ring->tx_status_tail) ==
+		     tx_ring->tx_status_head))
+		return;
 
 	if (fastpath)
 		rcu_read_lock();

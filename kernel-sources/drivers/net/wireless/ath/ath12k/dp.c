@@ -302,10 +302,16 @@ int ath12k_dp_srng_setup(struct ath12k_base *ab, struct dp_srng *ring,
 		break;
 	case HAL_WBM2SW_RELEASE:
 		if (ab->hw_params->hw_ops->dp_srng_is_tx_comp_ring(ring_num)) {
-			params.intr_batch_cntr_thres_entries =
-					HAL_SRNG_INT_BATCH_THRESHOLD_TX;
-			params.intr_timer_thres_us =
-					HAL_SRNG_INT_TIMER_THRESHOLD_TX;
+			if (ath12k_dp_woe_enabled(ab) &&
+			    ring_num == ab->hw_params->hal_ops->tcl_to_wbm_rbm_map[0].wbm_ring_num) {
+				params.intr_batch_cntr_thres_entries = 128;
+				params.intr_timer_thres_us = 500;
+			} else {
+				params.intr_batch_cntr_thres_entries =
+						HAL_SRNG_INT_BATCH_THRESHOLD_TX;
+				params.intr_timer_thres_us =
+						HAL_SRNG_INT_TIMER_THRESHOLD_TX;
+			}
 			break;
 		}
 		/* follow through when ring_num != HAL_WBM2SW_REL_ERR_RING_NUM */

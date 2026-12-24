@@ -7,6 +7,7 @@
   "kernel_build_label": 2260,
   "kernel_features": [
     "ZX279133 WOE <-> ath12k bidirectional Wi-Fi TX/RX hardware offload (mode 3 auto-enabled via S96sr7410-woe & sr7410-woe-lab)",
+    "WOE TX 4096-entry buffer/budget pool, batch reclaim (zx279133_woe_tx_reclaim_batch), ath12k 8192 TCL0 ring & HAL_WBM2SW_RELEASE IRQ coalescing, stock QMG/RED watermarks, and RLS NAPI completion fix",
     "Track 1 ath12k sr7410_dp_fastpath (default ON, runtime toggleable 0/1)",
     "33 dBm regulatory power unlock (29 dBm baseline preserved)",
     "Foresee F35SQB002G 8-bit ECC SPI-NAND fix",
@@ -25,58 +26,58 @@
   "files": {
     "B-root-V5R30.bin": {
       "size": 54263808,
-      "crc32": "2df14bda",
-      "sha256": "48727d977aec27dc45733d5e4a38857d5321a46b0a0275eb87744280b8e6fec6"
+      "crc32": "04100c40",
+      "sha256": "a6a9e63aa6475c56fa3f6cb4896d423c64245fcd648960a3318199cccdef5059"
     },
     "SR7410-V5R30-RAM-6B3.fit": {
-      "size": 5090836,
-      "crc32": "ef8ca51b",
-      "sha256": "995cfa43acbbc3e8f6be7dc9315c9264ee9432338608e8d2f2645e3c2af4e62f"
+      "size": 5091436,
+      "crc32": "40f7adeb",
+      "sha256": "42a29a908bd54a8ea205937a64a0b1cfd9c9286a3683f55695e1c10897f47827"
     },
     "B-kernel-V5R30-6B3.bin": {
       "size": 5373952,
-      "crc32": "60531045",
-      "sha256": "9fb385fdfb16d6570bcbf125779709891630d9e8ed08b672013a2f0c58faaa4a"
+      "crc32": "33f97279",
+      "sha256": "4313dd9ec5a480aa0fc19da9737d7f76c0ff1c76d2b1b905bbbcefd34df44934"
     },
     "B-header-V5R30-6B3.bin": {
       "size": 131072,
       "crc32": "4eeddf6a",
-      "sha256": "fc1015fc8d20e8d4e2dab440e2bab3c637b3a651076844c2dadbb13a279d5706"
+      "sha256": "7e785203bcd86825912f7f38bb47bcb53ca59ed856980d17f5efc5952956dd12"
     },
     "SR7410-WEB-6B3-V5R30.bin": {
       "size": 59768912,
-      "crc32": "a8954950",
-      "sha256": "d1580e3e19df5c3a921fa21797cfea0fa41b3ca34bf70a78c84e9d529b8252c8"
+      "crc32": "c4ab5aab",
+      "sha256": "fe786f72ff400b6a92251c20ec23e708b569bb635ce9dfab4887d5a2f318b6a1"
     },
     "SR7410-V5R30-RAM-7B4.fit": {
-      "size": 5090836,
-      "crc32": "ef8ca51b",
-      "sha256": "995cfa43acbbc3e8f6be7dc9315c9264ee9432338608e8d2f2645e3c2af4e62f"
+      "size": 5091436,
+      "crc32": "40f7adeb",
+      "sha256": "42a29a908bd54a8ea205937a64a0b1cfd9c9286a3683f55695e1c10897f47827"
     },
     "B-kernel-V5R30-7B4.bin": {
       "size": 5636096,
-      "crc32": "6df8506b",
-      "sha256": "76b9e36dc6ab05cf4051575dbafc0795190cb2b5d7f263bf759cd85c069f7c07"
+      "crc32": "4d58f9a8",
+      "sha256": "7be04f6a3be183bc3c5fdb1e6303cc3dce7170e2f08807fa5069228524a0c83f"
     },
     "B-header-V5R30-7B4.bin": {
       "size": 131072,
       "crc32": "5c856470",
-      "sha256": "47e7cbeb036f187f0cce84a474e994c75fcbbada630b5dba8816ac0cf4b85664"
+      "sha256": "055155fd9769a91f33c86e74df4386fecf2543281169654e9ab06ae886f76d1c"
     },
     "SR7410-WEB-7B4-V5R30.bin": {
       "size": 60031056,
-      "crc32": "1ea7a564",
-      "sha256": "3c44ced60c161e93e5f97f76564faca1e951307410b5724c836b865085935c3d"
+      "crc32": "7368cfe8",
+      "sha256": "5fe4f88f1e2dc8e40eba55531fe6c32b2cd33cd6622ae280bddce5fecf9d770f"
     }
   },
   "validation": [
     {
       "ok": true,
       "profile": "6B3",
-      "header_serial": 31,
+      "header_serial": 35,
       "kernel_slot_size": 5373952,
-      "encrypted_fit_len": 5090848,
-      "slot_headroom_bytes": 283072,
+      "encrypted_fit_len": 5091440,
+      "slot_headroom_bytes": 282480,
       "geometry_and_crc32_verified": true,
       "encrypted_fit_verified": true,
       "web_sha256_and_segments_verified": true,
@@ -85,19 +86,19 @@
       "woe_bidir_mode3_default": true,
       "ath12k_fastpath_enabled_default": true,
       "ath12k_33dbm_txpower_included": true,
-      "kernel_image_sha256": "fb76c6790263bdd0db191858b5bbadc6b7837a9ed0eb61984f55762ec07a81e2",
-      "kernel_sha256": "9fb385fdfb16d6570bcbf125779709891630d9e8ed08b672013a2f0c58faaa4a",
-      "rootfs_sha256": "48727d977aec27dc45733d5e4a38857d5321a46b0a0275eb87744280b8e6fec6",
-      "header_sha256": "fc1015fc8d20e8d4e2dab440e2bab3c637b3a651076844c2dadbb13a279d5706",
+      "kernel_image_sha256": "dca46f4b8100916c7d4f62060a02f77c39d9e6540cfde5b64fb7a5bed06781d3",
+      "kernel_sha256": "4313dd9ec5a480aa0fc19da9737d7f76c0ff1c76d2b1b905bbbcefd34df44934",
+      "rootfs_sha256": "a6a9e63aa6475c56fa3f6cb4896d423c64245fcd648960a3318199cccdef5059",
+      "header_sha256": "7e785203bcd86825912f7f38bb47bcb53ca59ed856980d17f5efc5952956dd12",
       "rootfs_size": 54263808
     },
     {
       "ok": true,
       "profile": "7B4",
-      "header_serial": 31,
+      "header_serial": 35,
       "kernel_slot_size": 5636096,
-      "encrypted_fit_len": 5090848,
-      "slot_headroom_bytes": 545216,
+      "encrypted_fit_len": 5091440,
+      "slot_headroom_bytes": 544624,
       "geometry_and_crc32_verified": true,
       "encrypted_fit_verified": true,
       "web_sha256_and_segments_verified": true,
@@ -106,10 +107,10 @@
       "woe_bidir_mode3_default": true,
       "ath12k_fastpath_enabled_default": true,
       "ath12k_33dbm_txpower_included": true,
-      "kernel_image_sha256": "fb76c6790263bdd0db191858b5bbadc6b7837a9ed0eb61984f55762ec07a81e2",
-      "kernel_sha256": "76b9e36dc6ab05cf4051575dbafc0795190cb2b5d7f263bf759cd85c069f7c07",
-      "rootfs_sha256": "48727d977aec27dc45733d5e4a38857d5321a46b0a0275eb87744280b8e6fec6",
-      "header_sha256": "47e7cbeb036f187f0cce84a474e994c75fcbbada630b5dba8816ac0cf4b85664",
+      "kernel_image_sha256": "dca46f4b8100916c7d4f62060a02f77c39d9e6540cfde5b64fb7a5bed06781d3",
+      "kernel_sha256": "7be04f6a3be183bc3c5fdb1e6303cc3dce7170e2f08807fa5069228524a0c83f",
+      "rootfs_sha256": "a6a9e63aa6475c56fa3f6cb4896d423c64245fcd648960a3318199cccdef5059",
+      "header_sha256": "055155fd9769a91f33c86e74df4386fecf2543281169654e9ab06ae886f76d1c",
       "rootfs_size": 54263808
     }
   ]
