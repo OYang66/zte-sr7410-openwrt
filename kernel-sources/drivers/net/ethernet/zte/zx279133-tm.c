@@ -6,6 +6,7 @@
 #include <linux/iopoll.h>
 
 #include "zx279133.h"
+#include "zx279133-woe.h"
 
 static int zx279133_np_reset_prepare(struct zx279133_eth *eth)
 {
@@ -255,24 +256,29 @@ static int zx279133_qmg_prepare(struct zx279133_eth *eth)
 		eth->qmg_saved[i] = readl(eth->base + zx279133_qmg_offsets[i]);
 	eth->qmg_prepared = true;
 
+	/* SR7410 stock np.ko tm_qmg_init() with chip_id=6 (32B QCN9274 desc)
+	 * and EXT_SERAM_NUM_USED_BY_WOE=0 (woe_global_cfg.dat): keep all
+	 * spilled WOE descriptors in DDR BMU_DESC_BASE (0x3e00) and never
+	 * spill into uninitialized SE-RAM (woe_des_in_share_th=0).
+	 */
 	writel((eth->qmg_saved[0] & ~ZX279133_QMG_HIGH16_MASK) |
-	       FIELD_PREP(ZX279133_QMG_HIGH16_MASK, 0x5e00),
+	       FIELD_PREP(ZX279133_QMG_HIGH16_MASK, 0x3e00),
 	       eth->base + ZX279133_QMG_WOE_RED_WATERMARK);
-	writel(FIELD_PREP(ZX279133_QMG_HIGH16_MASK, 0x2bb8) |
-	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x2fa0),
+	writel(FIELD_PREP(ZX279133_QMG_HIGH16_MASK, 0x4bb8) |
+	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x4fa0),
 	       eth->base + ZX279133_QMG_WATERMARK);
 	writel((eth->qmg_saved[2] &
 		~(ZX279133_QMG_ENABLE_BIT | ZX279133_QMG_LOW16_MASK)) |
 	       ZX279133_QMG_ENABLE_BIT |
-	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x4e00),
+	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x3e00),
 	       eth->base + ZX279133_QMG_DESC_OUT);
 	writel((eth->qmg_saved[3] &
 		~(ZX279133_QMG_ENABLE_BIT | ZX279133_QMG_LOW16_MASK)) |
 	       ZX279133_QMG_ENABLE_BIT |
-	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x0fa0),
+	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x0000),
 	       eth->base + ZX279133_QMG_WOE_OUT);
-	writel(FIELD_PREP(ZX279133_QMG_HIGH16_MASK, 0x4000) |
-	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x3000),
+	writel(FIELD_PREP(ZX279133_QMG_HIGH16_MASK, 0x5000) |
+	       FIELD_PREP(ZX279133_QMG_LOW16_MASK, 0x5000),
 	       eth->base + ZX279133_QMG_DESC_IN);
 	writel(FIELD_PREP(ZX279133_QMG_VR_TOTAL_MASK, 70) |
 	       FIELD_PREP(ZX279133_QMG_VR_UP_MASK, 20) |
@@ -429,6 +435,7 @@ static void zx279133_red_buffer_prepare(struct zx279133_eth *eth)
 	};
 	u32 in_guard;
 	u32 in_max;
+	u32 out_guard;
 	u32 out_max;
 	u32 word;
 	unsigned int q;
@@ -436,18 +443,40 @@ static void zx279133_red_buffer_prepare(struct zx279133_eth *eth)
 	for (q = 0; q < ZX279133_RED_QUEUE_COUNT - 1; q++) {
 		in_guard = 0x20;
 		in_max = 0x0834;
+		out_guard = 0x20;
 		out_max = 0x0c00;
 		if (q >= 320 && q < 360) {
 			in_guard = 0x40;
 			in_max = 0x0200;
 			out_max = 0x0e00;
-		} else if (q >= 360 && q < 376) {
+		} else if (q >= 360 && q < 384) {
 			in_guard = 0x80;
 			in_max = 0x0400;
 			out_max = 0x0e00;
+		} else if (q == 384) {
+			in_guard = 0x80;
+			in_max = 0x0400;
+			out_guard = 0;
+			out_max = 0;
+		} else if (q >= 385 && q <= 390) {
+			in_guard = 0x20;
+			in_max = 0x0200;
+			out_guard = 0;
+			out_max = 0;
+		} else if (q >= 391 && q <= 396) {
+			/* Stock np.ko WOE TX queues 0x187..0x18c */
+			in_guard = 0;
+			in_max = 0;
+			out_guard = 0x20;
+			out_max = 0x0e00;
+		} else if (q >= 397) {
+			in_guard = 0x20;
+			in_max = 0x0400;
+			out_guard = 0x7ff;
+			out_max = 0;
 		}
 
-		word = 0x20 | (out_max << 12);
+		word = out_guard | (out_max << 12);
 		zx279133_red_ind_write(eth, 0, q, &word, 1);
 		word = in_guard | (in_max << 14);
 		zx279133_red_ind_write(eth, 2, q, &word, 1);
@@ -836,6 +865,7 @@ int zx279133_tm_prepare(struct zx279133_eth *eth)
 	if (ret)
 		goto err_np_reset_restore;
 	zx279133_greg_prepare(eth);
+	zx279133_woe_pre_tm_init(eth);
 	zx279133_dma_prepare(eth);
 	zx279133_bmu_prepare(eth);
 	ret = zx279133_qmg_prepare(eth);

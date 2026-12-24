@@ -22,6 +22,123 @@
 #include "pci.h"
 #include "mhi.h"
 #include "wow.h"
+#include "dp_woe.h"
+#include <linux/ctype.h>
+
+static void ath12k_sr7410_dump_tcl0_state(struct ath12k_base *ab)
+{
+	u32 hw_tx_wr = 0, hw_tx_rd = 0, hw_bp_wr = 0, hw_bp_rd = 0;
+	u64 reclaim_ok = 0;
+	struct hal_srng *tcl_srng;
+	const __le32 *t;
+	u32 entries, wr_ent, rd_ent, k;
+
+	if (!ab->dp.woe_band.active || !ab->dp.woe_band.tx_hw_enabled)
+		return;
+	zx279133_woe_get_tx_debug(&ab->dp.woe_band, &hw_tx_wr, &hw_tx_rd,
+				  &hw_bp_wr, &hw_bp_rd, &reclaim_ok);
+	tcl_srng = &ab->hal.srng_list[ab->dp.tx_ring[0].tcl_data_ring.ring_id];
+	entries = tcl_srng->num_entries ? tcl_srng->num_entries : 512;
+	ath12k_info(ab,
+		    "OBS_WOE_TX: hw_tx_wr=0x%x hw_tx_rd=0x%x hw_bp_wr=0x%x hw_bp_rd=0x%x reclaim_ok=%llu entries=%u\n",
+		    hw_tx_wr, hw_tx_rd, hw_bp_wr, hw_bp_rd, reclaim_ok, entries);
+	t = ab->dp.tx_ring[0].tcl_data_ring.vaddr;
+	if (!t)
+		return;
+	wr_ent = (hw_tx_wr >> 3) % entries;
+	rd_ent = (hw_tx_rd >> 3) % entries;
+	for (k = 0; k < 8; k++) {
+		u32 ent = (wr_ent + entries - 8 + k) % entries;
+		const __le32 *d = t + ent * 8;
+		ath12k_info(ab,
+			    "OBS_TCL0_WR[%04u]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			    ent, le32_to_cpu(d[0]), le32_to_cpu(d[1]),
+			    le32_to_cpu(d[2]), le32_to_cpu(d[3]),
+			    le32_to_cpu(d[4]), le32_to_cpu(d[5]),
+			    le32_to_cpu(d[6]), le32_to_cpu(d[7]));
+	}
+	if (rd_ent != wr_ent) {
+		for (k = 0; k < 4; k++) {
+			u32 ent = (rd_ent + entries - 2 + k) % entries;
+			const __le32 *d = t + ent * 8;
+			ath12k_info(ab,
+				    "OBS_TCL0_RD[%04u]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				    ent, le32_to_cpu(d[0]), le32_to_cpu(d[1]),
+				    le32_to_cpu(d[2]), le32_to_cpu(d[3]),
+				    le32_to_cpu(d[4]), le32_to_cpu(d[5]),
+				    le32_to_cpu(d[6]), le32_to_cpu(d[7]));
+		}
+	}
+}
+
+static void ath12k_sr7410_dump_rddm_assert(struct ath12k_base *ab,
+					   struct mhi_controller *ctrl)
+{
+	struct image_info *img = ctrl ? ctrl->rddm_image : NULL;
+	u32 i, hits = 0;
+	size_t total = 0;
+
+	if (ctrl && ctrl->bhi) {
+		ath12k_info(ab,
+			    "OBS_BHI: errcode=0x%08x dbg1=0x%08x dbg2=0x%08x dbg3=0x%08x\n",
+			    readl(ctrl->bhi + 0x30), readl(ctrl->bhi + 0x34),
+			    readl(ctrl->bhi + 0x38), readl(ctrl->bhi + 0x3c));
+	}
+	if (!img || !img->mhi_buf || !img->entries) {
+		ath12k_info(ab, "OBS_RDDM: no rddm_image\n");
+		return;
+	}
+	for (i = 0; i < img->entries; i++)
+		total += img->mhi_buf[i].len;
+	ath12k_info(ab, "OBS_RDDM: entries=%u total=%zu bytes\n",
+		    img->entries, total);
+
+	for (i = 0; i < img->entries && hits < 24; i++) {
+		const u8 *p = img->mhi_buf[i].buf;
+		size_t len = img->mhi_buf[i].len;
+		size_t pos = 0;
+
+		if (!p || len < 16)
+			continue;
+		while (pos + 8 < len && hits < 24) {
+			size_t start, end, slen;
+			char line[161];
+			bool match = false;
+
+			if (p[pos] < 0x20 || p[pos] > 0x7e) {
+				pos++;
+				continue;
+			}
+			start = pos;
+			while (pos < len && p[pos] >= 0x20 && p[pos] <= 0x7e && (pos - start) < 160)
+				pos++;
+			end = pos;
+			slen = end - start;
+			if (slen < 14)
+				continue;
+			memcpy(line, p + start, slen);
+			line[slen] = '\0';
+			if (strchr(line, '%'))
+				continue;
+			if (strstr(line, "ASSERT") || strstr(line, "Assert") ||
+			    strstr(line, "FATAL") || strstr(line, "Fatal") ||
+			    strstr(line, "PANIC") || strstr(line, "Exception") ||
+			    strstr(line, "ERR_FATAL") || strstr(line, "Crash")) {
+				match = true;
+			} else {
+				const char *c = strstr(line, ".c:");
+				if (c && c > line + 2 && isdigit((unsigned char)c[3]))
+					match = true;
+			}
+			if (match) {
+				ath12k_info(ab, "OBS_RDDM[%u+%zx]: %s\n", i, start, line);
+				hits++;
+			}
+		}
+	}
+	ath12k_info(ab, "OBS_RDDM: scan done hits=%u\n", hits);
+}
+
 
 static int ahb_err, pci_err;
 unsigned int ath12k_debug_mask;
@@ -31,6 +148,10 @@ MODULE_PARM_DESC(debug_mask, "Debugging mask");
 bool ath12k_ftm_mode;
 module_param_named(ftm_mode, ath12k_ftm_mode, bool, 0444);
 MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
+
+bool ath12k_sr7410_dp_fastpath = true;
+module_param_named(sr7410_dp_fastpath, ath12k_sr7410_dp_fastpath, bool, 0644);
+MODULE_PARM_DESC(sr7410_dp_fastpath, "SR7410 datapath fastpath: TX doorbell batching, burst peer/desc caching, NAPI RX refill (default: true)");
 
 /* protected with ath12k_hw_group_mutex */
 static struct list_head ath12k_hw_group_list = LIST_HEAD_INIT(ath12k_hw_group_list);
@@ -1698,14 +1819,18 @@ static void ath12k_core_reset(struct work_struct *work)
 
 	ab->is_reset = true;
 	atomic_set(&ab->recovery_count, 0);
+	ath12k_sr7410_dump_tcl0_state(ab);
+	ath12k_dp_woe_detach(ab);
 
 	/* Collect only the bounded reason when full devcoredump is disabled. */
 	if (!IS_ENABLED(CONFIG_ATH12K_COREDUMP) && ab->hif.bus == ATH12K_BUS_PCI) {
 		struct mhi_controller *ctrl = ath12k_pci_priv(ab)->mhi_ctrl;
 
 		ath12k_info(ab, "OBS_RECOVERY ee=%u\n", READ_ONCE(ctrl->ee));
-		if (READ_ONCE(ctrl->ee) == MHI_EE_RDDM)
+		if (READ_ONCE(ctrl->ee) == MHI_EE_RDDM) {
 			ath12k_mhi_coredump(ctrl, false);
+			ath12k_sr7410_dump_rddm_assert(ab, ctrl);
+		}
 	}
 
 	ath12k_coredump_collect(ab);

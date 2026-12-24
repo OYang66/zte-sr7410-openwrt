@@ -9,6 +9,7 @@
 #include <linux/msi.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
 #include "pcie-designware.h"
@@ -136,8 +137,91 @@ static int zx279133_start_link(struct dw_pcie *pci)
 		dev_err(pci->dev, "PCIe%u link did not come up\n", zx->domain);
 		goto failed_link;
 	}
-	/* PCIe Base Spec 6.6.1: wait >=100ms after >5GT/s Link Active before Config Read */
-	msleep(150);
+	/* PCIe Base Spec 6.6.1 + QCN9274 warm-reboot Gen3 EQ & AER verification:
+	 * On warm reboot after 5GHz Mission Mode, PCIe0 initial Gen3 EQ can stall
+	 * at Gen1 or enter a Gen3 Recovery/RxErr storm (LNKSTA.LT=1, AER COR!=0).
+	 * Verify clean Gen3 (LT=0, AER COR/UNC/LANE==0 across 120ms); if dirty,
+	 * drop to Gen2 to break recovery, trigger Secondary PCIe Perform-EQ (0x14c
+	 * BIT(0)) + Gen3 retrain, and fall back to clean Gen2 if Gen3 never settles.
+	 */
+	msleep(200);
+	{
+		u8 exp_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+		u16 aer_cap = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_ERR);
+		u16 sec_cap = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_SECPCI);
+		bool gen3_clean = false;
+		int eq_try;
+		for (eq_try = 0; eq_try < 5; eq_try++) {
+			u16 lnksta;
+			bool up;
+			u32 aer_cor = 0, aer_unc = 0, lane_err = 0;
+			if (aer_cap) {
+				dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS, ~0U);
+				dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_STATUS, ~0U);
+				dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_ROOT_STATUS, ~0U);
+			}
+			if (sec_cap)
+				dw_pcie_writel_dbi(pci, sec_cap + 0x08, ~0U);
+			msleep(120);
+			up = !!(readl(zx->csr + 0x1100) & BIT(0));
+			lnksta = exp_cap ? dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKSTA) : 0;
+			if (aer_cap) {
+				aer_unc = dw_pcie_readl_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS);
+				aer_cor = dw_pcie_readl_dbi(pci, aer_cap + PCI_ERR_COR_STATUS);
+			}
+			if (sec_cap)
+				lane_err = dw_pcie_readl_dbi(pci, sec_cap + 0x08);
+			if (up && (!exp_cap ||
+				   ((lnksta & PCI_EXP_LNKSTA_CLS) >= PCI_EXP_LNKSTA_CLS_8_0GB &&
+				    !(lnksta & PCI_EXP_LNKSTA_LT))) &&
+			    !aer_cor && !aer_unc && !lane_err) {
+				gen3_clean = true;
+				break;
+			}
+			dev_info(pci->dev,
+				 "PCIe%u Gen3 check dirty (up=%d lnksta=0x%04x cor=0x%x unc=0x%x lane=0x%x, try %d/5); re-EQ via Gen2\n",
+				 zx->domain, up, lnksta, aer_cor, aer_unc, lane_err, eq_try + 1);
+			if (!exp_cap)
+				break;
+			{
+				u16 lnkctl2 = dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKCTL2);
+				u16 lnkctl = dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKCTL);
+				lnkctl2 = (lnkctl2 & ~PCI_EXP_LNKCTL2_TLS) | PCI_EXP_LNKCTL2_TLS_5_0GT;
+				dw_pcie_writew_dbi(pci, exp_cap + PCI_EXP_LNKCTL2, lnkctl2);
+				dw_pcie_writew_dbi(pci, exp_cap + PCI_EXP_LNKCTL, lnkctl | PCI_EXP_LNKCTL_RL);
+				msleep(120);
+			}
+			{
+				u16 lnkctl2 = dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKCTL2);
+				u16 lnkctl = dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKCTL);
+				if (sec_cap) {
+					u32 lnkctl3 = dw_pcie_readl_dbi(pci, sec_cap + 0x04);
+					dw_pcie_writel_dbi(pci, sec_cap + 0x04, lnkctl3 | BIT(0));
+				}
+				lnkctl2 = (lnkctl2 & ~PCI_EXP_LNKCTL2_TLS) | PCI_EXP_LNKCTL2_TLS_8_0GT;
+				dw_pcie_writew_dbi(pci, exp_cap + PCI_EXP_LNKCTL2, lnkctl2);
+				dw_pcie_writew_dbi(pci, exp_cap + PCI_EXP_LNKCTL, lnkctl | PCI_EXP_LNKCTL_RL);
+				msleep(150);
+			}
+		}
+		if (!gen3_clean && exp_cap) {
+			u16 lnkctl2 = dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKCTL2);
+			u16 lnkctl = dw_pcie_readw_dbi(pci, exp_cap + PCI_EXP_LNKCTL);
+			dev_warn(pci->dev, "PCIe%u Gen3 unstable after 5 re-EQ cycles, falling back to Gen2\n",
+				 zx->domain);
+			lnkctl2 = (lnkctl2 & ~PCI_EXP_LNKCTL2_TLS) | PCI_EXP_LNKCTL2_TLS_5_0GT;
+			dw_pcie_writew_dbi(pci, exp_cap + PCI_EXP_LNKCTL2, lnkctl2);
+			dw_pcie_writew_dbi(pci, exp_cap + PCI_EXP_LNKCTL, lnkctl | PCI_EXP_LNKCTL_RL);
+			msleep(150);
+		}
+		if (aer_cap) {
+			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS, ~0U);
+			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_STATUS, ~0U);
+			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_ROOT_STATUS, ~0U);
+		}
+		if (sec_cap)
+			dw_pcie_writel_dbi(pci, sec_cap + 0x08, ~0U);
+	}
 	zx->link_started = true;
 	return 0;
 failed_link:
@@ -250,21 +334,34 @@ static int zx279133_pcie_probe(struct platform_device *pdev)
 	ret = dw_pcie_host_init(&zx->pci.pp);
 	of_node_put(zx->msi_node);
 	zx->msi_node = NULL;
+	if (!ret) {
+		int ib_ret = dw_pcie_prog_inbound_atu(&zx->pci, 1, PCIE_ATU_TYPE_MEM,
+						      0x19200000ULL, 0x19200000ULL, 0x10000ULL);
+		dev_info(dev, "PCIe%u WOE inbound iATU[1] 0x19200000+64K rc=%d\n",
+			 zx->domain, ib_ret);
+	}
 	if (!ret && zx->pci.pp.bridge && zx->pci.pp.bridge->bus) {
 		struct pci_bus *root_bus = zx->pci.pp.bridge->bus;
 		struct pci_bus *child = NULL;
 		struct pci_dev *rp = NULL, *ep = NULL;
 		int attempt;
-		for (attempt = 0; attempt < 2; attempt++) {
+		rp = list_first_entry_or_null(&root_bus->devices, struct pci_dev, bus_list);
+		if (rp) {
+			pm_runtime_forbid(&rp->dev);
+			pm_runtime_get_sync(&rp->dev);
+		}
+		for (attempt = 0; attempt < 4; attempt++) {
 			child = list_first_entry_or_null(&root_bus->children, struct pci_bus, node);
 			if (child && !list_empty(&child->devices))
 				break;
-			dev_info(dev, "PCIe%u endpoint not ready on initial scan, rescanning (%d/2)\n", zx->domain, attempt + 1);
+			dev_info(dev, "PCIe%u endpoint not ready on initial scan, rescanning (%d/4)\n", zx->domain, attempt + 1);
 			msleep(250);
 			pci_lock_rescan_remove();
 			pci_rescan_bus(root_bus);
 			pci_unlock_rescan_remove();
 		}
+		if (rp)
+			pm_runtime_put(&rp->dev);
 		child = list_first_entry_or_null(&root_bus->children, struct pci_bus, node);
 		rp = list_first_entry_or_null(&root_bus->devices, struct pci_dev, bus_list);
 		if (child)
@@ -287,8 +384,16 @@ static const struct of_device_id zx279133_pcie_of_match[] = {
 	{ }
 };
 
+static void zx279133_pcie_shutdown(struct platform_device *pdev)
+{
+	struct zx279133_pcie *zx = platform_get_drvdata(pdev);
+	if (zx)
+		zx279133_stop_link(&zx->pci);
+}
+
 static struct platform_driver zx279133_pcie_driver = {
 	.probe = zx279133_pcie_probe,
+	.shutdown = zx279133_pcie_shutdown,
 	.driver = {
 		.name = "zx279133-pcie",
 		.of_match_table = zx279133_pcie_of_match,

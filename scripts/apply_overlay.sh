@@ -20,7 +20,10 @@ cp -a "$SRC/." "$ROOT/"
 # Enforce executable permissions on scripts/init/hotplug/uci-defaults and compiled binaries
 for rel in \
     usr/sbin/sr7410-cpu \
+    usr/sbin/sr7410-woe-lab \
+    usr/sbin/sr7410-openclash-guard \
     etc/uci-defaults/99-z-sr7410-cpu-v1 \
+    etc/uci-defaults/99-z-sr7410-stability-v30 \
     usr/sbin/sr7410-ledgpio \
     usr/sbin/sr7410-webflash \
     usr/sbin/sr7410-ota \
@@ -86,7 +89,9 @@ for rel in \
     etc/init.d/homebox \
     etc/init.d/openclash \
     etc/init.d/sr7410-cpufreq \
+    etc/init.d/sr7410-woe \
     etc/init.d/sr7410-feature-guard \
+    etc/init.d/sr7410-openclash-guard \
     etc/init.d/sr7410-irq-balance \
     etc/init.d/sr7410-rom-sync \
     etc/init.d/sr7410-status-led \
@@ -105,6 +110,27 @@ if [ -f "$ROOT/etc/init.d/sr7410-cpufreq" ]; then
     mkdir -p "$ROOT/etc/rc.d"
     ln -sf "../init.d/sr7410-cpufreq" "$ROOT/etc/rc.d/S97sr7410-cpufreq"
     ln -sf "../init.d/sr7410-cpufreq" "$ROOT/etc/rc.d/K01sr7410-cpufreq"
+fi
+
+if [ -f "$ROOT/etc/init.d/sr7410-woe" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-woe" "$ROOT/etc/rc.d/S96sr7410-woe"
+fi
+
+if [ -f "$ROOT/etc/modules.d/05-sr7410-usb-ext4" ]; then
+    mkdir -p "$ROOT/etc/modules-boot.d"
+    ln -sf "../modules.d/05-sr7410-usb-ext4" "$ROOT/etc/modules-boot.d/05-sr7410-usb-ext4"
+fi
+
+if [ -f "$ROOT/etc/init.d/nlbwmon" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/nlbwmon" "$ROOT/etc/rc.d/S60nlbwmon"
+fi
+
+if [ -f "$ROOT/etc/init.d/sr7410-openclash-guard" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-openclash-guard" "$ROOT/etc/rc.d/S18sr7410-openclash-guard"
+    ln -sf "../init.d/sr7410-openclash-guard" "$ROOT/etc/rc.d/K01sr7410-openclash-guard"
 fi
 
 # Ensure syncdial and sr7410-wifi-watchdog init are enabled
@@ -269,8 +295,12 @@ find "$ROOT" -type f -perm -0002 -exec chmod go-w {} +
 # Verify shell syntax on core scripts
 for rel in \
     usr/sbin/sr7410-cpu \
+    usr/sbin/sr7410-woe-lab \
+    usr/sbin/sr7410-openclash-guard \
     etc/init.d/sr7410-cpufreq \
+    etc/init.d/sr7410-openclash-guard \
     etc/uci-defaults/99-z-sr7410-cpu-v1 \
+    etc/uci-defaults/99-z-sr7410-stability-v30 \
     usr/sbin/sr7410-usb \
     etc/init.d/sr7410-usb \
     lib/functions/fsck/e2fsck.sh \
@@ -300,6 +330,7 @@ for rel in \
     etc/init.d/sr7410-nat \
     etc/init.d/sr7410-usb \
     etc/init.d/sr7410-feature-guard \
+    etc/init.d/sr7410-openclash-guard \
     etc/init.d/sr7410-irq-balance \
     etc/init.d/sr7410-rom-sync \
     etc/init.d/sr7410-wifi-txpower \

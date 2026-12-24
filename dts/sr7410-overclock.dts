@@ -22,6 +22,7 @@
 	opp-1400000000 {
 		opp-hz = /bits/ 64 <1400000000>;
 		opp-microvolt = <881000>;
+		clock-latency-ns = <310000>;
 	};
 };
 
@@ -30,8 +31,40 @@
 };
 
 &{/cpus/cpu@0} {
+	#cooling-cells = <2>;
 	assigned-clocks = <&{/soc/clock-controller@10e10000} 0x10>;
 	assigned-clock-rates = <1000000000>;
+};
+
+&{/cpus/cpu@1} {
+	#cooling-cells = <2>;
+};
+
+&{/thermal-zones/soc-thermal} {
+	polling-delay-passive = <250>;
+	polling-delay = <1000>;
+
+	trips {
+		cpu_passive: cpu-passive {
+			temperature = <78000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+
+		cpu_hot: cpu-hot {
+			temperature = <92000>;
+			hysteresis = <5000>;
+			type = "hot";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_passive>;
+			cooling-device = <&{/cpus/cpu@0} 0xffffffff 0xffffffff>,
+					 <&{/cpus/cpu@1} 0xffffffff 0xffffffff>;
+		};
+	};
 };
 
 &{/soc/watchdog@14f09000} {

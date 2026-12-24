@@ -24,6 +24,7 @@
 #include <net/xdp_sock_drv.h>
 
 #include "zx279133.h"
+#include "zx279133-woe.h"
 
 void zx279133_idm_set_masked(struct zx279133_eth *eth, u32 mask, bool masked)
 {
@@ -800,6 +801,13 @@ xsk_recycle:
 		zx279133_idm_rx_prefetch_payload(page);
 		data = page_address(page) + ZX279133_IDM_RX_PAYLOAD_OFFSET;
 
+		if (queue >= 16 &&
+		    zx279133_woe_rx_handle_np1(eth, queue, word1,
+					       desc->metadata, data, len, napi))
+			goto xdp_recycle;
+		zx279133_woe_rx_inspect_trap(eth, queue, word1,
+					     desc->metadata, len);
+
 		if (!lan_source &&
 		    (!eth->native_four_uni ||
 		     ((word1 >> 16) & 0x3f) == zx279133_tx_port)) {
@@ -920,11 +928,15 @@ deliver_skb:
 						memcpy(before, skb->data, before_len);
 					}
 				}
-				if (queue < ZX279133_LAN_RX_QUEUE_COUNT) {
+				if (src_ppu < ZX279133_WOE_PPU_PORT_BASE &&
+				    queue < ZX279133_LAN_RX_QUEUE_COUNT) {
 					restored = zx279133_idm_rx_restore_lan_l2(
 						skb, le32_to_cpu(READ_ONCE(desc->metadata[0])));
 					len += restored;
 				}
+				if (zx279133_woe_rx_handle_np2_tx(eth, queue, word1,
+								  desc->metadata, skb))
+					goto release_desc;
 				if (src_ppu >= 1 && src_ppu <= zx279133_tx_port) {
 					if (queue < ZX279133_LAN_RX_QUEUE_COUNT)
 						atomic64_inc(&eth->native_rx_lanq[src_ppu]);
@@ -940,6 +952,16 @@ deliver_skb:
 					}
 				} else if (src_ppu >= 1 && src_ppu <= ZX279133_NATIVE_PORTS) {
 					native_ndev = zx279133_native_rx_get(eth, src_ppu);
+					if (!native_ndev) {
+						zx279133_stats_rx_dropped(eth, eth->ndev);
+						dev_kfree_skb_any(skb);
+						goto release_desc;
+					}
+					native_held = true;
+					rx_ndev = native_ndev;
+				} else if (src_ppu >= ZX279133_WOE_PPU_PORT_BASE) {
+					native_ndev = zx279133_woe_rx_ndev_get(eth, src_ppu, queue,
+									       word1, desc->metadata, skb);
 					if (!native_ndev) {
 						zx279133_stats_rx_dropped(eth, eth->ndev);
 						dev_kfree_skb_any(skb);
@@ -963,11 +985,13 @@ deliver_skb:
 						rx_ndev = eth->ndev;
 					}
 				} else {
+					zx279133_woe_rx_debug_drop(eth, src_ppu, queue,
+								  word1, desc->metadata, skb);
 					zx279133_stats_rx_dropped(eth, eth->ndev);
 					dev_kfree_skb_any(skb);
 					goto release_desc;
 				}
-				native_lan = queue < ZX279133_LAN_RX_QUEUE_COUNT;
+				native_lan = queue < ZX279133_LAN_RX_QUEUE_COUNT || src_ppu >= ZX279133_WOE_PPU_PORT_BASE;
 				if (trace_fixture)
 					zx279133_native_rx_trace(eth, queue, desc_index, word1,
 						metadata, lan_source, native_lan, restored,
@@ -1206,6 +1230,7 @@ void zx279133_idm_rx_refill_work(struct work_struct *work)
 }
 
 static const u8 zx279133_idm_rx_poll_order[ZX279133_IDM_CPU_RX_QUEUES] = {
+	16, 17, 18, 19, 20, 21, 22, 23,
 	7, 15, 6, 14, 5, 13, 4, 12, 3, 11, 2, 10, 1, 9, 0, 8,
 };
 
@@ -1248,12 +1273,18 @@ static int zx279133_idm_rx_poll_group(struct zx279133_eth *eth,
 		u32 packed;
 		u16 count;
 
-		cursor = (cursor + 1) &
-			 (ARRAY_SIZE(zx279133_idm_rx_poll_order) - 1);
+		if (++cursor >= ARRAY_SIZE(zx279133_idm_rx_poll_order))
+			cursor = 0;
 		if (!(mask & BIT(queue)))
 			continue;
-		packed = zx279133_idm_rx_count(eth, queue & 7);
-		count = queue < 8 ? packed & 0xffff : packed >> 16;
+		if (queue >= 16) {
+			packed = readl(eth->base + ZX279133_IDM_BASE +
+				       0x00e4 + ((queue - 16) >> 1) * 4);
+			count = (queue & 1) ? (packed >> 16) : (packed & 0xffff);
+		} else {
+			packed = zx279133_idm_rx_count(eth, queue & 7);
+			count = queue < 8 ? packed & 0xffff : packed >> 16;
+		}
 		count = min_t(u16, count, budget - work);
 		if (count)
 			work += zx279133_idm_rx_process_queue(eth, napi, queue,
@@ -1689,9 +1720,9 @@ static void zx279133_idm_tx_configure(struct zx279133_eth *eth)
 	 */
 	writel(0x07ffffff, idm + 0x0040);
 	writel(ZX279133_IDM_DIRECT_RX_MASK, idm + 0x0044);
-	writel(0x00ff0000, idm + 0x0048);
+	writel(0, idm + 0x0048);
 	/* No vendor buffer-release callback is used by the page_pool path. */
-	writel(0, idm + 0x004c);
+	writel(ZX279133_IDM_RLS_IRQ_MASK, idm + 0x004c);
 	writel(ZX279133_IDM_LOCAL_MASK, idm + 0x0050);
 	writel(0x000007c1, idm + 0x006c);
 

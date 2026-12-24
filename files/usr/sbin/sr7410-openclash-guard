@@ -1,0 +1,178 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# SR7410 OpenClash boot safety guard & crash-loop circuit breaker.
+# Mirrors sr7410-cpu's two-phase journal so a high-load crash/panic/WDT reset
+# while OpenClash is active never traps the router in a DNS-blackhole reboot loop.
+
+umask 077
+STATE_DIR=/etc/sr7410-openclash
+STATE="$STATE_DIR/state"
+LOCK=/var/lock/sr7410-openclash-guard.lock
+BOOT_ID=/proc/sys/kernel/random/boot_id
+NOTICE=/tmp/sr7410-openclash-guard.notice
+
+log_msg() {
+	logger -t sr7410-openclash-guard -p "$1" "$2" 2>/dev/null || true
+}
+
+persistent_storage() {
+	awk '$2 == "/overlay" && ($3 == "jffs2" || $3 == "ubifs" || $3 == "ext4" || $3 == "f2fs") { found=1 } END { exit !found }' /proc/mounts
+}
+
+load_state() {
+	armed=-
+	unclean_cnt=0
+	reason=default
+	[ -e "$STATE" ] || return 0
+	read -r version armed unclean_cnt reason extra < "$STATE" || version=invalid
+	if [ "$version" != v1 ] || [ -n "$extra" ]; then
+		armed=-; unclean_cnt=0; reason=invalid_state
+		return 0
+	fi
+	case "$armed" in -) ;; *[!a-f0-9-]*|'') armed=- ;; esac
+	case "$unclean_cnt" in ''|*[!0-9]*) unclean_cnt=0 ;; esac
+	case "$reason" in
+		default|armed|clean_stop|unclean_restart_bypassed|user_disabled|invalid_state) ;;
+		*) reason=invalid_state ;;
+	esac
+}
+
+save_state() {
+	persistent_storage || return 0
+	mkdir -p "$STATE_DIR" || return 1
+	local tmp="$STATE.new.$$"
+	printf 'v1 %s %s %s\n' "$armed" "$unclean_cnt" "$reason" > "$tmp" || return 1
+	chmod 0600 "$tmp" && mv -f "$tmp" "$STATE" || return 1
+	sync
+}
+
+repair_dns() {
+	local dns_port resolvfile cachesize servers s changed=0 has_clash_srv=0
+	dns_port="$(uci -q get openclash.config.dns_port || echo 7874)"
+	resolvfile="$(uci -q get openclash.config.dnsmasq_resolvfile || echo /tmp/resolv.conf.d/resolv.conf.auto)"
+	[ -n "$resolvfile" ] || resolvfile="/tmp/resolv.conf.d/resolv.conf.auto"
+	cachesize="$(uci -q get openclash.config.dnsmasq_cachesize || echo 1000)"
+	case "$cachesize" in ''|*[!0-9]*) cachesize=1000 ;; esac
+	[ "$cachesize" -gt 0 ] 2>/dev/null || cachesize=1000
+
+	servers="$(uci -q get dhcp.@dnsmasq[0].server || true)"
+	for s in $servers; do
+		case "$s" in
+			"127.0.0.1#${dns_port}"|"127.0.0.1#7874") has_clash_srv=1 ;;
+		esac
+	done
+
+	if [ "$has_clash_srv" = 1 ]; then
+		for s in $servers; do
+			case "$s" in
+				"127.0.0.1#${dns_port}"|"127.0.0.1#7874")
+					uci -q del_list "dhcp.@dnsmasq[0].server=$s" && changed=1
+					;;
+			esac
+		done
+	fi
+
+	if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ]; then
+		uci -q set dhcp.@dnsmasq[0].noresolv='0'
+		changed=1
+	fi
+	if [ -z "$(uci -q get dhcp.@dnsmasq[0].resolvfile)" ]; then
+		uci -q set "dhcp.@dnsmasq[0].resolvfile=$resolvfile"
+		changed=1
+	fi
+	if [ "$(uci -q get dhcp.@dnsmasq[0].cachesize)" = "0" ]; then
+		uci -q set "dhcp.@dnsmasq[0].cachesize=$cachesize"
+		changed=1
+	fi
+
+	if [ "$changed" = 1 ]; then
+		uci commit dhcp
+		log_msg daemon.warn "Restored dnsmasq upstream resolvfile before network/OpenClash bringup"
+	fi
+}
+
+cmd_boot() {
+	local oc_en
+	load_state
+	oc_en="$(uci -q get openclash.config.enable || echo 0)"
+
+	if [ "$oc_en" = "1" ] && [ "$armed" != "-" ]; then
+		unclean_cnt=$((unclean_cnt + 1))
+		uci set openclash.config.enable='0'
+		uci commit openclash
+		armed=-
+		reason=unclean_restart_bypassed
+		save_state || true
+		printf 'Detected unclean restart while OpenClash was armed (count=%s); OpenClash auto-start safely bypassed for recovery.\n' "$unclean_cnt" > "$NOTICE"
+		log_msg daemon.err "Detected unclean restart while OpenClash was armed (count=$unclean_cnt); bypassed OpenClash auto-start to protect boot recovery"
+		repair_dns
+		return 0
+	fi
+
+	# Always clear stale 127.0.0.1#7874 / noresolv=1 left in flash before S19dnsmasq;
+	# if OpenClash starts cleanly at S99 it will re-attach DNS redirect once clash listens.
+	if ! pidof clash >/dev/null 2>&1; then
+		repair_dns
+	fi
+
+	if [ "$oc_en" != "1" ] && [ "$armed" != "-" ]; then
+		armed=-
+		reason=user_disabled
+		save_state || true
+	fi
+}
+
+cmd_arm() {
+	local oc_en boot
+	[ "$(uci -q get openclash.config.enable)" = "1" ] || return 0
+	read -r boot < "$BOOT_ID" 2>/dev/null || boot=""
+	[ -n "$boot" ] || return 1
+	load_state
+	if [ "$armed" = "$boot" ] && [ "$reason" = "armed" ]; then
+		return 0
+	fi
+	armed="$boot"
+	reason=armed
+	save_state
+}
+
+cmd_stop() {
+	load_state
+	armed=-
+	reason=clean_stop
+	save_state || true
+	# Only restore dnsmasq if OpenClash has stopped running
+	if [ "$(uci -q get openclash.config.enable)" != "1" ] || ! pidof clash >/dev/null 2>&1; then
+		repair_dns
+	fi
+}
+
+cmd_status() {
+	load_state
+	printf '{"oc_enabled":%s,"armed":%s,"unclean_count":%s,"reason":"%s","bypass_notice":%s}\n' \
+		"$([ "$(uci -q get openclash.config.enable)" = "1" ] && printf true || printf false)" \
+		"$([ "$armed" != "-" ] && printf true || printf false)" \
+		"$unclean_cnt" \
+		"$reason" \
+		"$([ -f "$NOTICE" ] && printf true || printf false)"
+}
+
+case "${1:-}" in
+	status) cmd_status; exit 0 ;;
+	boot|arm|stop) ;;
+	*) echo "Usage: $0 {boot|arm|stop|status}" >&2; exit 2 ;;
+esac
+
+mkdir -p /var/lock || exit 1
+exec 9> "$LOCK" || exit 1
+tries=0
+while ! flock -n 9; do
+	tries=$((tries + 1))
+	[ "$tries" -ge 15 ] && exit 1
+	sleep 1
+done
+case "$1" in
+	boot) cmd_boot ;;
+	arm) cmd_arm ;;
+	stop) cmd_stop ;;
+esac

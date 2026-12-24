@@ -23,6 +23,7 @@ mkdir "$LOCK" 2>/dev/null || exit 0
 	trap 'exit 143' HUP INT TERM
 	sleep 3
 	[ "$(uci -q get openclash.config.enable)" = "1" ] || exit 0
+	[ -x /usr/sbin/sr7410-openclash-guard ] && /usr/sbin/sr7410-openclash-guard arm >/dev/null 2>&1 || true
 	/etc/init.d/openclash enabled >/dev/null 2>&1 || /etc/init.d/openclash enable >/dev/null 2>&1 || true
 	rm -f "$MARKER" || exit 1
 	if [ -x /etc/init.d/sr7410-feature-guard ] && ! /etc/init.d/sr7410-feature-guard reload >/dev/null 2>&1; then

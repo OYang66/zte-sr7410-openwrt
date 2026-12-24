@@ -24,6 +24,7 @@
 #include <net/pkt_cls.h>
 
 #include "zx279133.h"
+#include "zx279133-woe.h"
 
 #define ZX279133_FAST_KEY_SIZE		16
 #define ZX279133_FAST_DATA_SIZE		32
@@ -834,6 +835,8 @@ zx279133_flow_dev_port(struct zx279133_eth *eth, struct net_device *dev,
 	    (!READ_ONCE(eth->native_probe_complete) ||
 	     READ_ONCE(eth->native_faulted))))
 		return ZX279133_FLOW_PORT_NONE;
+	if (zx279133_woe_lookup_dev(eth, dev, gemport))
+		return ZX279133_FLOW_PORT_LAN;
 	if (dev == eth->ndev) {
 		*gemport = zx279133_tx_port;
 		if (eth->native_four_uni)
@@ -1758,10 +1761,204 @@ static const struct attribute_group zx279133_wan_ports_group = {
 	.attrs = zx279133_wan_ports_attrs,
 };
 
+static int zx279133_flow_indr_bind_cb(struct net_device *dev,
+				      struct Qdisc *sch, void *cb_priv,
+				      enum tc_setup_type type, void *type_data,
+				      void *data,
+				      void (*cleanup)(struct flow_block_cb *block_cb))
+{
+	struct zx279133_flow_offload *offload = cb_priv;
+	struct flow_block_offload *f = type_data;
+	struct zx279133_flow_block *block;
+	struct flow_block_cb *block_cb;
+
+	if (type != TC_SETUP_FT)
+		return -EOPNOTSUPP;
+	if (f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+		return -EOPNOTSUPP;
+
+	f->driver_block_list = &offload->block_cb_list;
+	switch (f->command) {
+	case FLOW_BLOCK_BIND:
+		if (!zx279133_woe_is_wifi_dev(offload->eth, dev))
+			return -EOPNOTSUPP;
+		block_cb = flow_block_cb_lookup(f->block, zx279133_flow_block_cb, dev);
+		if (block_cb) {
+			flow_block_cb_incref(block_cb);
+			return 0;
+		}
+		block = kzalloc(sizeof(*block), GFP_KERNEL);
+		if (!block)
+			return -ENOMEM;
+		block->offload = offload;
+		block->ndev = dev;
+		block->fblock = f->block;
+		block_cb = flow_indr_block_cb_alloc(zx279133_flow_block_cb, dev,
+						    block, zx279133_flow_block_release,
+						    f, dev, sch, data, offload, cleanup);
+		if (IS_ERR(block_cb)) {
+			kfree(block);
+			return PTR_ERR(block_cb);
+		}
+		flow_block_cb_incref(block_cb);
+		flow_block_cb_add(block_cb, f);
+		list_add_tail(&block_cb->driver_list, &offload->block_cb_list);
+		return 0;
+	case FLOW_BLOCK_UNBIND:
+		block_cb = flow_block_cb_lookup(f->block, zx279133_flow_block_cb, dev);
+		if (!block_cb)
+			return -ENOENT;
+		if (!flow_block_cb_decref(block_cb)) {
+			flow_block_cb_remove(block_cb, f);
+			list_del(&block_cb->driver_list);
+			if (!zx279133_flow_block_bound(offload, f->block))
+				zx279133_flow_entries_clear_block(offload, f->block);
+		}
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+static void zx279133_flow_indr_release(void *cb_priv) {}
+
+static struct zx279133_flow_offload *g_zx279133_flow_offload;
+
+int zx279133_offload_zcam_hash_add(struct zx279133_eth *eth, u8 selector,
+				   const u8 *key, u8 key_len,
+				   const u32 *entry_words, unsigned int words,
+				   u8 *zblock, u8 *zcell, u8 *zaddr)
+{
+	struct zx279133_flow_offload *offload = eth ? eth->flow_offload : NULL;
+	u8 padded_key[ZX279133_FAST_KEY_SIZE] = {};
+	int ret;
+
+	if (!offload || !key || !entry_words || !zblock || !zcell || !zaddr ||
+	    key_len > ZX279133_FAST_KEY_SIZE || (words != 4 && words != 8))
+		return -EINVAL;
+
+	memcpy(padded_key, key, key_len);
+	mutex_lock(&offload->lock);
+	ret = zx279133_zcam_alloc(offload, padded_key, selector,
+				  zblock, zcell, zaddr);
+	if (!ret) {
+		ret = zx279133_zcam_write(offload, *zblock, *zcell, *zaddr,
+					  entry_words, words);
+		if (ret)
+			clear_bit(zx279133_zcam_slot(*zblock, *zcell, *zaddr),
+				  offload->zcam_used);
+	}
+	mutex_unlock(&offload->lock);
+	return ret;
+}
+
+int zx279133_offload_zcam_hash_del(struct zx279133_eth *eth, u8 zblock,
+				   u8 zcell, u8 zaddr, unsigned int words)
+{
+	struct zx279133_flow_offload *offload = eth ? eth->flow_offload : NULL;
+	u32 zero[8] = {};
+	int ret;
+
+	if (!offload || (words != 4 && words != 8))
+		return -EINVAL;
+
+	mutex_lock(&offload->lock);
+	ret = zx279133_zcam_write(offload, zblock, zcell, zaddr, zero, words);
+	clear_bit(zx279133_zcam_slot(zblock, zcell, zaddr), offload->zcam_used);
+	mutex_unlock(&offload->lock);
+	return ret;
+}
+
+unsigned int zx279133_offload_flush_ppu(struct zx279133_eth *eth, u16 ppu_port)
+{
+	struct zx279133_flow_offload *offload = eth ? eth->flow_offload : NULL;
+	struct zx279133_flow_entry *entry;
+	unsigned long index;
+	unsigned int flushed = 0;
+
+	if (!offload)
+		return 0;
+
+	mutex_lock(&offload->lock);
+	xa_for_each(&offload->flows, index, entry) {
+		if (entry->egress_ppu != ppu_port)
+			continue;
+		if (!zx279133_flow_entry_remove(offload, entry, index))
+			flushed++;
+		else
+			dev_warn(offload->eth->dev,
+				 "failed to flush hardware flow %lu (ppu=0x%x)\n",
+				 index, ppu_port);
+	}
+	mutex_unlock(&offload->lock);
+	return flushed;
+}
+
+int zx279133_woe_setup_tc(struct net_device *dev, enum tc_setup_type type,
+			  void *type_data)
+{
+	struct zx279133_flow_offload *offload = READ_ONCE(g_zx279133_flow_offload);
+	struct flow_block_offload *f = type_data;
+	struct zx279133_flow_block *block;
+	struct flow_block_cb *block_cb;
+
+	if (type != TC_SETUP_FT || !offload || !dev)
+		return -EOPNOTSUPP;
+	if (f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+		return -EOPNOTSUPP;
+
+	f->driver_block_list = &offload->block_cb_list;
+	switch (f->command) {
+	case FLOW_BLOCK_BIND:
+		if (!zx279133_woe_is_wifi_dev(offload->eth, dev))
+			return -EOPNOTSUPP;
+		block_cb = flow_block_cb_lookup(f->block, zx279133_flow_block_cb, dev);
+		if (block_cb) {
+			flow_block_cb_incref(block_cb);
+			return 0;
+		}
+		block = kzalloc(sizeof(*block), GFP_KERNEL);
+		if (!block)
+			return -ENOMEM;
+		block->offload = offload;
+		block->ndev = dev;
+		block->fblock = f->block;
+		block_cb = flow_block_cb_alloc(zx279133_flow_block_cb, dev,
+					       block, zx279133_flow_block_release);
+		if (IS_ERR(block_cb)) {
+			kfree(block);
+			return PTR_ERR(block_cb);
+		}
+		flow_block_cb_incref(block_cb);
+		flow_block_cb_add(block_cb, f);
+		list_add_tail(&block_cb->driver_list, &offload->block_cb_list);
+		dev_info(offload->eth->dev, "woe flowtable BIND %s\n", dev->name);
+		return 0;
+	case FLOW_BLOCK_UNBIND:
+		block_cb = flow_block_cb_lookup(f->block, zx279133_flow_block_cb, dev);
+		if (!block_cb)
+			return -ENOENT;
+		if (!flow_block_cb_decref(block_cb)) {
+			flow_block_cb_remove(block_cb, f);
+			list_del(&block_cb->driver_list);
+			if (!zx279133_flow_block_bound(offload, f->block))
+				zx279133_flow_entries_clear_block(offload, f->block);
+		}
+		dev_info(offload->eth->dev, "woe flowtable UNBIND %s\n", dev->name);
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+EXPORT_SYMBOL_GPL(zx279133_woe_setup_tc);
+
 static void zx279133_flow_offload_cleanup(void *data)
 {
 	struct zx279133_flow_offload *offload = data;
 
+	WRITE_ONCE(g_zx279133_flow_offload, NULL);
+	flow_indr_dev_unregister(zx279133_flow_indr_bind_cb, offload,
+				 zx279133_flow_indr_release);
 	zx279133_flow_entries_clear(offload, false);
 	rhashtable_destroy(&offload->reply_flows);
 	rhashtable_destroy(&offload->key_flows);
@@ -1921,6 +2118,11 @@ int zx279133_flow_offload_init(struct zx279133_eth *eth)
 	INIT_LIST_HEAD(&offload->block_cb_list);
 	INIT_LIST_HEAD(&offload->hosts);
 	eth->flow_offload = offload;
+
+	WRITE_ONCE(g_zx279133_flow_offload, offload);
+	ret = flow_indr_dev_register(zx279133_flow_indr_bind_cb, offload);
+	if (ret)
+		dev_warn(eth->dev, "flow_indr_dev_register failed: %d\n", ret);
 
 	ret = devm_add_action_or_reset(eth->dev,
 				       zx279133_flow_offload_cleanup, offload);

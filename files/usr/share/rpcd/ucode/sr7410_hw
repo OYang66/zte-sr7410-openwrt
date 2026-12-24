@@ -37,35 +37,51 @@ function get_cpu_info() {
 	};
 }
 
-function get_radio_live(ifname, uci_rxant) {
+function get_radio_live(ifname, uci_rxant, uci_htmode, bus) {
 	if (!access(`/sys/class/net/${ifname}`))
 		return { iface: ifname, up: false };
 
 	let info = rcmd(`iw dev ${ifname} info 2>/dev/null`);
 	let m_ch = match(info, /channel\s+(\d+)\s+\((\d+)\s*MHz\),\s*width:\s*([0-9]+\s*MHz)/);
 	let m_tx = match(info, /txpower\s+([0-9.]+)\s*dBm/);
+	let freq_mhz = m_ch ? +m_ch[2] : null;
 
-	let sta_out = rcmd(`iw dev ${ifname} station dump 2>/dev/null`);
 	let clients = 0;
-	for (let line in split(sta_out, '\n')) {
-		if (index(line, 'Station ') === 0)
-			clients++;
+	let cl_res = bus ? bus.call(`hostapd.${ifname}`, 'get_clients') : null;
+	if (cl_res && type(cl_res.clients) == 'object') {
+		clients = length(keys(cl_res.clients));
+	} else {
+		let sta_out = rcmd(`iw dev ${ifname} station dump 2>/dev/null`);
+		for (let line in split(sta_out, '\n')) {
+			if (index(line, 'Station ') === 0)
+				clients++;
+		}
 	}
 
 	let noise = null;
-	let iw_out = rcmd(`iwinfo ${ifname} info 2>/dev/null`);
-	let m_noise = match(iw_out, /Noise:\s*(-?\d+)\s*dBm/);
-	if (m_noise)
-		noise = +m_noise[1];
-	let m_mode = match(iw_out, /HT Mode:\s*(\S+)/);
+	let surv = rcmd(`iw dev ${ifname} survey dump 2>/dev/null`);
+	let in_use = false;
+	for (let ln in split(surv, '\n')) {
+		if (index(ln, 'Survey data from') === 0) {
+			in_use = false;
+		} else if (index(ln, 'frequency:') >= 0) {
+			in_use = index(ln, '[in use]') >= 0;
+		} else if (in_use) {
+			let m_noise = match(ln, /noise:\s*(-?\d+)\s*dBm/);
+			if (m_noise) {
+				noise = +m_noise[1];
+				break;
+			}
+		}
+	}
 
 	return {
 		iface: ifname,
 		up: true,
 		channel: m_ch ? +m_ch[1] : null,
-		freq_mhz: m_ch ? +m_ch[2] : null,
+		freq_mhz: freq_mhz,
 		width: m_ch ? m_ch[3] : null,
-		htmode: m_mode ? m_mode[1] : null,
+		htmode: uci_htmode || null,
 		txpower_dbm: m_tx ? sprintf('%.1f', +m_tx[1]) : null,
 		noise_dbm: noise,
 		clients: clients,
@@ -73,7 +89,7 @@ function get_radio_live(ifname, uci_rxant) {
 	};
 }
 
-function get_wifi_info(u) {
+function get_wifi_info(u, bus) {
 	let pci_count = 0;
 	let pci_list = [];
 	let devs = lsdir('/sys/bus/pci/devices') || [];
@@ -93,6 +109,8 @@ function get_wifi_info(u) {
 
 	let mem_mode = rtxt('/sys/module/ath12k/parameters/sr7410_mem_mode');
 	let rxant_2g = u.get('wireless', 'radio1', 'rxantenna') || '';
+	let htmode_5g = u.get('wireless', 'radio0', 'htmode') || '';
+	let htmode_2g = u.get('wireless', 'radio1', 'htmode') || '';
 	let radio5g = null;
 	let radio2g = null;
 
@@ -100,12 +118,14 @@ function get_wifi_info(u) {
 	for (let ifname in net_devs) {
 		if (!match(ifname, /^phy\d+-ap\d+$/))
 			continue;
-		let r = get_radio_live(ifname, null);
+		let r = get_radio_live(ifname, null, null, bus);
 		if (!r || !r.up || !r.freq_mhz)
 			continue;
 		if (r.freq_mhz >= 5000 && !radio5g) {
+			r.htmode = htmode_5g || null;
 			radio5g = r;
 		} else if (r.freq_mhz < 3000 && !radio2g) {
+			r.htmode = htmode_2g || null;
 			r.rxantenna = rxant_2g || null;
 			radio2g = r;
 		}
@@ -129,7 +149,7 @@ function get_wifi_info(u) {
 	};
 }
 
-function get_eth_info(u) {
+function get_eth_info(u, bus) {
 	let phy_2p5g = 0;
 	let phy_1g = 0;
 	let mdio_devs = lsdir('/sys/bus/mdio_bus/devices') || [];
@@ -164,10 +184,7 @@ function get_eth_info(u) {
 
 	let wan_proto = u.get('network', 'wan', 'proto') || 'unknown';
 	let wan_dev = u.get('network', 'wan', 'device') || 'eth0';
-	let bus = connect();
 	let wan_st = bus ? (bus.call('network.interface.wan', 'status') || {}) : {};
-	if (bus)
-		bus.disconnect();
 
 	return {
 		soc_mac: 'ZTE ZX279133 片内以太网 (2x XMAC 2.5G + 4x SMAC 1G)',
@@ -181,7 +198,7 @@ function get_eth_info(u) {
 	};
 }
 
-function get_offload_info(u) {
+function get_offload_info(u, wifi_ifname) {
 	let fw_sw = false;
 	let fw_hw = false;
 	u.foreach('firewall', 'defaults', (s) => {
@@ -272,7 +289,7 @@ function get_offload_info(u) {
 	let qdisc = rtxt('/proc/sys/net/core/default_qdisc') || 'fq_codel';
 	let rps_lan1 = rtxt(`/sys/class/net/${wan_dev_rps}/queues/rx-0/rps_cpus`);
 	let rfs_lan1 = rtxt(`/sys/class/net/${wan_dev_rps}/queues/rx-0/rps_flow_cnt`);
-	let rps_wifi = rtxt('/sys/class/net/phy0-ap0/queues/rx-0/rps_cpus');
+	let rps_wifi = rtxt(`/sys/class/net/${wifi_ifname || 'phy0-ap0'}/queues/rx-0/rps_cpus`);
 
 	let npu_state = 'disabled';
 	let npu_reason = '未开启硬件流表卸载';
@@ -341,7 +358,7 @@ const methods = {
 	status: {
 		call: function() {
 			let now = time();
-			if (cached_status && now >= cached_at && now - cached_at < 3)
+			if (cached_status && now >= cached_at && now - cached_at < 5)
 				return cached_status;
 			let u = cursor();
 			u.load('network');
@@ -349,11 +366,17 @@ const methods = {
 			u.load('firewall');
 			u.load('openclash');
 
-			let off = get_offload_info(u);
+			let bus = connect();
+			let wifi = get_wifi_info(u, bus);
+			let eth = get_eth_info(u, bus);
+			if (bus)
+				bus.disconnect();
+			let wifi_ifname = wifi.radio5g?.up ? wifi.radio5g.iface : (wifi.radio2g?.up ? wifi.radio2g.iface : 'phy0-ap0');
+			let off = get_offload_info(u, wifi_ifname);
 			cached_status = {
 				cpu: get_cpu_info(),
-				wifi: get_wifi_info(u),
-				ethernet: get_eth_info(u),
+				wifi: wifi,
+				ethernet: eth,
 				npu: off.npu,
 				sw_offload: off.sw,
 				sampled_at: now

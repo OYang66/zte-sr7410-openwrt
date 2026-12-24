@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Runs before dnsmasq (S19) and openclash (S99) to clear orphaned DNS hijacks
+# and bypass OpenClash auto-start if the previous boot ended in an unclean crash.
+START=18
+STOP=01
+
+boot() {
+	/usr/sbin/sr7410-openclash-guard boot
+}
+
+start() {
+	/usr/sbin/sr7410-openclash-guard boot
+}
+
+stop() {
+	/usr/sbin/sr7410-openclash-guard stop
+}

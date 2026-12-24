@@ -666,6 +666,9 @@ struct hal_srng {
 	/* Size of ring entry */
 	u32 entry_size;
 
+	/* Optional external HW pointer paddr (e.g., ZX279133 WOE RD/WR ptr) */
+	u64 ext_ptr_paddr;
+
 	/* Interrupt timer threshold - in micro seconds */
 	u32 intr_timer_thres_us;
 
@@ -1163,6 +1166,10 @@ int ath12k_hal_srng_src_num_free(struct ath12k_base *ab, struct hal_srng *srng,
 void ath12k_hal_srng_access_begin(struct ath12k_base *ab,
 				  struct hal_srng *srng);
 void ath12k_hal_srng_access_end(struct ath12k_base *ab, struct hal_srng *srng);
+void ath12k_hal_srng_access_end_deferred(struct ath12k_base *ab,
+					 struct hal_srng *srng);
+void ath12k_hal_srng_set_ext_ptr(struct ath12k_base *ab,
+				 struct hal_srng *srng, u64 ext_paddr);
 int ath12k_hal_srng_setup(struct ath12k_base *ab, enum hal_ring_type type,
 			  int ring_num, int mac_id,
 			  struct hal_srng_params *params);

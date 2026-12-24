@@ -71,12 +71,13 @@ for(let pmn of networks)
 res.push(E('br'),renderNetworkBadge(pmn,zmap[pmn.getName()]));if(res.length>1)
 res[0]=N_((res.length-1)/2,'Part of network:','Part of networks:');else
 res[0]=_('Port is not part of any network');return E([],res);}
-return baseclass.extend({title:_('Port status'),load(){return Promise.all([L.resolveDefault(callGetBuiltinEthernetPorts(),[]),L.resolveDefault(fs.read('/etc/board.json'),'{}'),firewall.getZones(),network.getNetworks(),uci.load('network')]).then((data)=>{const builtinPorts=data[0]||[];const board=JSON.parse(data[1]||'{}');const allPorts=new Set();builtinPorts.forEach((port)=>{if(port.device)
+return baseclass.extend({title:_('Port status'),load(){return Promise.all([L.resolveDefault(callGetBuiltinEthernetPorts(),[]),L.resolveDefault(fs.read('/etc/board.json'),'{}'),firewall.getZones(),network.getNetworks(),uci.load('network'),L.resolveDefault(fs.stat('/sys/class/pse'),null)]).then((data)=>{const builtinPorts=data[0]||[];const board=JSON.parse(data[1]||'{}');const hasPse=!!data[5];const allPorts=new Set();builtinPorts.forEach((port)=>{if(port.device)
 allPorts.add(port.device);});if(allPorts.size===0&&board.network){['lan','wan'].forEach((role)=>{if(board.network[role]){if(Array.isArray(board.network[role].ports))
 board.network[role].ports.forEach((p)=>allPorts.add(p));else if(board.network[role].device)
 allPorts.add(board.network[role].device);}});}
+if(!hasPse){data[5]={};return data;}
 const psePromises=Array.from(allPorts).map((devname)=>{return L.resolveDefault(callNetworkDeviceStatus(devname),{}).then((status)=>{return{name:devname,pse:status.pse||null};});});return Promise.all(psePromises).then((pseResults)=>{const pseMap={};pseResults.forEach((r)=>{if(r.pse)
-pseMap[r.name]=r.pse;});data.push(pseMap);return data;});});},render(data){if(L.hasSystemFeature('swconfig'))
+pseMap[r.name]=r.pse;});data[5]=pseMap;return data;});});},render(data){if(L.hasSystemFeature('swconfig'))
 return null;const board=JSON.parse(data[1]),port_map=buildInterfaceMapping(data[2],data[3]),pseMap=data[5]||{};let known_ports=[];if(Array.isArray(data[0])&&data[0].length>0){known_ports=data[0].map(port=>({...port,netdev:network.instantiateDevice(port.device)}));}
 else{if(L.isObject(board)&&L.isObject(board.network)){for(let k='lan';k!=null;k=(k=='lan')?'wan':null){if(!L.isObject(board.network[k]))
 continue;if(Array.isArray(board.network[k].ports))

@@ -7,7 +7,6 @@
 #include <linux/module.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
-#include <linux/of.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
 
@@ -16,6 +15,7 @@
 #include "hif.h"
 #include "mhi.h"
 #include "debug.h"
+#include "dp_woe.h"
 
 #define ATH12K_PCI_BAR_NUM		0
 #define ATH12K_PCI_DMA_MASK		36
@@ -346,10 +346,6 @@ static void ath12k_pci_force_wake(struct ath12k_base *ab)
 	mdelay(5);
 }
 
-static bool sr7410_pci0_retained_reset;
-module_param(sr7410_pci0_retained_reset, bool, 0600);
-MODULE_PARM_DESC(sr7410_pci0_retained_reset, "Lab: preserve PCI0 SoC reset state on ZX279133");
-
 static void ath12k_pci_sw_reset(struct ath12k_base *ab, bool power_on)
 {
 	if (power_on) {
@@ -360,12 +356,7 @@ static void ath12k_pci_sw_reset(struct ath12k_base *ab, bool power_on)
 
 	ath12k_mhi_clear_vector(ab);
 	ath12k_pci_clear_dbg_registers(ab);
-	if (sr7410_pci0_retained_reset && power_on &&
-	    pci_domain_nr(ath12k_pci_priv(ab)->pdev->bus) == 0 &&
-	    of_machine_is_compatible("zte,zx279133-sr1010"))
-		ath12k_info(ab, "OBS_PCI0_RETAINED_RESET cold PCI decode/MSI state preserved\n");
-	else
-		ath12k_pci_soc_global_reset(ab);
+	ath12k_pci_soc_global_reset(ab);
 	ath12k_mhi_set_mhictrl_reset(ab);
 }
 
@@ -912,6 +903,7 @@ static int ath12k_pci_claim(struct ath12k_pci *ab_pci, struct pci_dev *pdev)
 
 	pci_set_master(pdev);
 
+	ab->mem_pa = pci_resource_start(pdev, ATH12K_PCI_BAR_NUM);
 	ab->mem_len = pci_resource_len(pdev, ATH12K_PCI_BAR_NUM);
 	ab->mem = pci_iomap(pdev, ATH12K_PCI_BAR_NUM, 0);
 	if (!ab->mem) {
@@ -1678,7 +1670,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	if (ret)
 		goto err_pci_msi_free;
 
-	ret = ath12k_pci_set_irq_affinity_hint(ab_pci, cpumask_of((pci_domain_nr(pdev->bus) == 0 && num_online_cpus() > 1) ? 1 : 0));
+	ret = ath12k_pci_set_irq_affinity_hint(ab_pci, cpumask_of(0));
 	if (ret) {
 		ath12k_err(ab, "failed to set irq affinity %d\n", ret);
 		goto err_pci_msi_free;
@@ -1813,8 +1805,12 @@ static void ath12k_pci_shutdown(struct pci_dev *pdev)
 	struct ath12k_base *ab = pci_get_drvdata(pdev);
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
 
+	pr_emerg("ath12k_pci_shutdown: enter active=%u band=%u\n", ab->dp.woe_band.active, ab->dp.woe_band.band_id);
+	ath12k_dp_woe_detach(ab);
+	pr_emerg("ath12k_pci_shutdown: woe_detach done\n");
 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
 	ath12k_pci_hw_group_power_down(ab->ag);
+	pr_emerg("ath12k_pci_shutdown: done\n");
 }
 
 static __maybe_unused int ath12k_pci_pm_suspend(struct device *dev)

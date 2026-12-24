@@ -1,6 +1,19 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R29 / Kernel #2258）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R30 / Kernel #2260）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2258`（含 `sr7410-overclock` 保护设备树）+ RootFS `V5R29`**（2026-12-20）。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2260`（含 `sr7410-overclock` 温控超频设备树 + 双向 Wi-Fi WOE/NPU 硬卸载）+ RootFS `V5R30`**。
+
+---
+
+## V5R30 / Kernel #2260 Wi-Fi 上下行硬件加速、OpenClash 防死循环自救与全链路调优
+
+- **🚀 Wi-Fi 上下行双向硬件加速（Track 2 WOE + `ath12k` + ZTE NPU）**：
+  - 在 Kernel `#2260` 中打通 `ZX279133` WOE/NPU 与高通 `ath12k`（`QCN9274`）双向直通路径：下行 `WOE TX`（修复原厂 SDT `0x65/0x68/0x6b/0x6e` AP `mode=0` 与 `np2_tx` 回退直发）+ 上行 `z6b=1` IDM RLS 硬卸载，由 `S96sr7410-woe` 在网络与 `eth0`/PPU 初始化完成后自动激活 `mode 3`，并提供 `/usr/sbin/sr7410-woe-lab`（支持 `status / enable / disable / off`）。
+  - 在 ~49k pps 无线硬件加速转发期间 CPU 空闲率仍高达 `93.3%`，Wi-Fi 6/7 高速测速实测多轮稳定 `1433 ~ 1523.28 Mbps`；同步保留并完善 `33 dBm` 监管上限解锁（2.4G `30 dBm` / 5G `29 dBm`）及安全回退开关。
+- **🛡️ OpenClash 高负载防重启死循环保护与概览提速**：
+  - 新增 `/usr/sbin/sr7410-openclash-guard`（`S18`/`K01`）与 `sr7410-feature-guard` 协同，Non-TUN（Fake-IP / Redirect / TProxy）模式下直连流量可安全保留 NPU/WOE 硬件加速；`openclash_watchdog.sh` 在可用内存低于 80 MiB 时抑制峰值线程并发；`uhttpd` `max_requests` 提升至 `50`，显著加快 LuCI 概览页首次并发加载。
+- **⚙️ USB 存储 / `nlbwmon` / 升级回退防护 / 内核调优**：
+  - 补全 `usb-storage.ko`、`uas.ko`、`crc16.ko`、`mbcache.ko`、`jbd2.ko`、`ext4.ko`（与 `#2259` ABI 对齐）及 `05-sr7410-usb-ext4` 自动加载，并从 `modules.builtin` 清理重名内置条目以消除 `modprobe` 重复告警；恢复 `/etc/rc.d/S60nlbwmon` 解决带宽监控空白报错。
+  - 新增 `/lib/upgrade/sr7410-cpu.sh` 升级前清理钩子，防止 `sysupgrade` 保留配置升级后误触发 `sr7410-cpu` `unclean_restart` 降回 `1.0 GHz`；DTB 增补 `78°C passive` / `92°C hot` 温控降频保护；`sr7410-irq-balance` 将 `zx279133-idm-rls` 绑定 CPU0；`sysctl` `net.core.netdev_budget` 调整为 `400` 降低高并发抖动。
 
 ---
 

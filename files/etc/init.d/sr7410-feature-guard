@@ -2,13 +2,49 @@
 # Flowtable fastpath must not silently bypass QoS, TUN proxy, or multi-WAN policy.
 # Note: With ZX279133 dynamic PPU5/PPU6 WAN switching, both IPoE and PPPoE
 # single/dual-WAN hardware offload are supported natively. When OpenClash is
-# enabled in Redirect/Fake-IP/TProxy mode, hardware offload (flow_offloading_hw)
-# is disabled to keep NPU fastpath from bypassing OpenClash nftables chains,
-# while software flowtable offload remains available unless TUN mode is active.
+# enabled in non-TUN mode (Redirect/Fake-IP/TProxy), Track 2 WOE (sr7410-woe
+# mode 3), software offload, and ZTE NPU hardware flowtable offload all remain
+# allowed for direct traffic (OpenClash proxy flows terminate on 127.0.0.1 before
+# chain forward). TUN mode disables software offload, hardware offload, and WOE.
 START=99
 USE_PROCD=1
 
+LOCK_FILE=/var/lock/sr7410-feature-guard.lock
+
+disable_woe_if_active() {
+	local ctl="" cand active=0
+	for cand in /sys/devices/platform/soc/19000000.ethernet/woe_ctl /sys/bus/platform/devices/*ethernet*/woe_ctl; do
+		if [ -r "$cand" ]; then
+			ctl="$cand"
+			break
+		fi
+	done
+	if [ -n "$ctl" ] && grep -Eq 'active_mode=[123]|mode=[123]' "$ctl" 2>/dev/null; then
+		active=1
+	elif [ "$(cat /sys/module/ath12k/parameters/sr7410_woe_enable 2>/dev/null)" = "Y" ]; then
+		active=1
+	fi
+	[ "$active" = 1 ] || return 0
+	if [ -x /usr/sbin/sr7410-woe-lab ]; then
+		logger -t sr7410-feature-guard "Disabling ZX279133 WOE while OpenClash/HW-bypass policy is active"
+		if ! /usr/sbin/sr7410-woe-lab off >/dev/null 2>&1; then
+			[ -w "$ctl" ] && echo "mode 0" > "$ctl" 2>/dev/null || true
+		fi
+	elif [ -w "$ctl" ]; then
+		echo "mode 0" > "$ctl" 2>/dev/null || true
+	fi
+}
+
 apply_guard() {
+	mkdir -p /var/lock
+	exec 9>"$LOCK_FILE"
+	local _tries=0
+	while ! flock -n 9; do
+		_tries=$((_tries + 1))
+		[ "$_tries" -ge 20 ] && return 1
+		sleep 1
+	done
+
 	[ -x /usr/libexec/zx279133-wan-ports ] && /usr/libexec/zx279133-wan-ports >/dev/null 2>&1 || true
 
 	disable_all=0
@@ -25,24 +61,33 @@ apply_guard() {
 			*tun*) disable_all=1 ;;
 		esac
 
-		# Ensure OpenClash proxy optimization settings on IPv4-only / dual-stack WAN
-		if [ "$(uci -q get openclash.config.ipv6_enable)" != "1" ] && [ "$(uci -q get openclash.config.filter_aaaa_dns)" != "1" ]; then
+		# Ensure OpenClash proxy safety defaults without clobbering explicit user tuning
+		if [ "$(uci -q get openclash.config.ipv6_enable)" != "1" ] && [ -z "$(uci -q get openclash.config.filter_aaaa_dns)" ]; then
 			uci set openclash.config.filter_aaaa_dns='1'
 			oc_changed=1
 		fi
-		for oc_opt in china_ip_route enable_meta_sniffer router_self_proxy; do
-			if [ "$(uci -q get openclash.config.$oc_opt)" != "1" ]; then
+		for oc_opt in china_ip_route router_self_proxy; do
+			if [ -z "$(uci -q get openclash.config.$oc_opt)" ]; then
 				uci set openclash.config.$oc_opt='1'
 				oc_changed=1
 			fi
 		done
+		if [ -z "$(uci -q get openclash.config.skip_proxy_address)" ]; then
+			uci set openclash.config.skip_proxy_address='0'
+			oc_changed=1
+		fi
 		if [ "$oc_changed" = 1 ]; then
 			uci commit openclash
 		fi
+
+		[ -x /usr/sbin/sr7410-openclash-guard ] && /usr/sbin/sr7410-openclash-guard arm >/dev/null 2>&1 || true
+	elif [ -x /usr/sbin/sr7410-openclash-guard ]; then
+		/usr/sbin/sr7410-openclash-guard stop >/dev/null 2>&1 || true
 	fi
 
 	changed=0
 	if [ "$disable_all" = 1 ]; then
+		disable_woe_if_active
 		for key in flow_offloading flow_offloading_hw; do
 			[ "$(uci -q get firewall.@defaults[0].$key)" = "0" ] && continue
 			uci set firewall.@defaults[0].$key='0'
@@ -99,12 +144,15 @@ apply_guard() {
 		logger -t sr7410-feature-guard "Applied offload policy (disable_all=$disable_all disable_hw=$disable_hw)"
 	fi
 
-	if [ "$oc_enabled" = 1 ] && [ -x /etc/init.d/openclash ] && { [ "$changed" = 1 ] || [ "$oc_changed" = 1 ]; }; then
+	if [ "$oc_enabled" = 1 ] && [ -x /etc/init.d/openclash ] && pidof clash >/dev/null 2>&1 && { [ "$changed" = 1 ] || [ "$oc_changed" = 1 ]; }; then
 		/etc/init.d/openclash reload "firewall" >/dev/null 2>&1 || true
 		logger -t sr7410-feature-guard "Reloaded OpenClash (oc_changed=$oc_changed fw_changed=$changed)"
 	fi
 }
 
-start_service() { apply_guard; }
+start_service() {
+	apply_guard
+	( /bin/ubus call luci getFeatures >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+}
 reload_service() { apply_guard; }
 service_triggers() { procd_add_reload_trigger sqm qos eqos mwan3 openclash network firewall; }

@@ -14,6 +14,7 @@
 #include "wmi.h"
 #include "hw.h"
 #include "dp_tx.h"
+#include "dp_woe.h"
 #include "dp_rx.h"
 #include "testmode.h"
 #include "peer.h"
@@ -6334,6 +6335,8 @@ static int ath12k_mac_station_unauthorize(struct ath12k *ar,
 
 	spin_unlock_bh(&ar->ab->base_lock);
 
+	ath12k_dp_woe_peer_authorize(ar, arvif, arsta->addr, false);
+
 	/* Driver must clear the keys during the state change from
 	 * IEEE80211_STA_AUTHORIZED to IEEE80211_STA_ASSOC, since after
 	 * returning from here, mac80211 is going to delete the keys
@@ -6367,6 +6370,8 @@ static int ath12k_mac_station_authorize(struct ath12k *ar,
 		peer->is_authorized = true;
 
 	spin_unlock_bh(&ar->ab->base_lock);
+
+	ath12k_dp_woe_peer_authorize(ar, arvif, arsta->addr, true);
 
 	if (vif->type == NL80211_IFTYPE_STATION && arvif->is_up) {
 		ret = ath12k_wmi_set_peer_param(ar, arsta->addr,
@@ -8861,9 +8866,10 @@ static u8 ath12k_mac_get_tx_link(struct ieee80211_sta *sta, struct ieee80211_vif
 }
 
 /* Note: called under rcu_read_lock() */
-static void ath12k_mac_op_tx(struct ieee80211_hw *hw,
-			     struct ieee80211_tx_control *control,
-			     struct sk_buff *skb)
+static void ath12k_mac_tx_skb(struct ieee80211_hw *hw,
+			      struct ieee80211_tx_control *control,
+			      struct sk_buff *skb,
+			      struct ath12k_dp_tx_batch *batch)
 {
 	struct ath12k_skb_cb *skb_cb = ATH12K_SKB_CB(skb);
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
@@ -8962,7 +8968,7 @@ static void ath12k_mac_op_tx(struct ieee80211_hw *hw,
 	if (!vif->valid_links || !is_mcast || is_dvlan ||
 	    (skb_cb->flags & ATH12K_SKB_HW_80211_ENCAP) ||
 	    test_bit(ATH12K_FLAG_RAW_MODE, &ar->ab->dev_flags)) {
-		ret = ath12k_dp_tx(ar, arvif, skb, false, 0, is_mcast);
+		ret = ath12k_dp_tx_batch(ar, arvif, skb, false, 0, is_mcast, batch);
 		if (unlikely(ret)) {
 			ath12k_warn(ar->ab, "failed to transmit frame %d\n", ret);
 			ieee80211_free_txskb(ar->ah->hw, skb);
@@ -9023,8 +9029,9 @@ static void ath12k_mac_op_tx(struct ieee80211_hw *hw,
 			spin_unlock_bh(&tmp_ar->ab->base_lock);
 
 skip_peer_find:
-			ret = ath12k_dp_tx(tmp_ar, tmp_arvif,
-					   msdu_copied, true, mcbc_gsn, is_mcast);
+			ret = ath12k_dp_tx_batch(tmp_ar, tmp_arvif,
+						 msdu_copied, true, mcbc_gsn,
+						 is_mcast, batch);
 			if (unlikely(ret)) {
 				if (ret == -ENOMEM) {
 					/* Drops are expected during heavy multicast
@@ -9045,6 +9052,43 @@ skip_peer_find:
 		}
 		ieee80211_free_txskb(ar->ah->hw, skb);
 	}
+}
+
+static void ath12k_mac_op_tx(struct ieee80211_hw *hw,
+			     struct ieee80211_tx_control *control,
+			     struct sk_buff *skb)
+{
+	ath12k_mac_tx_skb(hw, control, skb, NULL);
+}
+
+static void ath12k_mac_op_wake_tx_queue(struct ieee80211_hw *hw,
+					struct ieee80211_txq *txq)
+{
+	struct ath12k_dp_tx_batch batch = {};
+	struct ieee80211_txq *queue;
+	u8 ac = txq->ac;
+
+	if (!ath12k_sr7410_dp_fastpath) {
+		ieee80211_handle_wake_tx_queue(hw, txq);
+		return;
+	}
+
+	rcu_read_lock();
+	ieee80211_txq_schedule_start(hw, ac);
+	while ((queue = ieee80211_next_txq(hw, ac))) {
+		struct ieee80211_tx_control control = {
+			.sta = queue->sta,
+		};
+		struct sk_buff *skb;
+
+		while ((skb = ieee80211_tx_dequeue(hw, queue)))
+			ath12k_mac_tx_skb(hw, &control, skb, &batch);
+
+		ath12k_dp_tx_flush_batch(&batch);
+		ieee80211_return_txq(hw, queue, false);
+	}
+	ieee80211_txq_schedule_end(hw, ac);
+	rcu_read_unlock();
 }
 
 void ath12k_mac_drain_tx(struct ath12k *ar)
@@ -13197,9 +13241,34 @@ static void ath12k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
 			&rekey_data->replay_ctr, sizeof(rekey_data->replay_ctr));
 }
 
+static int ath12k_mac_op_net_setup_tc(struct ieee80211_hw *hw,
+				      struct ieee80211_vif *vif,
+				      struct net_device *dev,
+				      enum tc_setup_type type,
+				      void *type_data)
+{
+	return zx279133_woe_setup_tc(dev, type, type_data);
+}
+
+static int ath12k_mac_op_net_fill_forward_path(struct ieee80211_hw *hw,
+					       struct ieee80211_vif *vif,
+					       struct ieee80211_sta *sta,
+					       struct net_device_path_ctx *ctx,
+					       struct net_device_path *path)
+{
+	if (!zx279133_woe_is_enabled())
+		return -EOPNOTSUPP;
+	path->type = DEV_PATH_ETHERNET;
+	path->dev = ctx->dev;
+	ctx->dev = NULL;
+	return 0;
+}
+
 static const struct ieee80211_ops ath12k_ops = {
+	.net_setup_tc			= ath12k_mac_op_net_setup_tc,
+	.net_fill_forward_path		= ath12k_mac_op_net_fill_forward_path,
 	.tx				= ath12k_mac_op_tx,
-	.wake_tx_queue			= ieee80211_handle_wake_tx_queue,
+	.wake_tx_queue			= ath12k_mac_op_wake_tx_queue,
 	.start                          = ath12k_mac_op_start,
 	.stop                           = ath12k_mac_op_stop,
 	.reconfig_complete              = ath12k_mac_op_reconfig_complete,

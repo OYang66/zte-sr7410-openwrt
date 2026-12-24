@@ -384,14 +384,14 @@
 #define ZX279133_IDM_BP_REFILL		0x0100
 /* Route half of each interface's queues to each RX interrupt source. */
 /* Worker 0 retains native WAN queue 8; worker 1 retains native LAN queue 0. */
-#define ZX279133_IDM_LOCAL_MASK		(GENMASK(11, 8) | GENMASK(7, 4))
+#define ZX279133_IDM_LOCAL_MASK		(GENMASK(23, 16) | GENMASK(11, 8) | GENMASK(7, 4))
 #define ZX279133_IDM_DIRECT_RX_MASK	(GENMASK(15, 0) & \
-					 ~ZX279133_IDM_LOCAL_MASK)
+					 ~(GENMASK(11, 8) | GENMASK(7, 4)))
 #define ZX279133_IDM_NAPI_MASK		(ZX279133_IDM_DIRECT_RX_MASK | \
 					 ZX279133_IDM_LOCAL_MASK)
 #define ZX279133_IDM_RX_QUEUE		0
 #define ZX279133_IDM_RX_QUEUES		24
-#define ZX279133_IDM_CPU_RX_QUEUES	16
+#define ZX279133_IDM_CPU_RX_QUEUES	24
 #define ZX279133_IDM_RX_RING_SIZE	2048
 #define ZX279133_IDM_BP_RING_SIZE	4096
 #define ZX279133_IDM_RX_BUFFER_COUNT	2048
@@ -562,6 +562,7 @@ static_assert(ZX279133_BMU_BPPE_SIZE +
 
 struct zx279133_eth;
 struct zx279133_flow_offload;
+struct zx279133_woe;
 
 struct zx279133_rx_stats {
 	struct u64_stats_sync syncp;
@@ -667,6 +668,7 @@ struct zx279133_eth {
 	atomic64_t native_rx_wanq[zx279133_tx_port + 1];
 	atomic64_t native_rx_lanq[zx279133_tx_port + 1];
 	struct zx279133_flow_offload *flow_offload;
+	struct zx279133_woe *woe;
 	struct zx279133_lan_service lan_service;
 	struct zx279133_netdev_stats stats;
 	/*

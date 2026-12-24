@@ -1,16 +1,16 @@
 #!/bin/sh /etc/rc.common
-# Bind-mount the 4-byte reg_power-unlocked #2258 ath12k.ko before S10boot runs kmodloader.
+# Bind-mount the 33 dBm reg_power-unlocked #2260 ath12k.ko before S10boot runs kmodloader.
 # Rollback: /etc/init.d/sr7410-wifi-txpower disable && reboot
 
 START=08
 
 MOD_SRC="/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
 MOD_DST="/lib/modules/6.18.38+/ath12k.ko"
-MOD_SHA="2b4a03836144372ed34aead9706bca235cf68d91dcdda142b6a266f7d8571ada"
+MOD_SHA="c0f4e1ffc40029fa9863d9091b139e18bd3c72e568606e925d538298f4e0baae"
 
 boot() {
 	[ "$(uname -r)" = "6.18.38+" ] || return 0
-	case "$(uname -v)" in "#2258 "*) ;; *) return 0 ;; esac
+	case "$(uname -v)" in "#2260 "*) ;; *) return 0 ;; esac
 	[ -f "$MOD_SRC" ] || return 0
 	got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
 	[ "$got" = "$MOD_SHA" ] || return 0

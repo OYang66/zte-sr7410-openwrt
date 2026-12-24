@@ -33,7 +33,7 @@
 
 ## 第二步：下载最新固件与免拆机刷机工具（GitHub Releases）
 
-前往本仓库 **[Releases · v5r15-rev4-webuboot](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r15-rev4-webuboot)** 下载 **`SR7410-WebUBoot-ImmortalWrt-V5R15-Rev4-6B3-7B4-AllInOne.zip`**（含 `SR7410-SSH-Flasher.exe v1.3.0` + 6B3/7B4 Web 单文件固件 + 传统 SSH 固件三件套），解压到纯英文目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
+前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（v1.3.0，已内置 6B3/7B4 不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R30.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
 
 ---
 

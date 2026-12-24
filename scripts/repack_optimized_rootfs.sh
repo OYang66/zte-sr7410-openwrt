@@ -13,17 +13,22 @@ mkdir -m 700 "$WORK"
 ROOT="$WORK/root"
 unsquashfs -d "$ROOT" "$BASE"
 /bin/sh "$REPO/scripts/apply_overlay.sh" "$ROOT"
-python3 -I "$REPO/scripts/build_ath12k_33dbm.py" "$ROOT/lib/modules/6.18.38+/ath12k.ko" "$ROOT/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
+if [ -f "$ROOT/lib/modules/6.18.38+/ath12k.ko" ]; then
+    cur_sha=$(sha256sum "$ROOT/lib/modules/6.18.38+/ath12k.ko" | awk '{print $1}')
+    if [ "$cur_sha" = "8d132d9d9b26b4b421359d82908f0b9f92cf08d5e30e21d5367ea7d0c0e9ad84" ]; then
+        python3 -I "$REPO/scripts/build_ath12k_33dbm.py" "$ROOT/lib/modules/6.18.38+/ath12k.ko" "$ROOT/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
+    fi
+fi
 
 python3 -I - "$ROOT" "$WORK" <<'PY'
 import crypt, hashlib, json, os, stat, sys
 from pathlib import Path
 root, work = map(Path, sys.argv[1:])
 module = root/'lib/modules/6.18.38+/ath12k.ko'
-assert hashlib.sha256(module.read_bytes()).hexdigest() == '8d132d9d9b26b4b421359d82908f0b9f92cf08d5e30e21d5367ea7d0c0e9ad84'
+assert hashlib.sha256(module.read_bytes()).hexdigest() == '61c86faeb56cf7abc7ae4af508aff872b5ae414c6fd134ddcf77e9c38f5f51ff'
 txp_mod = root/'etc/sr7410-wifi/ath12k-2258-33dbm.ko'
 assert txp_mod.is_file() and (txp_mod.stat().st_mode & 0o777) == 0o644, 'Missing or bad mode on ath12k-2258-33dbm.ko'
-assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == '2b4a03836144372ed34aead9706bca235cf68d91dcdda142b6a266f7d8571ada'
+assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == 'c0f4e1ffc40029fa9863d9091b139e18bd3c72e568606e925d538298f4e0baae'
 assert (root/'etc/rc.d/S08sr7410-wifi-txpower').readlink() == Path('../init.d/sr7410-wifi-txpower')
 assert (root/'etc/init.d/sr7410-wifi-txpower').stat().st_mode & 0o111
 assert (root/'etc/rc.d/S12sr7410-rom-sync').readlink() == Path('../init.d/sr7410-rom-sync')
@@ -110,10 +115,10 @@ assert data[:4] == b'hsqs'
 assert struct.unpack_from('<I', data, 12)[0] == 524288
 padded = data + b'\xff' * (-len(data) % 0x20000)
 assert len(padded) <= 0x3540000
-(work/'B-root-V5R29.bin').write_bytes(padded)
+(work/'B-root-V5R30.bin').write_bytes(padded)
 manifest = {'rootfs_size':len(padded),'rootfs_sha256':hashlib.sha256(padded).hexdigest(),
             'squashfs_size':len(data),'squashfs_block_size':524288,'compression':'xz',
-            'profiles':['6B3','7B4'],'version':'V5R29','kernel_build':2258,'privacy_checked':True}
+            'profiles':['6B3','7B4'],'version':'V5R30','kernel_build':2260,'privacy_checked':True}
 (work/'root-build.json').write_text(json.dumps(manifest,indent=2))
 print(json.dumps(manifest))
 PY

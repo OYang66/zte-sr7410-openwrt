@@ -16,6 +16,7 @@
 #include <linux/unaligned.h>
 
 #include "zx279133.h"
+#include "zx279133-woe.h"
 #include "zx279133-rx-hash.h"
 #include "zx279133-rx-hash-ipv6.h"
 
@@ -1002,6 +1003,164 @@ static int zx279133_mf_port_attr_set(struct zx279133_eth *eth, u32 mem_id,
 	return zx279133_mf_eram_attr_set(eth, mem_id, attr);
 }
 
+int zx279133_woe_se_read_eram(struct zx279133_eth *eth, u32 blk, u32 out[4])
+{
+	return zx279133_smmu0_read(eth, blk << 7, out, ZX279133_SMMU0_WORDS,
+				     ZX279133_SMMU0_CMD_READ);
+}
+
+int zx279133_woe_se_write_global(struct zx279133_eth *eth, u8 qid, u8 flags)
+{
+	u32 addr = ZX279133_SE_WIFI_GLOBAL_BLK << 7;
+	u32 data[ZX279133_SMMU0_WORDS] = {};
+	int ret;
+
+	ret = zx279133_smmu0_read(eth, addr, data, ARRAY_SIZE(data),
+				  ZX279133_SMMU0_CMD_READ);
+	if (ret)
+		return ret;
+	/* Stock wlGlobalTblInit: mtu=1792 (0x0700), staid_num=150 (0x96), qid, flags(0x82) */
+	data[0] = 0x07000000U;
+	data[1] = ((u32)flags << 24) | (((u32)(qid & 0x1fU)) << 9) | 0x96U;
+	ret = zx279133_smmu0_write(eth, addr, data, ARRAY_SIZE(data),
+				   ZX279133_SMMU0_CMD_WRITE);
+	if (!ret)
+		dev_info(eth->dev, "zx279133-woe: SE SDT 0x64 (global) qid=%u flags=0x%02x -> %08x/%08x\n",
+			 qid, flags, data[0], data[1]);
+	return ret;
+}
+
+int zx279133_woe_se_write_bssid(struct zx279133_eth *eth, u8 band_id,
+				u16 ppu_port, u8 vdev_id, u8 qid,
+				u16 tid_addr, u8 bank_id, u8 lmac_id,
+				u8 pdev_id, const u8 *mac, bool valid)
+{
+	u32 bssid_idx, addr, data[ZX279133_SMMU0_WORDS] = {};
+	u8 buf[16] = {};
+	u32 w2;
+	int ret;
+
+	if (ppu_port < 0x10 || ppu_port > 0x30)
+		return -EINVAL;
+	bssid_idx = ppu_port - 0x10;
+	addr = (ZX279133_SE_WIFI_BSSID_BLK + bssid_idx) << 7;
+	if (valid) {
+		if (mac) {
+			buf[5] = mac[0]; buf[4] = mac[1]; buf[3] = mac[2];
+			buf[2] = mac[3]; buf[1] = mac[4]; buf[0] = mac[5];
+		}
+		buf[6] = tid_addr & 0xffU;
+		buf[7] = (tid_addr >> 8) & 0xffU;
+		w2 = (((u32)(qid & 0x1fU)) << 1) |
+		     (((u32)((band_id + 0x31U) & 0x3fU)) << 6) |
+		     (((u32)(bank_id & 0x3fU)) << 15);
+		buf[8] = w2 & 0xff;
+		buf[9] = (w2 >> 8) & 0xff;
+		buf[10] = (w2 >> 16) & 0xff;
+		buf[11] = (w2 >> 24) & 0xff;
+		buf[12] = vdev_id;
+		buf[13] = band_id & 0x3U;
+		buf[14] = ((pdev_id & 0x3U) << 4) | ((lmac_id & 0x3U) << 2);
+		/* valid=1 (0x80), mode=0 AP (0x00), qos_map_dscp=1 (0x02) */
+		buf[15] = 0x82;
+	}
+	data[0] = get_unaligned_le32(&buf[0]);
+	data[1] = get_unaligned_le32(&buf[4]);
+	data[2] = get_unaligned_le32(&buf[8]);
+	data[3] = get_unaligned_le32(&buf[12]);
+	ret = zx279133_smmu0_write(eth, addr, data, ARRAY_SIZE(data),
+				   ZX279133_SMMU0_CMD_WRITE);
+	if (!ret)
+		dev_info(eth->dev, "zx279133-woe: SE SDT 0x65 (bssid[%u] ppu=0x%02x tid=%u bank=%u) valid=%u -> %08x/%08x/%08x/%08x\n",
+			 bssid_idx, ppu_port, tid_addr, bank_id, valid, data[0], data[1], data[2], data[3]);
+	return ret;
+}
+
+int zx279133_woe_se_write_bssid_ext(struct zx279133_eth *eth, u16 ppu_port,
+				    u16 search_idx, u8 cache_set, bool valid)
+{
+	u32 bssid_idx, addr, data[ZX279133_SMMU0_WORDS] = {};
+	u32 entry = 0;
+	int ret;
+
+	if (ppu_port < 0x10 || ppu_port > 0x33)
+		return -EINVAL;
+	bssid_idx = ppu_port - 0x10;
+	addr = (ZX279133_SE_WIFI_BSSID_EXT_BLK + (bssid_idx >> 2)) << 7;
+	ret = zx279133_smmu0_read(eth, addr, data, ARRAY_SIZE(data),
+				  ZX279133_SMMU0_CMD_READ);
+	if (ret)
+		return ret;
+	if (valid)
+		entry = BIT(31) | (((u32)(cache_set & 0xfU)) << 20) |
+			((u32)search_idx & 0xfffffU);
+	data[bssid_idx & 3] = entry;
+	ret = zx279133_smmu0_write(eth, addr, data, ARRAY_SIZE(data),
+				   ZX279133_SMMU0_CMD_WRITE);
+	if (!ret)
+		dev_info(eth->dev, "zx279133-woe: SE SDT 0x6a (bssid_ext[%u] ppu=0x%02x) -> %08x\n",
+			 bssid_idx, ppu_port, entry);
+	return ret;
+}
+
+int zx279133_woe_se_write_tid(struct zx279133_eth *eth, u16 tid_addr,
+			      u16 tx_que_id, u8 ring_id, u8 idm_qid,
+			      u8 rx_offset, bool ba_flag, bool valid)
+{
+	u32 w0 = 0, w1 = 0;
+	u32 data[ZX279133_SMMU0_WORDS];
+	int i, ret = 0;
+
+	if ((tid_addr & 7) || tid_addr + 8 > 1200)
+		return -EINVAL;
+	if (valid) {
+		w0 = (0x300U << 22) |
+		     (((u32)(tx_que_id & 0x1ffU)) << 13) |
+		     (((u32)(ring_id & 0xfU)) << 9);
+		w1 = (u32)rx_offset |
+		     ((0x01U | (ba_flag ? 0x02U : 0U)) << 8) |
+		     ((((u32)(idm_qid & 0x1fU)) << 3) << 16);
+	}
+	data[0] = w0; data[1] = w1;
+	data[2] = w0; data[3] = w1;
+	for (i = 0; i < 4; i++) {
+		u32 blk = ZX279133_SE_WIFI_TID_BLK + (tid_addr >> 1) + i;
+
+		ret = zx279133_smmu0_write(eth, blk << 7, data, ARRAY_SIZE(data),
+					   ZX279133_SMMU0_CMD_WRITE);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+int zx279133_woe_se_write_ssid(struct zx279133_eth *eth, u8 band_id,
+			       u8 vdev_id, u16 ppu_port,
+			       bool np1_trap, bool valid)
+{
+	u32 idx = (((u32)(band_id & 0x3U)) << 4) | (vdev_id & 0xfU);
+	u32 addr = (ZX279133_SE_WIFI_SSID_BLK + (idx >> 2)) << 7;
+	u32 data[ZX279133_SMMU0_WORDS] = {};
+	u32 entry = 0;
+	int ret;
+
+	ret = zx279133_smmu0_read(eth, addr, data, ARRAY_SIZE(data),
+				  ZX279133_SMMU0_CMD_READ);
+	if (ret)
+		return ret;
+	if (valid)
+		/* valid=1 (0x80), mode=0 AP (0x00), np1_trap (0x08) */
+		entry = ((0x80U | (np1_trap ? 0x08U : 0U)) << 24) |
+			(ppu_port & 0x3fU);
+	data[idx & 3] = entry;
+	ret = zx279133_smmu0_write(eth, addr, data, ARRAY_SIZE(data),
+				   ZX279133_SMMU0_CMD_WRITE);
+	if (!ret && vdev_id == 0)
+		dev_info(eth->dev, "zx279133-woe: SE SDT 0x68 (ssid[%u] band=%u ppu=0x%02x np1=%u) -> %08x\n",
+			 idx, band_id, ppu_port, np1_trap, entry);
+	return ret;
+}
+
 static int zx279133_mf_port_ppuinit(struct zx279133_eth *eth)
 {
 	unsigned int mem_id;
@@ -1122,6 +1281,35 @@ zx279133_proto_table_write(struct zx279133_eth *eth, u32 port,
 	}
 
 	return 0;
+}
+
+void zx279133_woe_enable_spa_ports(struct zx279133_eth *eth)
+{
+	u32 table[ZX279133_PRO_BLOCKS_PER_PORT][ZX279133_SMMU0_WORDS];
+	u32 mem_id, attr;
+	int enabled = 0, mf_ok = 0, pro_ok = 0;
+
+	memcpy(table, zx279133_lan_proto_table, sizeof(table));
+	table[30 / 8][(30 % 8) / 2] |= BIT(1);
+	table[33 / 8][(33 % 8) / 2] |= BIT(17);
+
+	for (mem_id = 0x10; mem_id <= 0x30; mem_id++) {
+		/* Preserve SPA[mem_id, 0] (pc=4718 loaded from mcode_qca9224_v2.bin) */
+		zx279133_spa_indirect_write(eth, mem_id, 1, 0x0000088f);
+		zx279133_spa_indirect_write(eth, mem_id, 10, 0x0fa0000c);
+		zx279133_spa_indirect_write(eth, mem_id, 13, 0x00008008);
+		if (!zx279133_spa_indirect_read(eth, mem_id, 19, &attr)) {
+			attr |= BIT(18);
+			if (!zx279133_spa_indirect_write(eth, mem_id, 19, attr)) {
+				enabled++;
+				if (!zx279133_mf_eram_attr_set(eth, mem_id, attr))
+					mf_ok++;
+			}
+		}
+		if (!zx279133_proto_table_write(eth, mem_id, table))
+			pro_ok++;
+	}
+	dev_info(eth->dev, "zx279133-woe: programmed Wi-Fi PPU ports 0x10..0x30 (spa=%d mf=%d pro=%d)\n", enabled, mf_ok, pro_ok);
 }
 
 static int zx279133_spa_pkt_type_runtime(struct zx279133_eth *eth)
@@ -1762,6 +1950,7 @@ static const u32 zx279133_core_sdt_info[][4] = {
 	{ 0x6e, 3, 0x6, 0x88 },    { 0x6b, 3, 0x4, 0x45 },
 	{ 0x6f, 3, 0x4, 0x44 },
 	{ 0x69, 4, 0xa0, 0x40000000 },
+	{ 0x6a, 1, 0x1, 0x24 },
 };
 
 static const u32 zx279133_se_sdt_bit_len[8] = {

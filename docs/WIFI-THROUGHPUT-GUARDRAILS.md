@@ -1,14 +1,16 @@
-# SR7410 5GHz 高吞吐（1400 Mbps+）防负优化基线与 Wi-Fi 功率解锁说明
+# SR7410 5GHz 高吞吐与双向 Wi-Fi 硬件加速基线（V5R30 / Kernel #2260）
 
-本文记录 **ZTE SR7410（ZX279133 双核 A53 + 双 QCN9274 Wi-Fi 7）** 在 ImmortalWrt 25.12.1（Kernel `#2258` / V5R28）下的 Wi-Fi 发射功率解锁方案、5GHz 160MHz 实测高吞吐基线，以及已实证会导致吞吐大幅回退的“负优化”陷阱，供后续固件维护与性能调优作为回归红线遵守。
+本文记录 **ZTE SR7410（ZX279133 双核 A53 + 双 QCN9274 Wi-Fi 7）** 在 ImmortalWrt 25.12.1（Kernel `#2260` / `V5R30`）下的双向 Wi-Fi WOE/NPU 硬件卸载、Wi-Fi 发射功率解锁方案、穿墙实测规律，以及已实证会导致吞吐大幅回退的“负优化”陷阱，供后续固件维护与性能调优作为回归红线遵守。
 
-## 一、已实证的高吞吐黄金基线（33 dBm 功率解锁 + 1.4 GHz + 160 MHz）
+## 一、已实证的高吞吐黄金基线（双向 WOE + 33 dBm 功率解锁 + 1.4 GHz + 160 MHz）
 
-在以下配置组合下，Wi-Fi 6 160MHz 终端（协商 `2401 Mbps`）外网实测可达 **1340 ~ 1405.23 Mbps**（Ping `10 ms`），有线 NPU 硬件转发维持千兆满速（`~949 Mbps`）：
+在以下配置组合下，Wi-Fi 实测可稳定达到 **1433 ~ 1523.28 Mbps**，同时在 ~49k pps 硬件卸载转发期间路由器 CPU 空闲率维持 **93%+**，有线 NPU 硬件转发保持线速满载：
 
-0. **Wi-Fi 发射功率上限解锁（`/etc/init.d/sr7410-wifi-txpower` `S08` + `ath12k-2258-33dbm.ko`）**
-   - 在保留 `/rom/lib/modules/6.18.38+/ath12k.ko`（`8d132d9d...`）满足 `90-sr7410-qualified-wifi` 完整性校验的同时，`S08sr7410-wifi-txpower` 在 `S10boot` 前按 SHA-256（`2b4a0383...`）校验并 `mount --bind` 经 `ath12k_reg_build_regd()` 4 字节解锁至 **`33 dBm` 监管上限**的 `ath12k-2258-33dbm.ko`。
-   - 实际受无线硬件校准表（`board-2.bin`）限幅保护：**2.4GHz（CH1 `EHT20`）由 `20.00 dBm` 提升至 `30.00 dBm`**，**5GHz（CH36 `EHT160`）提升至 `29.00 dBm`**，穿墙覆盖增强且实测在 29.00 dBm 下达到 `1405.23 Mbps`。如需回退原厂功率限制可执行 `/etc/init.d/sr7410-wifi-txpower disable && reboot`。
+0. **双向 Wi-Fi WOE 硬件卸载 + 发射功率上限解锁（`S96sr7410-woe` + `S08sr7410-wifi-txpower`）**
+   - `S96sr7410-woe` 在 `eth0`/PPU/IDM 就绪且 `95-done` 校准完成后激活双向硬卸载模式（`mode 3`：`WOE TX` 下行硬件发射 + `z6b=1` 上行 IDM RLS 硬件接管），Non-TUN OpenClash 模式下与 NPU 流表共存，TUN/SQM 时自动回退；可通过 `sr7410-woe-lab status/enable/disable` 随时调控。
+   - 在保留 `/rom/lib/modules/6.18.38+/ath12k.ko` 满足 `90-sr7410-qualified-wifi` 完整性校验的同时，`S08sr7410-wifi-txpower` 按 SHA-256 校验并 `mount --bind` 解除 CN `reg_power` 至 **`33 dBm` 监管上限**的 `ath12k-2258-33dbm.ko`。
+   - 实际受无线硬件校准表（`board-2.bin`）限幅保护：**2.4GHz（`EHT20`）由 `20.00 dBm` 提升至 `30.00 dBm`（`1000 mW`）**，**5GHz（CH36 `EHT160`）提升至 `29.00 dBm`（`~794 mW`）**。
+   - **穿墙与终端回程规律（三堵混凝土墙同位置实测）**：路由器提功率可增强信号覆盖，但远距真实速率受终端天线效率与上行回传能力限制——同一路由器隔三堵混凝土墙实测：**华为设备可稳定 ~600 Mbps，一加设备稳定 ~300 Mbps，苹果设备约 ~100 Mbps**。如需回退原厂功率限制可执行 `/etc/init.d/sr7410-wifi-txpower disable && reboot`。
 
 1. **包转向与流表（`/etc/config/network`）**
    - `network.globals.packet_steering='2'`
@@ -16,10 +18,10 @@
    - 配合 `/etc/hotplug.d/iface/95-sr7410-pppoe-rps`，确保 `eth0`、`pppoe-wan`、`phy0-ap0`、`phy1-ap0` 的 `rps_cpus=3`、`rps_flow_cnt=2048`。
 2. **双核 IRQ 隔离（`/etc/init.d/sr7410-irq-balance`）**
    - `0000:01:00.0`（5 GHz QCN9274）全部 MSI IRQ → **CPU1（`mask=2`）**
-   - `0001:01:00.0`（2.4 GHz QCN9274）、`19000000.ethernet`（`eth0`）、`zx279133-idm-local` → **CPU0（`mask=1`）**
+   - `0001:01:00.0`（2.4 GHz QCN9274）、`19000000.ethernet`（`eth0`）、`zx279133-idm-local`、`zx279133-idm-rls` → **CPU0（`mask=1`）**
 3. **内核网络参数（`/etc/sysctl.d/99-sr7410-opt.conf`）**
    - `net.core.rps_sock_flow_entries=32768`
-   - `net.core.netdev_budget=600`
+   - `net.core.netdev_budget=400`
    - `net.core.netdev_max_backlog=4096`
    - `net.core.rmem_max=4194304`、`net.core.wmem_max=4194304`
    - `net.core.dev_weight=64`

@@ -29,13 +29,13 @@
 
 ### 1.3 准备待刷写的 B 槽固件文件
 将编译/打包得到的 B 槽三个分区文件放入 TFTP 根目录（并提前计算好各自的 CRC32 值用于 U-Boot 核验）：
-1. `B-kernel-2258-V5R13.bin`（最大 `0x520000` = 5,373,952 字节，内含加密 FIT 内核 + V5R13 DTB）
-2. `B-root-2258-V5R13.bin`（`0x20000` 对齐的 SquashFS 只读根文件系统，≤ `0x3540000`）
-3. `B-header-LAST-2258-V5R13.bin`（固定 `0x20000` = 131,072 字节，含内核与 RootFS CRC32 校验头）
+1. `B-kernel-V5R30-6B3.bin`（或 `7B4` 对应内核镜像，内含加密 FIT `#2260` 内核 + DTB）
+2. `B-root-V5R30.bin`（`0x20000` 对齐的 SquashFS 只读根文件系统，≤ `0x3540000`）
+3. `B-header-V5R30-6B3.bin`（或 `7B4` 对应 `0x20000` = 131,072 字节 B 槽启动校验头）
 
 > 提示：可用 Python 快速计算本地文件 CRC32 与对齐长度：
 > ```bash
-> python3 -c "import zlib,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); print(f'len=0x{len(b):x} ({len(b)}) crc32={zlib.crc32(b)&0xffffffff:08x}')" B-root-2258-V5R13.bin
+> python3 -c "import zlib,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); print(f'len=0x{len(b):x} ({len(b)}) crc32={zlib.crc32(b)&0xffffffff:08x}')" B-root-V5R30.bin
 > ```
 
 ---
@@ -51,7 +51,7 @@
 | `mtd4` kernel1 (A 槽) | `0x0800000` | `0x5000000` (80 MiB) | **原厂 A 系统** | **只读锁死，救砖底牌，严禁修改** |
 | `mtd5` kernel2 (B 槽镜像区) | `0x5800000` | `0x3be0000` (59.875 MiB) | B 槽只读容器（含以下 3 段，动态解析 `mtd8` rootfs） | 内核级只读，仅在 U-Boot 下按子偏移刷写 |
 | └─ B 槽引导前缀 | `0x5800000` | `0x0180000` (1.5 MiB) | 原厂 B 槽 U-Boot 前缀 | **保留原样，严禁修改** |
-| └─ **B 槽内核 (FIT)** | `0x5980000` | `0x0520000` (5.125 MiB) | ImmortalWrt `#2258` 内核 + DTB | **U-Boot 写入此区** |
+| └─ **B 槽内核 (FIT)** | `0x5980000` | `0x0520000` (5.125 MiB) | ImmortalWrt `#2260` 内核 + DTB | **U-Boot 写入此区** |
 | └─ **B 槽 RootFS** | `0x5ea0000` | `0x3540000` (53.25 MiB) | SquashFS 只读根文件系统 | **U-Boot 写入此区** |
 | `mtd6` **b_header** | `0x93e0000` | `0x0020000` (128 KiB) | B 槽启动校验头 | **U-Boot 先擦后写；系统内可写以支持一键切回原厂** |
 | `mtd7` rootfs_data | `0x9400000` | `0x1400000` (20 MiB) | OpenWrt 持久化 Overlay | 首次全新刷机可清空，后续升级保留 |

@@ -3,7 +3,7 @@
 
 'use strict';
 
-import { stdin, access, dirname, basename, open, popen, glob, lsdir, readfile, readlink, realpath, error } from 'fs';
+import { stdin, access, dirname, basename, open, popen, glob, lsdir, readfile, writefile, stat, readlink, realpath, error } from 'fs';
 import { cursor } from 'uci';
 
 import { init_list, init_index, init_enabled, init_action, conntrack_list, process_list } from 'luci.sys';
@@ -44,6 +44,25 @@ function callPackageVersionCheck(pkg) {
 		}
 	}
 	return version;
+}
+
+let prev_cpu_stat = null;
+let prev_cpu_time = 0;
+let last_cpu_usage = '0%';
+
+function read_cpu_sample() {
+	let raw = readfile('/proc/stat');
+	if (!raw)
+		return null;
+	let line = split(raw, '\n')[0];
+	let parts = split(trim(line), /\s+/);
+	if (parts[0] != 'cpu' || length(parts) < 5)
+		return null;
+	let total = 0;
+	for (let i = 1; i < length(parts); i++)
+		total += +parts[i];
+	let idle = +parts[4] + (+parts[5] || 0);
+	return { idle, total };
 }
 
 const methods = {
@@ -247,92 +266,126 @@ const methods = {
 				mptcp:      access('/proc/sys/net/mptcp/enabled'),
 			};
 
-			const wifi_features = [ 
-				'11ac',
-				'11ax',
-				'11be',
-				'11r',
-				'acs',
-				'eap',
-				'mesh',
-				'ocv',
-				'owe',
-				'sae',
-				'suiteb192',
-				'wep',
-				'wps',
+			const bins = [
+				'/usr/sbin/hostapd',
+				'/usr/sbin/wpa_supplicant',
+				'/usr/sbin/dnsmasq',
+				'/usr/sbin/odhcpd',
+				'/sbin/netifd',
+				'/usr/sbin/ipset',
 			];
+			let sig_parts = [];
+			for (let p in bins) {
+				let st = stat(p);
+				push(sig_parts, st ? `${st.size}:${st.mtime}:${st.inode}` : '-');
+			}
+			const sig = join('|', sig_parts);
+			const cache_path = '/tmp/luci-features-cache.json';
 
-			if (access('/usr/sbin/hostapd')) {
-				result.hostapd = { cli: access('/usr/sbin/hostapd_cli') == true };
-
-				for (let feature in wifi_features)
-					result.hostapd[feature] = system(`/usr/sbin/hostapd -v${feature} >/dev/null 2>/dev/null`) == 0;
+			let static_feats = null;
+			const raw_cache = readfile(cache_path);
+			if (raw_cache) {
+				try {
+					const parsed = json(raw_cache);
+					if (parsed?.sig == sig && type(parsed?.data) == 'object')
+						static_feats = parsed.data;
+				}
+				catch (e) {}
 			}
 
-			if (access('/usr/sbin/wpa_supplicant')) {
-				result.wpasupplicant = { cli: access('/usr/sbin/wpa_cli') == true };
+			if (!static_feats) {
+				static_feats = { odhcpd: false, netifd_vrf: false };
+				const wifi_features = [
+					'11ac',
+					'11ax',
+					'11be',
+					'11r',
+					'acs',
+					'eap',
+					'mesh',
+					'ocv',
+					'owe',
+					'sae',
+					'suiteb192',
+					'wep',
+					'wps',
+				];
 
-				for (let feature in wifi_features)
-					result.wpasupplicant[feature] = system(`/usr/sbin/wpa_supplicant -v${feature} >/dev/null 2>/dev/null`) == 0;
-			}
+				if (access('/usr/sbin/hostapd')) {
+					static_feats.hostapd = { cli: access('/usr/sbin/hostapd_cli') == true };
 
-			let fd = popen('dnsmasq --version 2>/dev/null');
-
-			if (fd) {
-				const m = match(fd.read('all'), /^Compile time options: (.+)$/s);
-
-				for (let opt in split(m?.[1], ' ')) {
-					let f = replace(opt, 'no-', '', 1);
-
-					result.dnsmasq ??= {};
-					result.dnsmasq[lc(f)] = (f == opt);
+					for (let feature in wifi_features)
+						static_feats.hostapd[feature] = system(`/usr/sbin/hostapd -v${feature} >/dev/null 2>/dev/null`) == 0;
 				}
 
-				fd.close();
-			}
+				if (access('/usr/sbin/wpa_supplicant')) {
+					static_feats.wpasupplicant = { cli: access('/usr/sbin/wpa_cli') == true };
 
-			result.odhcpd = false;
-			fd = popen('odhcpd -h 2>/dev/null');
+					for (let feature in wifi_features)
+						static_feats.wpasupplicant[feature] = system(`/usr/sbin/wpa_supplicant -v${feature} >/dev/null 2>/dev/null`) == 0;
+				}
 
-			if (fd) {
-				const output = fd.read('all');
+				let fd = popen('dnsmasq --version 2>/dev/null');
 
-				if (output) {
-					result.odhcpd = {};
-					const m = match(output, /^Features: (.+)$/s);
+				if (fd) {
+					const m = match(fd.read('all'), /^Compile time options: (.+)$/s);
 
 					for (let opt in split(m?.[1], ' ')) {
 						let f = replace(opt, 'no-', '', 1);
-						result.odhcpd[lc(f)] = (f == opt);
+
+						static_feats.dnsmasq ??= {};
+						static_feats.dnsmasq[lc(f)] = (f == opt);
 					}
+
+					fd.close();
 				}
 
-				fd.close();
-			}
+				fd = popen('odhcpd -h 2>/dev/null');
 
-			// This check can be removed after v25 release
-			result.netifd_vrf = match(callPackageVersionCheck('netifd'), /^20[0-9][0-9]/s)?.[0] >= 2025;
+				if (fd) {
+					const output = fd.read('all');
 
-			fd = popen('ipset --help 2>/dev/null');
+					if (output) {
+						static_feats.odhcpd = {};
+						const m = match(output, /^Features: (.+)$/s);
 
-			if (fd) {
-				for (let line = fd.read('line'), flag = false; length(line); line = fd.read('line')) {
-					if (line == 'Supported set types:\n') {
-						flag = true;
-					}
-					else if (flag) {
-						const m = match(line, /^ +([\w:,]+)\t+([0-9]+)\t/);
-
-						if (m) {
-							result.ipset ??= {};
-							result.ipset[m[1]] ??= +m[2];
+						for (let opt in split(m?.[1], ' ')) {
+							let f = replace(opt, 'no-', '', 1);
+							static_feats.odhcpd[lc(f)] = (f == opt);
 						}
 					}
+
+					fd.close();
 				}
 
-				fd.close();
+				// This check can be removed after v25 release
+				static_feats.netifd_vrf = match(callPackageVersionCheck('netifd'), /^20[0-9][0-9]/s)?.[0] >= 2025;
+
+				fd = popen('ipset --help 2>/dev/null');
+
+				if (fd) {
+					for (let line = fd.read('line'), flag = false; length(line); line = fd.read('line')) {
+						if (line == 'Supported set types:\n') {
+							flag = true;
+						}
+						else if (flag) {
+							const m = match(line, /^ +([\w:,]+)\t+([0-9]+)\t/);
+
+							if (m) {
+								static_feats.ipset ??= {};
+								static_feats.ipset[m[1]] ??= +m[2];
+							}
+						}
+					}
+
+					fd.close();
+				}
+
+				writefile(cache_path, sprintf('%J', { sig, data: static_feats }));
 			}
+
+			for (let k, v in static_feats)
+				result[k] = v;
 
 			return result;
 		}
@@ -661,23 +714,19 @@ const methods = {
 	getOdhcp6cStats: {
 		call: function() {
 			const ubus = connect();
-			const devs = ubus.call('network.device', 'status');
-
-			if (!devs)
-				return false;
-
+			const objs = ubus ? (ubus.list() || []) : [];
 			const dev_stats = {};
 
-			for (let dev in devs) {
-				const m = ubus.call(`odhcp6c.${dev}`, 'get_statistics');
-
-				// not all interfaces are exposed unless odhcp6c runs on it
-				if (!m)
+			for (let obj in objs) {
+				if (index(obj, 'odhcp6c.') !== 0)
 					continue;
-
-				push(dev_stats, dev);
-				dev_stats[dev] = m;
+				let dev = substr(obj, 8);
+				const m = ubus.call(obj, 'get_statistics');
+				if (m)
+					dev_stats[dev] = m;
 			}
+			if (ubus)
+				ubus.disconnect();
 
 			return { result: dev_stats };
 		}
@@ -710,22 +759,39 @@ const methods = {
 
 	getCPUUsage: {
 		call: function() {
-			const fd = popen('top -n1 | awk \'/^CPU/ {printf("%d%", 100 - $8)}\'');
-			if (fd) {
-				let cpuusage = fd.read('all');
-				if (!cpuusage)
-					cpuusage = '?';
-				fd.close();
-
-				return { cpuusage: cpuusage };
-			} else {
-				return { cpuusage: error() };
+			let now = time();
+			let s2 = read_cpu_sample();
+			if (s2) {
+				if (!prev_cpu_stat) {
+					let pct = s2.total > 0 ? int(((s2.total - s2.idle) * 100) / s2.total) : 0;
+					if (pct < 0) pct = 0;
+					if (pct > 100) pct = 100;
+					last_cpu_usage = `${pct}%`;
+					prev_cpu_stat = s2;
+					prev_cpu_time = now;
+				} else if (now > prev_cpu_time && s2.total > prev_cpu_stat.total) {
+					let dt = s2.total - prev_cpu_stat.total;
+					let di = s2.idle - prev_cpu_stat.idle;
+					let pct = int(((dt - di) * 100) / dt);
+					if (pct < 0) pct = 0;
+					if (pct > 100) pct = 100;
+					last_cpu_usage = `${pct}%`;
+					prev_cpu_stat = s2;
+					prev_cpu_time = now;
+				}
 			}
+			return { cpuusage: last_cpu_usage };
 		}
 	},
 
 	getTempInfo: {
 		call: function() {
+			let raw = readfile('/sys/class/thermal/thermal_zone0/temp');
+			if (raw != null) {
+				let val = trim(raw);
+				if (length(val))
+					return { tempinfo: sprintf('%.1f°C', +val / 1000.0) };
+			}
 			if (!access('/sbin/tempinfo'))
 				return {};
 

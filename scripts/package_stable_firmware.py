@@ -7,7 +7,7 @@ import sys
 import zlib
 
 REPO = Path(__file__).resolve().parents[1]
-VERSION = 'V5R29'
+VERSION = 'V5R30'
 spec = importlib.util.spec_from_file_location('engine', REPO / 'tools/sr7410-ssh-flasher/firmware_engine.py')
 engine = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = engine
@@ -128,7 +128,7 @@ if __name__ == '__main__':
                        'kernel_sha256': result.kernel_sha256, 'rootfs_sha256': result.rootfs_sha256,
                        'header_sha256': result.header_sha256, 'rootfs_size': result.rootfs_size})
         paths += [kernel_path, header_path, web_path]
-    manifest = {'version': VERSION, 'profiles': ['6B3', '7B4'], 'kernel_build_label': 2258,
+    manifest = {'version': VERSION, 'profiles': ['6B3', '7B4'], 'kernel_build_label': 2260,
                 'kernel_baseline': 'final-release/v5r17-foresee-fix (2026-12-13)' + (' + sr7410-overclock dtb (1.0GHz safe default / 1.1-1.4GHz opt-in / watchdog0 30s)' if overclock_dir is not None else ''),
                 'firmware_flashing_performed': False, 'git_commit_created': False, 'git_pushed': False,
                 'web_keep_overlay': True, 'wireless_mac_policy': 'per-device permanent Ethernet MAC + radio; persistent random fallback',

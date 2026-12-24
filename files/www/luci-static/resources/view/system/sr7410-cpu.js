@@ -109,7 +109,7 @@ return view.extend({
 			E('h2', {}, _('CPU 超频与启动保护')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('实际运行状态')), status,
-				E('p', {}, _('可选 1.1～1.4 GHz，默认 1.0 GHz。每次先以默认频率启动，再在系统服务启动后应用选择；不修改 U-Boot 或启动时钟。')),
+				E('p', {}, _('可选 1.1～1.4 GHz，默认 1.0 GHz（长期高负载稳定推荐不超过 1.3 GHz；1.4 GHz @ 881 mV 已达硬件 PWM 供电上限，满速测速/高发射功率/OpenClash 高负载下可能因压降触及稳态边界或看门狗保护重启）。每次先以默认频率启动，再在系统服务启动后应用选择；不修改 U-Boot 或启动时钟。')),
 				E('div', { 'class': 'cbi-value' }, [E('label', { 'class': 'cbi-value-title', 'for': 'sr-cpu-frequency' }, _('CPU 频率')), E('div', { 'class': 'cbi-value-field' }, select)]),
 				E('p', {}, E('label', { 'for': 'sr-cpu-confirm' }, [confirm, ' ', _('我理解超频可能造成卡死、重启、发热或数据损坏，并确认启用。')])),
 				E('p', { 'class': 'warning' }, _('超频期间异常重启后，下次启动取消超频并保存 1.0 GHz，不循环重试。正常关机先降频并保留选择；直接断电也会保守回退。')),

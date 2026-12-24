@@ -1058,6 +1058,7 @@ struct ath12k_base {
 	struct ath12k_dp dp;
 
 	void __iomem *mem;
+	phys_addr_t mem_pa;
 	unsigned long mem_len;
 
 	void __iomem *mem_ce;
@@ -1517,5 +1518,7 @@ static inline s32 ath12k_pdev_get_noise_floor(struct ath12k *ar)
 
 	return ar->rssi_info.noise_floor;
 }
+
+extern bool ath12k_sr7410_dp_fastpath;
 
 #endif /* _CORE_H_ */

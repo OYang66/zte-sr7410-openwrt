@@ -60,6 +60,8 @@ start() {
 		usr/sbin/sr7410-webflash \
 		usr/sbin/sr7410-switch-stock \
 		usr/sbin/sr7410-cpu \
+		usr/sbin/sr7410-woe-lab \
+		usr/sbin/sr7410-openclash-guard \
 		usr/sbin/sr7410-usb \
 		usr/sbin/sr7410-fullcone-apply \
 		usr/sbin/sr7410-status-led \
@@ -70,7 +72,10 @@ start() {
 		usr/bin/taier-speedtest \
 		etc/init.d/sr7410-wifi-txpower \
 		etc/init.d/sr7410-irq-balance \
-		etc/init.d/sr7410-cpufreq
+		etc/init.d/sr7410-cpufreq \
+		etc/init.d/sr7410-woe \
+		etc/init.d/sr7410-feature-guard \
+		etc/init.d/sr7410-openclash-guard
 	do
 		sync_one "$rel" 0755 || return 1
 	done
@@ -80,7 +85,10 @@ start() {
 		etc/sr7410-feature-kernel.json \
 		etc/sysctl.d/99-sr7410-opt.conf \
 		etc/sr7410-wifi/ath12k-2258-33dbm.ko \
+		etc/modules.d/05-sr7410-usb-ext4 \
+		etc/modules.d/50-sr7410-radio \
 		lib/upgrade/platform.sh \
+		lib/upgrade/sr7410-cpu.sh \
 		lib/upgrade/keep.d/sr7410-extra \
 		lib/upgrade/keep.d/sr7410-cpu \
 		lib/modules/6.18.38+/sr7410_bfw.ko \

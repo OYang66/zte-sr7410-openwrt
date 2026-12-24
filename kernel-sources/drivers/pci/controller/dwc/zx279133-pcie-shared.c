@@ -104,8 +104,8 @@ int zx279133_pcie_shared_get(struct zx279133_pcie_shared *s, void __iomem *csr)
 	b = readl(s->sys + 0x48);
 	writel(a & ~BIT(0), s->sys + 0x40);
 	writel(b & ~BIT(0), s->sys + 0x48);
-	/* Hold PERST# low long enough for cold-boot QCN6224 reset */
-	msleep(20);
+	/* Hold PERST# low long enough for cold/warm-reboot QCN9274 reset */
+	msleep(50);
 	ret = reset_control_assert(s->reset);
 	if (ret)
 		goto restore;
@@ -120,8 +120,8 @@ int zx279133_pcie_shared_get(struct zx279133_pcie_shared *s, void __iomem *csr)
 		goto restore;
 	writel(a | BIT(0), s->sys + 0x40);
 	writel(b | BIT(0), s->sys + 0x48);
-	/* PCIe Electromechanical Spec T_PVPERL >= 100ms after PERST# deassert */
-	msleep(100);
+	/* PCIe Electromechanical Spec T_PVPERL >= 100ms; extra settle for warm-reboot QCN9274 */
+	msleep(250);
 	s->initialized = true;
 	s->users = 1;
 	goto out;

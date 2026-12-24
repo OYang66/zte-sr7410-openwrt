@@ -42,6 +42,7 @@
 #include <net/page_pool/helpers.h>
 
 #include "zx279133.h"
+#include "zx279133-woe.h"
 
 static const char * const zx279133_clock_names[ZX279133_NUM_CLOCKS] = {
 	"idm-aclk",
@@ -694,6 +695,9 @@ static int zx279133_eth_probe(struct platform_device *pdev)
 				       eth->phylink);
 	if (ret)
 		return ret;
+	ret = zx279133_woe_init(eth);
+	if (ret)
+		return ret;
 	ret = zx279133_flow_offload_init(eth);
 	if (ret)
 		return ret;
@@ -882,8 +886,13 @@ static void zx279133_eth_shutdown(struct platform_device *pdev)
 {
 	struct zx279133_lan_service *service = platform_get_drvdata(pdev);
 
-	zx279133_shutdown(container_of(service, struct zx279133_eth,
-				       lan_service));
+	{
+		struct zx279133_eth *eth = container_of(service, struct zx279133_eth, lan_service);
+		pr_emerg("zx279133_eth_shutdown: enter\n");
+		zx279133_woe_exit(eth);
+		zx279133_shutdown(eth);
+		pr_emerg("zx279133_eth_shutdown: done\n");
+	}
 }
 
 static const struct of_device_id zx279133_eth_of_match[] = {

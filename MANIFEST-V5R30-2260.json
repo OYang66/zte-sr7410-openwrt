@@ -1,0 +1,116 @@
+{
+  "version": "V5R30",
+  "profiles": [
+    "6B3",
+    "7B4"
+  ],
+  "kernel_build_label": 2260,
+  "kernel_features": [
+    "ZX279133 WOE <-> ath12k bidirectional Wi-Fi TX/RX hardware offload (mode 3 auto-enabled via S96sr7410-woe & sr7410-woe-lab)",
+    "Track 1 ath12k sr7410_dp_fastpath (default ON, runtime toggleable 0/1)",
+    "33 dBm regulatory power unlock (29 dBm baseline preserved)",
+    "Foresee F35SQB002G 8-bit ECC SPI-NAND fix",
+    "V5R29 overclock DTB preserved (1.0 GHz safe default, 1.1-1.4 GHz opt-in, 30s hardware watchdog0)"
+  ],
+  "firmware_flashing_performed": false,
+  "git_commit_created": false,
+  "web_keep_overlay": true,
+  "guardrails_preserved": {
+    "packet_steering": "2",
+    "steering_flows": "2048",
+    "irq_isolation": "5G->CPU1, 2.4G+eth0+idm->CPU0",
+    "sysctl_rps_sock_flow_entries": 32768,
+    "eth0_qdisc": "default mq + fq_codel target 5ms interval 100ms ecn"
+  },
+  "files": {
+    "B-root-V5R30.bin": {
+      "size": 54263808,
+      "crc32": "2df14bda",
+      "sha256": "48727d977aec27dc45733d5e4a38857d5321a46b0a0275eb87744280b8e6fec6"
+    },
+    "SR7410-V5R30-RAM-6B3.fit": {
+      "size": 5090836,
+      "crc32": "ef8ca51b",
+      "sha256": "995cfa43acbbc3e8f6be7dc9315c9264ee9432338608e8d2f2645e3c2af4e62f"
+    },
+    "B-kernel-V5R30-6B3.bin": {
+      "size": 5373952,
+      "crc32": "60531045",
+      "sha256": "9fb385fdfb16d6570bcbf125779709891630d9e8ed08b672013a2f0c58faaa4a"
+    },
+    "B-header-V5R30-6B3.bin": {
+      "size": 131072,
+      "crc32": "4eeddf6a",
+      "sha256": "fc1015fc8d20e8d4e2dab440e2bab3c637b3a651076844c2dadbb13a279d5706"
+    },
+    "SR7410-WEB-6B3-V5R30.bin": {
+      "size": 59768912,
+      "crc32": "a8954950",
+      "sha256": "d1580e3e19df5c3a921fa21797cfea0fa41b3ca34bf70a78c84e9d529b8252c8"
+    },
+    "SR7410-V5R30-RAM-7B4.fit": {
+      "size": 5090836,
+      "crc32": "ef8ca51b",
+      "sha256": "995cfa43acbbc3e8f6be7dc9315c9264ee9432338608e8d2f2645e3c2af4e62f"
+    },
+    "B-kernel-V5R30-7B4.bin": {
+      "size": 5636096,
+      "crc32": "6df8506b",
+      "sha256": "76b9e36dc6ab05cf4051575dbafc0795190cb2b5d7f263bf759cd85c069f7c07"
+    },
+    "B-header-V5R30-7B4.bin": {
+      "size": 131072,
+      "crc32": "5c856470",
+      "sha256": "47e7cbeb036f187f0cce84a474e994c75fcbbada630b5dba8816ac0cf4b85664"
+    },
+    "SR7410-WEB-7B4-V5R30.bin": {
+      "size": 60031056,
+      "crc32": "1ea7a564",
+      "sha256": "3c44ced60c161e93e5f97f76564faca1e951307410b5724c836b865085935c3d"
+    }
+  },
+  "validation": [
+    {
+      "ok": true,
+      "profile": "6B3",
+      "header_serial": 31,
+      "kernel_slot_size": 5373952,
+      "encrypted_fit_len": 5090848,
+      "slot_headroom_bytes": 283072,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "ram_fit_sha256_verified": true,
+      "overclock_dtb_preserved": true,
+      "woe_bidir_mode3_default": true,
+      "ath12k_fastpath_enabled_default": true,
+      "ath12k_33dbm_txpower_included": true,
+      "kernel_image_sha256": "fb76c6790263bdd0db191858b5bbadc6b7837a9ed0eb61984f55762ec07a81e2",
+      "kernel_sha256": "9fb385fdfb16d6570bcbf125779709891630d9e8ed08b672013a2f0c58faaa4a",
+      "rootfs_sha256": "48727d977aec27dc45733d5e4a38857d5321a46b0a0275eb87744280b8e6fec6",
+      "header_sha256": "fc1015fc8d20e8d4e2dab440e2bab3c637b3a651076844c2dadbb13a279d5706",
+      "rootfs_size": 54263808
+    },
+    {
+      "ok": true,
+      "profile": "7B4",
+      "header_serial": 31,
+      "kernel_slot_size": 5636096,
+      "encrypted_fit_len": 5090848,
+      "slot_headroom_bytes": 545216,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "ram_fit_sha256_verified": true,
+      "overclock_dtb_preserved": true,
+      "woe_bidir_mode3_default": true,
+      "ath12k_fastpath_enabled_default": true,
+      "ath12k_33dbm_txpower_included": true,
+      "kernel_image_sha256": "fb76c6790263bdd0db191858b5bbadc6b7837a9ed0eb61984f55762ec07a81e2",
+      "kernel_sha256": "76b9e36dc6ab05cf4051575dbafc0795190cb2b5d7f263bf759cd85c069f7c07",
+      "rootfs_sha256": "48727d977aec27dc45733d5e4a38857d5321a46b0a0275eb87744280b8e6fec6",
+      "header_sha256": "47e7cbeb036f187f0cce84a474e994c75fcbbada630b5dba8816ac0cf4b85664",
+      "rootfs_size": 54263808
+    }
+  ]
+}

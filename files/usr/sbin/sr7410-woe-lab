@@ -1,0 +1,212 @@
+#!/bin/sh
+# SR7410 Track 2 ZX279133 WOE <-> ath12k bring-up & runtime control helper
+set -eu
+
+CTL="/sys/bus/platform/devices/19000000.ethernet/woe_ctl"
+if [ ! -e "$CTL" ]; then
+	for cand in /sys/bus/platform/devices/*ethernet*/woe_ctl /sys/devices/platform/*/woe_ctl /sys/devices/platform/*/*/woe_ctl; do
+		if [ -e "$cand" ]; then
+			CTL="$cand"
+			break
+		fi
+	done
+fi
+DBG="/sys/kernel/debug/zx279133-woe"
+MOD="/lib/modules/6.18.38+/ath12k.ko"
+
+need_ctl() {
+	[ -w "$CTL" ] || { echo "ERROR: $CTL not found (not booted on Track 2 WOE kernel?)" >&2; exit 1; }
+}
+
+kick_2g_cal() {
+	if [ "$(uci -q get wireless.radio1.rxantenna)" = "6" ] && [ -z "$(uci -q changes wireless)" ]; then
+		if uci set wireless.radio1.rxantenna='2'; then
+			wifi reload radio1 2>/dev/null || true
+			sleep 6
+			uci revert wireless.radio1.rxantenna 2>/dev/null || true
+			wifi reload radio1 2>/dev/null || true
+			sleep 6
+		fi
+	fi
+}
+
+bind_active() {
+	dev5=""
+	dev2=""
+	cur=""
+	while IFS= read -r ln; do
+		case "$ln" in
+			*"Interface "*) cur="${ln##*Interface }" ;;
+			*"channel "*" MHz"*)
+				freq="${ln#*(}"
+				freq="${freq%% MHz*}"
+				if [ -n "$cur" ] && [ -n "$freq" ]; then
+					if [ "$freq" -ge 5000 ] 2>/dev/null; then
+						dev5="$cur"
+					elif [ "$freq" -gt 2000 ] 2>/dev/null; then
+						dev2="$cur"
+					fi
+				fi
+				;;
+		esac
+	done <<EOW
+$(iw dev 2>/dev/null)
+EOW
+	[ -n "$dev5" ] && echo "bind 0 $dev5" > "$CTL"
+	[ -n "$dev2" ] && echo "bind 1 $dev2" > "$CTL"
+	(
+		mkdir -p /var/lock
+		exec 9>/var/lock/sr7410-feature-guard.lock
+		_ft=0
+		while ! flock -n 9; do
+			_ft=$((_ft + 1))
+			[ "$_ft" -ge 20 ] && break
+			sleep 1
+		done
+		fw4 reload >/dev/null 2>&1 || true
+		if [ "$(uci -q get openclash.config.enable)" = "1" ] && pidof clash >/dev/null 2>&1 && [ -x /etc/init.d/openclash ]; then
+			/etc/init.d/openclash reload "firewall" >/dev/null 2>&1 || true
+		fi
+	)
+	/etc/init.d/sr7410-irq-balance start >/dev/null 2>&1 || true
+	for i in eth0 pppoe-wan $dev5 $dev2; do
+		for q in /sys/class/net/$i/queues/rx-*; do
+			[ -d "$q" ] || continue
+			echo 3 > "$q/rps_cpus" 2>/dev/null || true
+			echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
+		done
+	done
+	echo "Bound: 5G=${dev5:-none} 2.4G=${dev2:-none}"
+}
+
+reload_ath12k() {
+	woe_flag="$1"
+	wifi down 2>/dev/null || true
+	_d=0
+	while [ "$_d" -lt 15 ]; do
+		[ -z "$(ls /sys/class/net/phy*-ap* 2>/dev/null)" ] && break
+		sleep 1
+		_d=$((_d + 1))
+	done
+	/etc/init.d/wpad stop >/dev/null 2>&1 || true
+	sleep 1
+	rm -f /var/run/hostapd-phy*.conf* /var/run/hostapd/phy* 2>/dev/null || true
+	for _i in 1 2 3 4 5; do
+		grep -q '^ath12k ' /proc/modules || break
+		rmmod ath12k 2>/dev/null || sleep 1
+	done
+	if grep -q '^ath12k ' /proc/modules; then
+		echo "ERROR: ath12k still loaded; stop hostapd/wpad first and retry" >&2
+		/etc/init.d/wpad start >/dev/null 2>&1 || true
+		exit 1
+	fi
+	MOD_ARGS="debug_mask=0 sr7410_mem_mode=1 sr7410_single_mlo_sync=1 sr7410_ap_bss_ready=1 sr7410_vdev_schema_128=1 sr7410_oem_resource_map=1 sr7410_test_host_abi=1 sr7410_exact_oem_init=1 sr7410_dynamic_user_reg_hints=1 sr7410_oem_bcn_tail=1"
+	if [ -f /etc/modules.d/50-sr7410-radio ]; then
+		line_args=$(awk '/^ath12k[[:space:]]/{ $1=""; sub(/^[[:space:]]+/, ""); print; exit }' /etc/modules.d/50-sr7410-radio)
+		[ -n "$line_args" ] && MOD_ARGS="$line_args"
+	fi
+	# Strip any trailing sr7410_woe_enable / sr7410_dp_fastpath before passing explicit flags
+	CLEAN_ARGS=""
+	for a in $MOD_ARGS; do
+		case "$a" in
+			sr7410_woe_enable=*|sr7410_dp_fastpath=*) ;;
+			*) CLEAN_ARGS="$CLEAN_ARGS $a" ;;
+		esac
+	done
+	insmod "$MOD" $CLEAN_ARGS sr7410_dp_fastpath=1 sr7410_woe_enable="$woe_flag"
+	/etc/init.d/wpad start >/dev/null 2>&1 || true
+	sleep 4
+	wifi up 2>/dev/null || true
+	sleep 8
+	kick_2g_cal
+	/etc/init.d/sr7410-irq-balance start 2>/dev/null || true
+}
+
+case "${1:-status}" in
+	status)
+		echo "=== Kernel ==="
+		uname -a
+		echo "=== Boot auto-WOE ==="
+		[ -f /etc/sr7410-woe-disable ] && echo "DISABLED (/etc/sr7410-woe-disable present)" || echo "ENABLED (mode 3 auto-start)"
+		echo "=== ath12k params ==="
+		for p in sr7410_dp_fastpath sr7410_woe_enable; do
+			[ -r "/sys/module/ath12k/parameters/$p" ] && echo "$p=$(cat /sys/module/ath12k/parameters/$p)"
+		done
+		echo "=== WOE sysfs ==="
+		[ -r "$CTL" ] && cat "$CTL" || echo "woe_ctl absent"
+		echo "=== WOE debugfs ==="
+		[ -r "$DBG" ] && cat "$DBG" || echo "debugfs absent (mount -t debugfs none /sys/kernel/debug)"
+		;;
+	enable)
+		rm -f /etc/sr7410-woe-disable
+		need_ctl
+		echo "mode 3" > "$CTL"
+		reload_ath12k 1
+		bind_active
+		cat "$CTL"
+		;;
+	disable)
+		touch /etc/sr7410-woe-disable
+		need_ctl
+		echo "mode 0" > "$CTL"
+		reload_ath12k 0
+		cat "$CTL"
+		;;
+	off)
+		need_ctl
+		echo "mode 0" > "$CTL"
+		reload_ath12k 0
+		cat "$CTL"
+		;;
+	probe)
+		need_ctl
+		echo "mode 1" > "$CTL"
+		reload_ath12k 1
+		echo "dump" > "$CTL"
+		dmesg | grep -iE 'woe|ath12k' | tail -n 30
+		;;
+	tx)
+		need_ctl
+		echo "mode 2" > "$CTL"
+		reload_ath12k 1
+		echo "dump" > "$CTL"
+		dmesg | grep -iE 'woe|ath12k' | tail -n 30
+		;;
+	full)
+		need_ctl
+		echo "mode 3" > "$CTL"
+		reload_ath12k 1
+		bind_active
+		echo "dump" > "$CTL"
+		dmesg | grep -iE 'woe|ath12k' | tail -n 30
+		;;
+	bind)
+		need_ctl
+		bind_active
+		cat "$CTL"
+		;;
+	bind5g)
+		need_ctl
+		echo "bind 0 ${2:-phy0-ap0}" > "$CTL"
+		cat "$CTL"
+		;;
+	bind2g)
+		need_ctl
+		echo "bind 1 ${2:-phy1-ap0}" > "$CTL"
+		cat "$CTL"
+		;;
+	unbind)
+		need_ctl
+		echo "unbind ${2:-phy0-ap0}" > "$CTL"
+		cat "$CTL"
+		;;
+	dump)
+		need_ctl
+		echo "dump" > "$CTL"
+		dmesg | grep -iE 'WOE\[' | tail -n 12
+		;;
+	*)
+		echo "Usage: $0 {status|enable|disable|off|probe|tx|full|bind|bind5g [dev]|bind2g [dev]|unbind [dev]|dump}"
+		exit 2
+		;;
+esac
