@@ -11,8 +11,8 @@
   - 在 ~49k pps 无线硬件加速转发期间 CPU 空闲率仍高达 `93.3%`，Wi-Fi 6/7 高速测速实测多轮稳定 `1433 ~ 1523.28 Mbps`；同步保留并完善 `33 dBm` 监管上限解锁（2.4G `30 dBm` / 5G `29 dBm`）及安全回退开关。
 - **🛡️ OpenClash 高负载防重启死循环保护与概览提速**：
   - 新增 `/usr/sbin/sr7410-openclash-guard`（`S18`/`K01`）与 `sr7410-feature-guard` 协同，Non-TUN（Fake-IP / Redirect / TProxy）模式下直连流量可安全保留 NPU/WOE 硬件加速；`openclash_watchdog.sh` 在可用内存低于 80 MiB 时抑制峰值线程并发；`uhttpd` `max_requests` 提升至 `50`，显著加快 LuCI 概览页首次并发加载。
-- **⚙️ USB 存储 / `nlbwmon` / 升级回退防护 / 内核调优**：
-  - 补全 `usb-storage.ko`、`uas.ko`、`crc16.ko`、`mbcache.ko`、`jbd2.ko`、`ext4.ko`（与 `#2259` ABI 对齐）及 `05-sr7410-usb-ext4` 自动加载，并从 `modules.builtin` 清理重名内置条目以消除 `modprobe` 重复告警；恢复 `/etc/rc.d/S60nlbwmon` 解决带宽监控空白报错。
+- **🛒 软件包市场 + USB 存储 / Extroot 扩容 / `nlbwmon` / 升级防回退与内核调优**：
+  - 集成 **LuCI 软件包市场（`luci-app-package-manager` + 中文包）** 与洁净 APK 软件源，插件按需在线安装；保留并打通 **USB 3.0 双模式 Extroot 扩容**，插盘即可扩展安装空间安装海量第三方插件；补全 `usb-storage.ko`、`uas.ko`、`crc16.ko`、`mbcache.ko`、`jbd2.ko`、`ext4.ko`（与 `#2260` ABI 对齐）及 `05-sr7410-usb-ext4` 自动加载，并从 `modules.builtin` 清理重名内置条目以消除 `modprobe` 重复告警；恢复 `/etc/rc.d/S60nlbwmon` 解决带宽监控空白报错。
   - 新增 `/lib/upgrade/sr7410-cpu.sh` 升级前清理钩子，防止 `sysupgrade` 保留配置升级后误触发 `sr7410-cpu` `unclean_restart` 降回 `1.0 GHz`；DTB 增补 `78°C passive` / `92°C hot` 温控降频保护；`sr7410-irq-balance` 将 `zx279133-idm-rls` 绑定 CPU0；`sysctl` `net.core.netdev_budget` 调整为 `400` 降低高并发抖动。
 
 ---

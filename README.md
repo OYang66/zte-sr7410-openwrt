@@ -66,13 +66,15 @@
 
 ---
 
-### 5. 其他精选优化与内置实用插件
+### 5. 软件包市场、USB 扩容装插件与实用组件
 
-* **OpenClash + 防崩溃重启自救（`sr7410-openclash-guard`）**：引入双阶段启动记账与内存安全门限（可用内存低于 80 MiB 抑制峰值并发），即使高负载意外重启也能自动清理残留劫持并恢复上网，拒绝重启死循环；同时内置策略与测速直连优化。
-* **AdBlock Fast DNS 去广告**：默认集成约 `10.5 万+` 压缩规则（每日 `04:00` 更新、不占 `/overlay` 空间），内置 Google Play 与测速站防误杀白名单。
-* **USB 3.0 存储 + `ksmbd` SMB3 + FTP + 流量统计**：内置 `usb-storage / uas / ext4 / exfat / ntfs3 / vfat` 全套驱动（清理了内置模块重复警告）、`ksmbd` 内核级共享、`vsftpd`、`nlbwmon` 实时带宽统计与双模式 **USB Extroot** 扩容。
-* **满速测速中心 + Wi-Fi 7 / 游戏 / 组网套件**：集成 **Homebox** 内网极速测速 + **信通院全球网测（`taier-speedtest`）** + `iperf3`；支持 **MU-MIMO / Wi-Fi 7 前导码打孔**、**Full-Cone 全锥型 NAT**、**IGMP/IPTV**、**多线多拨（SyncDial）**、**ZTE EasyMesh 中文组网** 与 **APK 包管理器**。
-* **底层低延迟与稳定性打磨**：NAPI 轮询 `netdev_budget=400`、4MB Socket 缓冲、`BBR` + `fq_codel`、双核 IRQ/RPS/RFS 黄金分流（5G 独立跑 CPU1，eth0/IDM/2.4G 跑 CPU0）、`uhttpd` 长连接并发加速首屏加载，以及升级跨 Extroot 自动同步 `/rom` 系统文件的 `sr7410-rom-sync`。
+* **🛒 内置软件包市场 + USB 系统扩容（插件按需扩展不受限）**：
+  * **软件包市场（系统 → 软件包）**：内置 ImmortalWrt 新一代 **APK 中文包管理器**（`luci-app-package-manager`），已清理失效本地源报错，可按需在线搜索、安装与管理海量第三方插件。
+  * **USB 3.0 扩容（Extroot 双模式一键扩容）**：机身自带约 `20 MiB` 可用闪存，在 **服务 → USB 3.0 存储与文件共享** 插入 U 盘/移动硬盘即可**一键双模式扩容**（自动分区 `ext4` 系统扩展空间 + 剩余空间 `exFAT` 共享，支持一键退回闪存），配合大容量外置空间即可随心安装更多插件，同时搭配 `usb-storage / uas / ext4 / exfat / ntfs3 / vfat` 驱动、`ksmbd` SMB3、`vsftpd` 与 `nlbwmon` 实时带宽统计。
+* **🛡️ OpenClash + 防崩溃重启自救（`sr7410-openclash-guard`）**：引入双阶段启动记账与内存安全门限（可用内存低于 80 MiB 抑制峰值并发），即使高负载意外重启也能自动清理残留劫持并恢复上网，拒绝重启死循环；同时内置策略与测速直连优化。
+* **🧹 AdBlock Fast DNS 去广告**：默认集成约 `10.5 万+` 压缩规则（每日 `04:00` 更新、不占 `/overlay` 空间），内置 Google Play 与测速站防误杀白名单。
+* **🚀 满速测速中心 + Wi-Fi 7 / 游戏 / 组网套件**：集成 **Homebox** 内网极速测速 + **信通院全球网测（`taier-speedtest`）** + `iperf3`；支持 **MU-MIMO / Wi-Fi 7 前导码打孔**、**Full-Cone 全锥型 NAT**、**IGMP/IPTV**、**多线多拨（SyncDial）** 与 **ZTE EasyMesh 中文组网**。
+* **⚙️ 底层低延迟与稳定性打磨**：NAPI 轮询 `netdev_budget=400`、4MB Socket 缓冲、`BBR` + `fq_codel`、双核 IRQ/RPS/RFS 黄金分流（5G 独立跑 CPU1，eth0/IDM/2.4G 跑 CPU0）、`uhttpd` 长连接并发加速首屏加载，以及升级跨 Extroot 自动同步 `/rom` 系统文件的 `sr7410-rom-sync`。
 
 > 💡 **插件性能提示**：去广告（AdBlock Fast）与代理分流（OpenClash）会介入 DNS 或占用额外 CPU/内存，可能轻微影响极限外网测速或个别网站兼容性；**如需压测 NPU 硬件加速极限速率，建议先关闭代理/去广告插件对比测试。**
 
