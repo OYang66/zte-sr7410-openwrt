@@ -36,15 +36,15 @@ crc32 0x80000000 0x2800000
 
 === Step 3: 通过 TFTP 加载全部镜像到 RAM 并核对 CRC32 ===
 # 1) B 校验头 (131,072 字节 = 0x20000)
-tftpboot 0x87000000 B-header-V5R30-6B3.bin
+tftpboot 0x87000000 B-header-V5R31-6B3.bin
 crc32 0x87000000 0x20000
 
 # 2) B 内核分区镜像 (5,373,952 字节 = 0x520000，仅首次刷 #2260 或升级内核时需要)
-tftpboot 0x87100000 B-kernel-V5R30-6B3.bin
+tftpboot 0x87100000 B-kernel-V5R31-6B3.bin
 crc32 0x87100000 0x520000
 
 # 3) B RootFS 分区镜像 (按 0x20000 对齐，请核对实际十六进制长度)
-tftpboot 0x89000000 B-root-V5R30.bin
+tftpboot 0x89000000 B-root-V5R31.bin
 crc32 0x89000000 0x2920000
 
 === Step 4: 原子化刷写（Header-Last 顺序）===

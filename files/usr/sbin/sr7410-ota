@@ -90,7 +90,7 @@ current_version_json() {
 	elif [ -f /etc/sr7410-version ]; then
 		cat /etc/sr7410-version
 	else
-		printf '{"version":"V5R30","tag":"v5r30-2260-full","kernel_build":2260,"repo":"%s"}' "$DEFAULT_REPO"
+		printf '{"version":"V5R31","tag":"v5r31-2260-full","kernel_build":2260,"repo":"%s"}' "$DEFAULT_REPO"
 	fi
 }
 

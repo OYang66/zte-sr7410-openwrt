@@ -29,13 +29,13 @@
 
 ### 1.3 准备待刷写的 B 槽固件文件
 将编译/打包得到的 B 槽三个分区文件放入 TFTP 根目录（并提前计算好各自的 CRC32 值用于 U-Boot 核验）：
-1. `B-kernel-V5R30-6B3.bin`（或 `7B4` 对应内核镜像，内含加密 FIT `#2260` 内核 + DTB）
-2. `B-root-V5R30.bin`（`0x20000` 对齐的 SquashFS 只读根文件系统，≤ `0x3540000`）
-3. `B-header-V5R30-6B3.bin`（或 `7B4` 对应 `0x20000` = 131,072 字节 B 槽启动校验头）
+1. `B-kernel-V5R31-6B3.bin`（或 `7B4` 对应内核镜像，内含加密 FIT `#2260` 内核 + DTB）
+2. `B-root-V5R31.bin`（`0x20000` 对齐的 SquashFS 只读根文件系统，≤ `0x3540000`）
+3. `B-header-V5R31-6B3.bin`（或 `7B4` 对应 `0x20000` = 131,072 字节 B 槽启动校验头）
 
 > 提示：可用 Python 快速计算本地文件 CRC32 与对齐长度：
 > ```bash
-> python3 -c "import zlib,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); print(f'len=0x{len(b):x} ({len(b)}) crc32={zlib.crc32(b)&0xffffffff:08x}')" B-root-V5R30.bin
+> python3 -c "import zlib,pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); print(f'len=0x{len(b):x} ({len(b)}) crc32={zlib.crc32(b)&0xffffffff:08x}')" B-root-V5R31.bin
 > ```
 
 ---

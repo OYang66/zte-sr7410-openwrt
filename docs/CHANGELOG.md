@@ -1,6 +1,19 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R30 / Kernel #2260）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R31 / Kernel #2260）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2260`（含 `sr7410-overclock` 温控超频设备树 + 双向 Wi-Fi WOE/NPU 硬卸载）+ RootFS `V5R30`**。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2260`（含 `sr7410-overclock` 温控超频设备树 + 双向 Wi-Fi WOE/NPU 硬卸载）+ RootFS `V5R31`**。
+
+---
+
+## V5R31 / Kernel #2260 WOE 高吞吐缓冲池扩容与 NAPI 稳定性补强（2026-12-24）
+
+- **⚙️ WOE 高吞吐缓冲与批量回收优化（`r38`）**：
+  - 将 `zx279133-woe` 发送缓冲池 `woe_tx_bufs` 与默认 `woe_tx_budget` 从 `1024` 扩容至 **`4096`**（每频段 8 MiB），降低高并发 Wi-Fi 下行时的描述符/缓冲饥饿；
+  - `ath12k` TCL0 发送环扩容至 **`8192`**，并收紧 `HAL_WBM2SW_RELEASE` 环 0 中断聚合阈值（`intr_batch_cntr_thres_entries = 128`、`intr_timer_thres_us = 500`）；
+  - 新增并导出内核批量回收接口 `zx279133_woe_tx_reclaim_batch()`，`ath12k_dp_tx_completion_handler` 环 0 攒批（最多 128 个缓冲）单次加锁/单次 MMIO 归还，跳过逐包写入 `tx_status[]`；
+  - `zx279133_qmg_prepare()` 对齐原厂 `QMG/RED` 水位（`QMG_WOE_RED_WATERMARK = 0x3e00`、`QMG_WATERMARK = 0x4bb8 | 0x4fa0` 等），压测期间 RED 队列实现 0 丢包；`sysctl` `net.core.netdev_budget` 保持 `600`。
+- **🩹 修复 `zx279133_woe_rls_poll` NAPI 完成返回值竞态警告（`r39`）**：
+  - 修复此前当 `more == false` 且 `total >= budget` 时 `napi_complete_done` 与函数返回值不一致导致的 `lan1: Budget exhausted after napi rescheduled` 及 `list_add double add` 内核警告，统一使用 `work_done = min_t(int, total, budget > 0 ? budget - 1 : 0)` 完成摘链并返回。
+- **📦 升级区分与版本标识**：版本号升至 **`V5R31`**（Release 标签 `v5r31-2260-full`、`header_serial=36`），所有 `V5R30` 及更早版本用户可通过后台 **系统 → 备份与升级** 在线检测到新版本。
 
 ---
 
@@ -13,8 +26,7 @@
   - 新增 `/usr/sbin/sr7410-openclash-guard`（`S18`/`K01`）与 `sr7410-feature-guard` 协同，Non-TUN（Fake-IP / Redirect / TProxy）模式下直连流量可安全保留 NPU/WOE 硬件加速；`openclash_watchdog.sh` 在可用内存低于 80 MiB 时抑制峰值线程并发；`uhttpd` `max_requests` 提升至 `50`，显著加快 LuCI 概览页首次并发加载。
 - **🛒 软件包市场 + USB 存储 / Extroot 扩容 / `nlbwmon` / 升级防回退与内核调优**：
   - 集成 **LuCI 软件包市场（`luci-app-package-manager` + 中文包）** 与洁净 APK 软件源，插件按需在线安装；保留并打通 **USB 3.0 双模式 Extroot 扩容**，插盘即可扩展安装空间安装海量第三方插件；补全 `usb-storage.ko`、`uas.ko`、`crc16.ko`、`mbcache.ko`、`jbd2.ko`、`ext4.ko`（与 `#2260` ABI 对齐）及 `05-sr7410-usb-ext4` 自动加载，并从 `modules.builtin` 清理重名内置条目以消除 `modprobe` 重复告警；恢复 `/etc/rc.d/S60nlbwmon` 解决带宽监控空白报错。
-  - **WOE 高吞吐与 NAPI 稳定性补强（r38/r39 合入）**：将 WOE TX 缓冲池与 `tx_budget` 扩至 `4096`（每频段 8 MiB）、`ath12k` TCL0 发送环扩至 `8192` 并收紧 `HAL_WBM2SW_RELEASE` 环 0 中断聚合（`128` 帧 / `500 us`），新增 `zx279133_woe_tx_reclaim_batch()` 批量归还缓冲；对齐原厂 `QMG/RED` 水位；修复 `zx279133_woe_rls_poll` NAPI 返回值与完成状态不一致导致的 `list_add double add` 警告。
-  - 新增 `/lib/upgrade/sr7410-cpu.sh` 升级前清理钩子，防止 `sysupgrade` 保留配置升级后误触发 `sr7410-cpu` `unclean_restart` 降回 `1.0 GHz`；DTB 增补 `78°C passive` / `92°C hot` 温控降频保护；`sr7410-irq-balance` 将 `zx279133-idm-rls` 绑定 CPU0；`sysctl` `net.core.netdev_budget` 保持 `600`。
+  - 新增 `/lib/upgrade/sr7410-cpu.sh` 升级前清理钩子，防止 `sysupgrade` 保留配置升级后误触发 `sr7410-cpu` `unclean_restart` 降回 `1.0 GHz`；DTB 增补 `78°C passive` / `92°C hot` 温控降频保护；`sr7410-irq-balance` 将 `zx279133-idm-rls` 绑定 CPU0；`sysctl` `net.core.netdev_budget` 调整为 `400`（`V5R31` 中恢复 `600`）。
 
 ---
 

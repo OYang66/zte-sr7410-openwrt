@@ -1,8 +1,8 @@
-# 中兴 SR7410（问天 BE7200 Pro+）ImmortalWrt 25.12.1 满血开源固件（V5R30 · Kernel #2260）
+# 中兴 SR7410（问天 BE7200 Pro+）ImmortalWrt 25.12.1 满血开源固件（V5R31 · Kernel #2260）
 
 [![Device](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#核心亮点与实测表现)
 [![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B%20(%232260)-brightgreen)](#核心亮点与实测表现)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R30-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R31-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
 面向 **中兴问天 BE7200 Pro+（`ZTE SR7410` / SoC `ZX279133` + 双 `QCN9274` Wi-Fi 7）** 的开源高能效固件：**B 槽不死 Web U-Boot（A 槽只读永久兜底）+ Wi-Fi 上下行硬件加速 + 2.5G/千兆全有线 NPU 硬件加速 + Wi-Fi 功率上限解锁 + 1.4 GHz 安全超频 + 极简图文刷机**。
@@ -74,7 +74,7 @@
 * **🛡️ OpenClash + 防崩溃重启自救（`sr7410-openclash-guard`）**：引入双阶段启动记账与内存安全门限（可用内存低于 80 MiB 抑制峰值并发），即使高负载意外重启也能自动清理残留劫持并恢复上网，拒绝重启死循环；同时内置策略与测速直连优化。
 * **🧹 AdBlock Fast DNS 去广告**：默认集成约 `10.5 万+` 压缩规则（每日 `04:00` 更新、不占 `/overlay` 空间），内置 Google Play 与测速站防误杀白名单。
 * **🚀 满速测速中心 + Wi-Fi 7 / 游戏 / 组网套件**：集成 **Homebox** 内网极速测速 + **信通院全球网测（`taier-speedtest`）** + `iperf3`；支持 **MU-MIMO / Wi-Fi 7 前导码打孔**、**Full-Cone 全锥型 NAT**、**IGMP/IPTV**、**多线多拨（SyncDial）** 与 **ZTE EasyMesh 中文组网**。
-* **⚙️ 底层低延迟与稳定性打磨**：NAPI 轮询 `netdev_budget=400`、4MB Socket 缓冲、`BBR` + `fq_codel`、双核 IRQ/RPS/RFS 黄金分流（5G 独立跑 CPU1，eth0/IDM/2.4G 跑 CPU0）、`uhttpd` 长连接并发加速首屏加载，以及升级跨 Extroot 自动同步 `/rom` 系统文件的 `sr7410-rom-sync`。
+* **⚙️ 底层低延迟与高吞吐稳定性打磨**：`V5R31` 将 WOE TX 缓冲池与 `tx_budget` 扩至 `4096`（每频段 8 MiB）并新增 `zx279133_woe_tx_reclaim_batch()` 批量回收、`ath12k` TCL0 发送环扩至 `8192` 并收紧释放中断聚合，修复 `zx279133_woe_rls_poll` NAPI 竞态警告；搭配 `netdev_budget=600`、4MB Socket 缓冲、`BBR` + `fq_codel`、双核 IRQ/RPS/RFS 黄金分流（5G 独立跑 CPU1，eth0/IDM/2.4G 跑 CPU0）、`uhttpd` 长连接并发加速首屏加载，以及升级跨 Extroot 自动同步 `/rom` 系统文件的 `sr7410-rom-sync`。
 
 > 💡 **插件性能提示**：去广告（AdBlock Fast）与代理分流（OpenClash）会介入 DNS 或占用额外 CPU/内存，可能轻微影响极限外网测速或个别网站兼容性；**如需压测 NPU 硬件加速极限速率，建议先关闭代理/去广告插件对比测试。**
 
@@ -90,8 +90,8 @@
 
 | 你的路由器原厂版本 | 下载 Web 固件文件 | 配套刷机工具 | 升级说明 |
 | :--- | :--- | :--- | :--- |
-| **`V1.0.0.7B4.8000`** | `SR7410-WEB-7B4-V5R30.bin` | `SR7410-SSH-Flasher.exe` (v1.3.0) | 7B4 专用，严禁跨刷 6B3 |
-| **`V1.0.0.6B3.8000`** | `SR7410-WEB-6B3-V5R30.bin` | `SR7410-SSH-Flasher.exe` (v1.3.0) | 6B3 专用，严禁跨刷 7B4 |
+| **`V1.0.0.7B4.8000`** | `SR7410-WEB-7B4-V5R31.bin` | `SR7410-SSH-Flasher.exe` (v1.3.0) | 7B4 专用，严禁跨刷 6B3 |
+| **`V1.0.0.6B3.8000`** | `SR7410-WEB-6B3-V5R31.bin` | `SR7410-SSH-Flasher.exe` (v1.3.0) | 6B3 专用，严禁跨刷 7B4 |
 
 > 已刷旧版（V5R17+）的用户可直接在路由器后台 **「系统 → 备份与升级」** 检测并一键在线升级（或本地上传对应 `.bin`）。
 
@@ -101,8 +101,8 @@
 
 1. **原厂 SSH 刷入不死 Web U-Boot（5~10 秒）**
    先开启原厂 SSH（方法参考 [OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410)），电脑网线接路由器 **`LAN2` 口**，运行 **`SR7410-SSH-Flasher.exe`** 点击 **「一键刷入不死 Web U-Boot」**。
-2. **进不死 Web 后台刷入 `V5R30` 固件**
-   网线插 **`LAN2`** → 路由器断电 → **按住 Reset 键上电至红白灯交替闪烁松开** → 浏览器无痕模式访问 **`http://192.168.5.1/`**（若打不开可拔插一下 LAN2 网线重新触发 DHCP）→ 上传对应的 `SR7410-WEB-*-V5R30.bin` → **等待 2~3 分钟首次初始化完成**。
+2. **进不死 Web 后台刷入 `V5R31` 固件**
+   网线插 **`LAN2`** → 路由器断电 → **按住 Reset 键上电至红白灯交替闪烁松开** → 浏览器无痕模式访问 **`http://192.168.5.1/`**（若打不开可拔插一下 LAN2 网线重新触发 DHCP）→ 上传对应的 `SR7410-WEB-*-V5R31.bin` → **等待 2~3 分钟首次初始化完成**。
 
 > ⚡ **首次刷机必看提醒**：Web 刷机后为热重启，首次等待 2~3 分钟进入系统后，**建议拔掉电源静置 5 秒再冷启动通电一次**，确保 5G PCIe Wi-Fi 7 芯片 100% 满血激活！  
 > 🔄 **随时无损回原厂**：可在 LuCI **「系统 → 切回原厂系统」** 一键切回 A 槽原厂系统且保留不死 Web U-Boot，按住 Reset 仍可随时回到 ImmortalWrt。
@@ -129,7 +129,7 @@
 - **详细分册教程**：
   - **[不死 Web U-Boot 完整图文教程](docs/WEB-UBOOT-GUIDE.md)** ｜ **[免拆机 SSH 刷机工具教程](docs/SSH-FLASHER-GUIDE.md)**
   - **[拆机 TTL 串口 / 救砖手册](docs/FLASHING-GUIDE.md)** ｜ **[U-Boot TFTP RAM 救援指南](docs/UBOOT-TFTP-GUIDE.md)** ｜ **[其他原厂版本采集教程](docs/STOCK-COLLECT-GUIDE.md)**
-  - **[Wi-Fi 高吞吐防负优化基线](docs/WIFI-THROUGHPUT-GUARDRAILS.md)** ｜ **[完整版本更新日志（V5 → V5R30）](docs/CHANGELOG.md)** ｜ **[V5R30 校验清单](MANIFEST-V5R30-2260.json)**
+  - **[Wi-Fi 高吞吐防负优化基线](docs/WIFI-THROUGHPUT-GUARDRAILS.md)** ｜ **[完整版本更新日志（V5 → V5R31）](docs/CHANGELOG.md)** ｜ **[V5R31 校验清单](MANIFEST-V5R31-2260.json)**
 - **仓库核心目录**：
   - `kernel-sources/`：ZX279133 NPU/WOE 驱动、`ath12k` 双向卸载与 33dBm 解锁、`pcie-zx279133`、`foresee` SPI-NAND 及微码源码
   - `dts/`：B 槽隔离只读保护设备树与 `1.0–1.4 GHz` 温控超频设备树（`sr7410-overclock.dts`）

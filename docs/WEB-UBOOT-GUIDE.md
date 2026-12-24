@@ -15,7 +15,7 @@
 按住 Reset 键上电进入不死 Web U-Boot 后，路由器会自动启动内置 **DHCP 服务器**（网关 `192.168.5.1`，自动分配电脑 IP `192.168.5.2/24`），浏览器访问 **`http://192.168.5.1/`** 即可看到上图所示的中文管理界面，包含三大核心模块：
 
 1. **① 刷写 ImmortalWrt 固件（B 槽）**
-   - 直接选择对应的单文件 Web 刷机包（6B3 选 `SR7410-WEB-6B3-V5R30.bin`，7B4 选 `SR7410-WEB-7B4-V5R30.bin`），点击 **「上传并校验刷写」**。
+   - 直接选择对应的单文件 Web 刷机包（6B3 选 `SR7410-WEB-6B3-V5R31.bin`，7B4 选 `SR7410-WEB-7B4-V5R31.bin`），点击 **「上传并校验刷写」**。
    - 浏览器以 **2.6+ MiB/s** 极速上传至路由器内存（约 20~25 秒），U-Boot 在写入闪存前会先完成 **魔数 (`SR74WEB1`) + 原厂版本匹配 (`6B3`/`7B4`) + 完整 SHA256 + 内核/RootFS/校验头 CRC32 核验**；核验通过后采用 **Header-Last 原子顺序**写入 B 槽并全段回读校验，杜绝写坏变砖。
 2. **② 切换启动原厂 A 槽（保留不死 Web U-Boot）**
    - 写入 `sr7410_boot=stock` 引导标志并自动重启，保留 B 槽校验头与不死 Web U-Boot 不动。
@@ -27,13 +27,13 @@
 
 ## 二、准备材料与下载
 
-前往 **[GitHub Releases · v5r30-2260-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r30-2260-full)** 下载：
+前往 **[GitHub Releases · v5r31-2260-full](https://github.com/OYang66/zte-sr7410-openwrt/releases/tag/v5r31-2260-full)** 下载：
 
 | 推荐度 | 文件名 | 说明 |
 | :---: | --- | --- |
 | ⭐⭐⭐ **必下（首次装不死）** | `SR7410-SSH-Flasher.exe` | 独立 Windows 工具 v1.3.0（已内置 6B3 & 7B4 不死 Web U-Boot，无需外部文件即可一键刷入） |
-| ⭐⭐⭐ **7B4 机器刷机** | `SR7410-WEB-7B4-V5R30.bin` | 原厂 `V1.0.0.7B4.8000` 专用 Web U-Boot 单文件刷机包（ImmortalWrt 25.12.1 V5R30 完整版） |
-| ⭐⭐⭐ **6B3 机器刷机** | `SR7410-WEB-6B3-V5R30.bin` | 原厂 `V1.0.0.6B3.8000` 专用 Web U-Boot 单文件刷机包（ImmortalWrt 25.12.1 V5R30 完整版） |
+| ⭐⭐⭐ **7B4 机器刷机** | `SR7410-WEB-7B4-V5R31.bin` | 原厂 `V1.0.0.7B4.8000` 专用 Web U-Boot 单文件刷机包（ImmortalWrt 25.12.1 V5R31 完整版） |
+| ⭐⭐⭐ **6B3 机器刷机** | `SR7410-WEB-6B3-V5R31.bin` | 原厂 `V1.0.0.6B3.8000` 专用 Web U-Boot 单文件刷机包（ImmortalWrt 25.12.1 V5R31 完整版） |
 
 > 💡 **前置条件**：路由器已开启原厂系统 SSH（开启方法可参考 [OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410) 等开源社区教程），且电脑网线**务必连接路由器背面的 `LAN2` 口**。
 

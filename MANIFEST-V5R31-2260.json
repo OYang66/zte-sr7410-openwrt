@@ -1,0 +1,117 @@
+{
+  "version": "V5R31",
+  "profiles": [
+    "6B3",
+    "7B4"
+  ],
+  "kernel_build_label": 2260,
+  "kernel_features": [
+    "ZX279133 WOE <-> ath12k bidirectional Wi-Fi TX/RX hardware offload (mode 3 auto-enabled via S96sr7410-woe & sr7410-woe-lab)",
+    "WOE TX 4096-entry buffer/budget pool, batch reclaim (zx279133_woe_tx_reclaim_batch), ath12k 8192 TCL0 ring & HAL_WBM2SW_RELEASE IRQ coalescing, stock QMG/RED watermarks, and RLS NAPI completion fix",
+    "Track 1 ath12k sr7410_dp_fastpath (default ON, runtime toggleable 0/1)",
+    "33 dBm regulatory power unlock (29 dBm baseline preserved)",
+    "Foresee F35SQB002G 8-bit ECC SPI-NAND fix",
+    "V5R29 overclock DTB preserved (1.0 GHz safe default, 1.1-1.4 GHz opt-in, 30s hardware watchdog0)"
+  ],
+  "firmware_flashing_performed": false,
+  "git_commit_created": false,
+  "web_keep_overlay": true,
+  "guardrails_preserved": {
+    "packet_steering": "2",
+    "steering_flows": "2048",
+    "irq_isolation": "5G->CPU1, 2.4G+eth0+idm->CPU0",
+    "sysctl_rps_sock_flow_entries": 32768,
+    "eth0_qdisc": "default mq + fq_codel target 5ms interval 100ms ecn"
+  },
+  "files": {
+    "B-root-V5R31.bin": {
+      "size": 54263808,
+      "crc32": "d1065a77",
+      "sha256": "9bae297d83bf2ea1394a0b07fa80375e393b656c4033f6df12b03abeb53eadef"
+    },
+    "SR7410-V5R31-RAM-6B3.fit": {
+      "size": 5091436,
+      "crc32": "40f7adeb",
+      "sha256": "42a29a908bd54a8ea205937a64a0b1cfd9c9286a3683f55695e1c10897f47827"
+    },
+    "B-kernel-V5R31-6B3.bin": {
+      "size": 5373952,
+      "crc32": "33f97279",
+      "sha256": "4313dd9ec5a480aa0fc19da9737d7f76c0ff1c76d2b1b905bbbcefd34df44934"
+    },
+    "B-header-V5R31-6B3.bin": {
+      "size": 131072,
+      "crc32": "4eeddf6a",
+      "sha256": "218a17378b37ef9a03458d7f63e2b61e8d48351085ae27a7778230f4f8ee0e1a"
+    },
+    "SR7410-WEB-6B3-V5R31.bin": {
+      "size": 59768912,
+      "crc32": "bc0819be",
+      "sha256": "3542e3c2cea9e7495e370dda9a07b5fca9a09987bb90164fa2d5784bfe85a8bd"
+    },
+    "SR7410-V5R31-RAM-7B4.fit": {
+      "size": 5091436,
+      "crc32": "40f7adeb",
+      "sha256": "42a29a908bd54a8ea205937a64a0b1cfd9c9286a3683f55695e1c10897f47827"
+    },
+    "B-kernel-V5R31-7B4.bin": {
+      "size": 5636096,
+      "crc32": "4d58f9a8",
+      "sha256": "7be04f6a3be183bc3c5fdb1e6303cc3dce7170e2f08807fa5069228524a0c83f"
+    },
+    "B-header-V5R31-7B4.bin": {
+      "size": 131072,
+      "crc32": "5c856470",
+      "sha256": "1aa59c2438744060da4ab5c0c0ec19be60b3a6d4b6b1ca2ec859ad4b994a2b2b"
+    },
+    "SR7410-WEB-7B4-V5R31.bin": {
+      "size": 60031056,
+      "crc32": "2b74847b",
+      "sha256": "6e63587b70cd904ae3401a06c46aec7c03f681df9324049875f60c5f4008f27f"
+    }
+  },
+  "validation": [
+    {
+      "ok": true,
+      "profile": "6B3",
+      "header_serial": 36,
+      "kernel_slot_size": 5373952,
+      "encrypted_fit_len": 5091440,
+      "slot_headroom_bytes": 282480,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "ram_fit_sha256_verified": true,
+      "overclock_dtb_preserved": true,
+      "woe_bidir_mode3_default": true,
+      "ath12k_fastpath_enabled_default": true,
+      "ath12k_33dbm_txpower_included": true,
+      "kernel_image_sha256": "dca46f4b8100916c7d4f62060a02f77c39d9e6540cfde5b64fb7a5bed06781d3",
+      "kernel_sha256": "4313dd9ec5a480aa0fc19da9737d7f76c0ff1c76d2b1b905bbbcefd34df44934",
+      "rootfs_sha256": "9bae297d83bf2ea1394a0b07fa80375e393b656c4033f6df12b03abeb53eadef",
+      "header_sha256": "218a17378b37ef9a03458d7f63e2b61e8d48351085ae27a7778230f4f8ee0e1a",
+      "rootfs_size": 54263808
+    },
+    {
+      "ok": true,
+      "profile": "7B4",
+      "header_serial": 36,
+      "kernel_slot_size": 5636096,
+      "encrypted_fit_len": 5091440,
+      "slot_headroom_bytes": 544624,
+      "geometry_and_crc32_verified": true,
+      "encrypted_fit_verified": true,
+      "web_sha256_and_segments_verified": true,
+      "ram_fit_sha256_verified": true,
+      "overclock_dtb_preserved": true,
+      "woe_bidir_mode3_default": true,
+      "ath12k_fastpath_enabled_default": true,
+      "ath12k_33dbm_txpower_included": true,
+      "kernel_image_sha256": "dca46f4b8100916c7d4f62060a02f77c39d9e6540cfde5b64fb7a5bed06781d3",
+      "kernel_sha256": "7be04f6a3be183bc3c5fdb1e6303cc3dce7170e2f08807fa5069228524a0c83f",
+      "rootfs_sha256": "9bae297d83bf2ea1394a0b07fa80375e393b656c4033f6df12b03abeb53eadef",
+      "header_sha256": "1aa59c2438744060da4ab5c0c0ec19be60b3a6d4b6b1ca2ec859ad4b994a2b2b",
+      "rootfs_size": 54263808
+    }
+  ]
+}
