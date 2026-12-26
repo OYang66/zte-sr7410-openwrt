@@ -1,8 +1,8 @@
-# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（v1.3.0 · 6B3 / 7B4 双版本通用）
+# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（6B3 / 7B4 / 8B4 通用）
 
-> ⭐ **强烈建议优先刷入不死 Web U-Boot！** `SR7410-SSH-Flasher.exe v1.3.0` 顶部已新增 **「一键刷入不死 Web U-Boot（6B3 / 7B4 自动适配）」** 卡片（5~10 秒完成、只写 B 槽、失败自动回退原厂 A 槽）。装好不死 Web U-Boot 后，后续只需按住 Reset 键上电访问 `http://192.168.5.1/` 即可在浏览器上传 `.bin` 刷机或无损切换原厂系统，**详见 [docs/WEB-UBOOT-GUIDE.md](WEB-UBOOT-GUIDE.md)**。
+> ⭐ **强烈建议优先刷入不死 Web U-Boot！** `SR7410-SSH-Flasher.exe` 顶部已内置 **「一键刷入不死 Web U-Boot（`6B3 / 7B4 / 8B4` 自动适配）」** 卡片（5~10 秒完成、只写 B 槽、失败自动回退原厂 A 槽）。装好不死 Web U-Boot 后，后续只需按住 Reset 键上电访问 `http://192.168.5.1/` 即可在浏览器上传 `.bin` 刷机或无损切换原厂系统，**详见 [docs/WEB-UBOOT-GUIDE.md](WEB-UBOOT-GUIDE.md)**。
 >
-> 本教程同时介绍 `SR7410-SSH-Flasher.exe` 通过原厂 SSH 直接刷写 B 槽固件（支持原厂 `V1.0.0.6B3.8000` 与 `V1.0.0.7B4.8000`）的完整操作方法。
+> 本教程同时介绍 `SR7410-SSH-Flasher.exe` 通过原厂 SSH 直接刷写 B 槽固件（支持原厂 `V1.0.0.6B3.8000`、`V1.0.0.7B4.8000` 与 `V1.0.0.8B4.8000`）的完整操作方法。
 
 ![SR7410 免拆机 SSH 原子刷机全流程](images/13-ssh-flasher-flow.png)
 
@@ -33,7 +33,7 @@
 
 ## 第二步：下载最新固件与免拆机刷机工具（GitHub Releases）
 
-前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（v1.3.0，已内置 6B3/7B4 不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R31.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
+前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R32.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
 
 ---
 
@@ -166,3 +166,16 @@
 | `B-root-2258-V5R15.bin` | 43,122,688 B | `b5c6fbce2dd14ed94a7a55151a9742c5d5af5ba18d72845c6d6486ddc1431e69` |
 | `B-header-LAST-2258-V5R15.bin` | 131,072 B | `b92ae86f1ec2f67b753de56dfa911d76b705c8e14230192febfedb62f08ea333` |
 | `B-FINAL-2258-V5R15.raw` | 83,886,080 B | `38fe10e60b5db387ce8e2ee69cb45d7a210d1205d2641e11274c57603e7f13ce` |
+
+
+## 8B4 适配状态（2026-12-26）
+
+原厂 `V1.0.0.8B4.8000` 的 Header 在槽内 `0x04020000`（`7B4` 为 `0x03f20000`），并已生成专属 `UBOOT-B-PREFIX-WEB-8B4.bin` 与 `SR7410-WEB-8B4-V5R32.bin`。
+新版 `SR7410-SSH-Flasher.exe` 默认勾选 **Dry-Run**，完成离线/仿真校验并内置 `6B3 / 7B4 / 8B4` 全部三套 Web U-Boot 资源，同时实机冷启动与 Reset 恢复页待首次实体 `8B4` 机器测试验证。
+
+- SSH 三件套 / `80 MiB` 整槽镜像 / `SR7410-WEB-8B4-V5R32.bin` 已完成离线 CRC32、AES-FIT/SHA256、SquashFS 双向解包与分区边界验证。
+- `sr7410_flash_b` 与 `sr7410-webflash` 统一校验 `[0x0e0000..0x100000)` Web 恢复标记，严禁借用 `6B3/7B4` 前缀并继续拒绝原厂 `8B4` 前缀。
+- A 槽保持只读；只有地址字段一致、原厂 A 头有效、B 前缀匹配、坏块为零、上传空间充足时才允许继续。
+- 新构建脚本先验证 ARM64 native，编译失败即停止；EXE 通过 `.spec` 打包已匹配的资源。
+
+详细证据与后续资格门禁见 [STOCK-8B4-ADAPTATION.md](STOCK-8B4-ADAPTATION.md)。

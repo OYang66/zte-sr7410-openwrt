@@ -105,6 +105,16 @@ static const SlotProfile PROFILES[] = {
         .a_hdr_phy = 0x04720000u,
         .b_hdr_phy = 0x09720000u,
     },
+    {
+        .id = "8B4", .label = "V1.0.0.8B4.8000",
+        .expected_prefix_crc32 = 0x955e3c9cu,
+        .off_kernel = 0x00180000u, .len_kernel = 0x00560000u,
+        .off_rootfs = 0x006e0000u, .len_rootfs_max = 0x03940000u,
+        .hdr_rootfs_off = 0x006e0314u,
+        .off_header = 0x04020000u, .off_overlay = 0x04040000u,
+        .len_overlay = 0x00fc0000u,
+        .a_hdr_phy = 0x04820000u, .b_hdr_phy = 0x09820000u,
+    },
 };
 #define NUM_PROFILES (sizeof(PROFILES) / sizeof(PROFILES[0]))
 
@@ -332,6 +342,13 @@ static int validate_header_buf(const uint8_t *h, const SlotProfile **out_prof,
         fprintf(stderr, "ERROR: Unsupported header prefix CRC32 @0x98=%08x\n", uboot_crc);
         return -1;
     }
+    uint32_t klen = rd_le32(h + 0x34);
+    if (memcmp(h + 0x10, prof->label, strlen(prof->label) + 1) != 0 ||
+        rd_le32(h + 0x38) != prof->off_kernel + 0x334u ||
+        klen == 0 || klen > prof->len_kernel - 0x20u || (klen & 15u)) {
+        fprintf(stderr, "ERROR: Header version/kernel geometry mismatches profile %s\n", prof->id);
+        return -1;
+    }
     uint32_t rlen = rd_le32(h + 0x40);
     uint32_t roff = rd_le32(h + 0x44);
     if (rlen != prof->len_rootfs_max || roff != prof->hdr_rootfs_off) {
@@ -492,7 +509,17 @@ static int commit_adapted_header(int fd_mtd7, int fd_mtd6, const SlotProfile *pr
         fprintf(stderr, "ERROR: failed to read Stock A-slot header from /dev/mtd6 +0x%x\n", prof->off_header);
         return -1;
     }
+    if (crc32_update(0, a_hdr, 0xa4) != rd_le32(a_hdr + 0xa4) ||
+        crc32_update(0, a_hdr, 0x1fc) != rd_le32(a_hdr + 0x1fc) ||
+        rd_le32(a_hdr + 0x98) != prof->expected_prefix_crc32) {
+        fprintf(stderr, "ERROR: original A header is invalid; B header not committed\n");
+        return -1;
+    }
     uint32_t a_serial = rd_le32(a_hdr + 0x1f4);
+    if (a_serial == UINT32_MAX) {
+        fprintf(stderr, "ERROR: A serial exhausted; refuse wraparound\n");
+        return -1;
+    }
 
     uint8_t *b_hdr = (uint8_t *)malloc(LEN_HEADER);
     if (!b_hdr) return -1;
@@ -546,18 +573,18 @@ static void detect_active_slot(const char *vs, const char **slot_out, int *is_b_
     *slot_out = "unknown";
     *is_b_out = 0;
 
-    if (got_boot) {
-        if (cur_boot == 0x00800000u) { *slot_out = "A"; return; }
-        if (cur_boot == 0x05800000u) { *slot_out = "B"; *is_b_out = 1; return; }
-    }
-    if (got_phy) {
-        if (cur_phy == 0x00800000u || cur_phy == 0x00980000u) { *slot_out = "A"; return; }
-        if (cur_phy == 0x05800000u || cur_phy == 0x05980000u) { *slot_out = "B"; *is_b_out = 1; return; }
-    }
-    if (got_hdr) {
-        if (cur_hdr >= 0x00800000u && cur_hdr < 0x05800000u) { *slot_out = "A"; return; }
-        if (cur_hdr >= 0x05800000u && cur_hdr < 0x0a800000u) { *slot_out = "B"; *is_b_out = 1; return; }
-    }
+    /* All available boot, image and header fields must agree. A stale boot
+     * address alone must never authorize writing the currently running B slot. */
+    int boot_slot = got_boot ? (cur_boot == 0x00800000u ? 1 : cur_boot == 0x05800000u ? 2 : 0) : 0;
+    int phy_slot = got_phy ? ((cur_phy == 0x00800000u || cur_phy == 0x00980000u) ? 1 :
+                             (cur_phy == 0x05800000u || cur_phy == 0x05980000u) ? 2 : 0) : 0;
+    int hdr_slot = got_hdr ? ((cur_hdr >= 0x00800000u && cur_hdr < 0x05800000u) ? 1 :
+                             (cur_hdr >= 0x05800000u && cur_hdr < 0x0a800000u) ? 2 : 0) : 0;
+    if (!phy_slot || !hdr_slot || phy_slot != hdr_slot ||
+        (got_boot && (!boot_slot || boot_slot != phy_slot))) return;
+    *slot_out = phy_slot == 1 ? "A" : "B";
+    *is_b_out = phy_slot == 2;
+
 }
 
 static int cmd_probe(void) {
@@ -708,11 +735,20 @@ static int open_and_gate_stock_b(const SlotProfile *want_prof, int *fd6_out, int
         return -1;
     }
 
-    struct mtd_info_user mi;
+    struct mtd_info_user mi = {0};
     if (ioctl(fd7, MEMGETINFO, &mi) < 0 || mi.size != MTD_SLOT_SIZE || mi.erasesize != EB_SIZE) {
         fprintf(stderr, "ABORT: /dev/mtd7 geometry mismatch (size=0x%x eb=0x%x)\n", mi.size, mi.erasesize);
         close(fd6); close(fd7);
         return -1;
+    }
+
+    uint8_t ah[LEN_HEADER];
+    const SlotProfile *a_prof = NULL;
+    if (pread_full(fd6, ah, sizeof(ah), want_prof->off_header) < 0 ||
+        validate_header_buf(ah, &a_prof, NULL, NULL, NULL, NULL, NULL) < 0 ||
+        a_prof != want_prof || rd_le32(ah + 0x1f4) == UINT32_MAX) {
+        fprintf(stderr, "ABORT: A fallback header invalid or serial exhausted\n");
+        close(fd6); close(fd7); return -1;
     }
 
     uint32_t prefix_crc = 0;
@@ -1067,6 +1103,14 @@ static int cmd_install_web_uboot(const char *prefix_path, int dry_run) {
     if (new_crc != prof->expected_prefix_crc32) {
         fprintf(stderr, "ERROR: Web U-Boot prefix CRC32 mismatch! router=%s(%08x) file=%08x\n",
                 prof->id, prof->expected_prefix_crc32, new_crc);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    if (!memmem(new_pfx + 0x0e0000u, 0x020000u, "sr7410_boot", 11) ||
+        !memmem(new_pfx + 0x0e0000u, 0x020000u, "SR7410 U-Boot Web Recovery", 26) ||
+        !memmem(new_pfx + 0x0e0000u, 0x020000u, prof->label, strlen(prof->label))) {
+        fprintf(stderr, "ERROR: prefix file lacks Web Recovery bootstrap markers for %s (%s)\n",
+                prof->id, prof->label);
         free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
         return 1;
     }

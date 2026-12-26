@@ -1,0 +1,32 @@
+{
+  "base_commit": "e1efdeed1398eeb9e6b950a757ae9d6f7293736d",
+  "source_patch_sha256": "4551fad8e212ac64af5712e84fcc951e2ff667efa670980baf0bb0e5d3e30f83",
+  "untracked_sources": [
+    "drivers/net/ethernet/zte/smac-policy.h",
+    "drivers/net/ethernet/zte/sr7410-native-gephy.c",
+    "drivers/net/ethernet/zte/zx279133-gephy.c",
+    "drivers/net/ethernet/zte/zx279133-native-port-policy.h",
+    "drivers/net/ethernet/zte/zx279133-native-xpcs.c",
+    "drivers/net/ethernet/zte/zx279133-woe.c",
+    "drivers/net/ethernet/zte/zx279133-woe.h",
+    "drivers/net/wireless/ath/ath12k/dp_woe.c",
+    "drivers/net/wireless/ath/ath12k/dp_woe.h",
+    "drivers/net/wireless/ath/ath12k/sr7410_bcn_tail.h",
+    "drivers/pci/controller/dwc/pcie-zx279133.c",
+    "drivers/pci/controller/dwc/zx279133-msi-parent.c",
+    "drivers/pci/controller/dwc/zx279133-msi-parent.h",
+    "drivers/pci/controller/dwc/zx279133-pcie-shared.c",
+    "drivers/pci/controller/dwc/zx279133-pcie-shared.h",
+    "drivers/pci/controller/dwc/zx279133-two-x1-phy.c",
+    "drivers/pci/controller/dwc/zx279133-two-x1-phy.h",
+    "drivers/reset/reset-sr7410-pcie.c",
+    "include/linux/zte_zx279133_woe.h"
+  ],
+  "source_archive_sha256": "b7d4592ad20e8db5052f982caf5b5d4bcaa99d0c0a21ccdbd78c2a01e60e1c0f",
+  "configuration_sha256": "794db8250ec5786692670c92a204e1fa19d085cd5c08bafde3f0ad3a50b1d1d3",
+  "firmware_source_path": "kernel-sources/firmware/zte/zx279133/mcode_intel.bin",
+  "firmware_destination": "firmware/zte/zx279133/mcode_intel.bin",
+  "firmware_sha256": "7ec46f2ac2666aac9b2c8ed43778c95cdde59e3d774b7c020abda82f92c08ffa",
+  "source_generator": "existing SR7410 hardware source generator, source-only in isolated copy",
+  "router_operations": 0
+}

@@ -28,7 +28,13 @@ node --test tests/test_*.cjs
 - `test_service_optimization.py` & `test_fit_validation.py`：服务守护、多拨与 AES-FIT 加密结构校验回归。
 - `mesh_led_codec.c`、`mesh_led_agent_fixture.c`、`mesh_led_gpio_fixture.c`、`mesh_utf8_codec.c`：C 语言编解码与 GPIO/Agent 桩回归夹具。
 
-## 3. 本地预览与打包校验
+## 3. IPv6 分片 ABI 与构建门禁
+
+- `test_ipv6_abi.py`：错误 `inet6_dev`/`net_device`/per-net MIB 偏移、单个计数路径错配、IPv6 多表配置缺失、未知内核/模块拒绝、离线替换失败保留旧文件与幂等性。
+- `scripts/ipv6_abi.py`：从真实 Kbuild 编译命令和生成头导出偏移，检查真实 AArch64 模块反汇编；不能用单元测试或 vermagic 替代实机载荷验收。
+- 参见 [issue 17 修复与验收边界](../docs/IPV6-ISSUE17-FIX.md)。
+
+## 4. 本地预览与打包校验
 
 - `cpu_preview_server.cjs`：CPU 页面真实代码与模拟 RPC，包含当前硬件条件、保护就绪、异常回退、写入失败与未知状态。
 - `nat_preview_server.cjs` / `usb_preview_server.cjs`：纯本地模拟 RPC 预览页，不连接真实路由器。

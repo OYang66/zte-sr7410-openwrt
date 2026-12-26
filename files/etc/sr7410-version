@@ -1,6 +1,6 @@
 {
-  "version": "V5R31",
-  "tag": "v5r31-2260-full",
-  "kernel_build": 2260,
+  "version": "V5R32",
+  "tag": "v5r32-2261-full",
+  "kernel_build": 2261,
   "repo": "OYang66/zte-sr7410-openwrt"
 }

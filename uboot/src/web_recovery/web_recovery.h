@@ -69,6 +69,30 @@ struct sr74_slot_geom {
 #define UB6B3_PDT_RET_PATCH   0x334bcu
 #define UB6B3_NETDEBUG_SLOT   0xcf508u
 #define UB6B3_DEVICE_SLOT     0x2eb788u
+#elif defined(TARGET_8B4)
+#define UB_PROFILE_LABEL    "V1.0.0.8B4.8000"
+#define UB_PKG_HINT         "SR7410-WEB-8B4-*.bin"
+#define UB6B3_NET_INIT        0x6ec4cu
+#define UB6B3_ETH_INIT        0x6e750u
+#define UB6B3_ETH_HALT        0x6e7d4u
+#define UB6B3_ETH_SEND        0x6e80cu
+#define UB6B3_ETH_RX          0x6e834u
+#define UB6B3_PACKET_PROCESS  0x6eeb0u
+#define UB6B3_CTRL_C          0x0fd98u
+#define UB6B3_GET_TIMER       0x6be44u
+#define UB6B3_PUTS            0x0fc44u
+#define UB6B3_CMD_NAND_TBL    0xcf840u
+#define UB6B3_CMD_NAND_FN     0x08ad4u
+#define UB6B3_CMD_RESET_TBL   0xcfbc0u
+#define UB6B3_CMD_RESET_FN    0x4229cu
+#define UB6B3_CMD_SAVEENV_TBL 0xcfc30u
+#define UB6B3_CMD_SAVEENV_FN  0x0aea4u
+#define UB6B3_CMD_SETENV_TBL  0xcfc68u
+#define UB6B3_CMD_SETENV_FN   0x0b35cu
+#define UB6B3_GETENV          0x0b5b8u
+#define UB6B3_PDT_RET_PATCH   0x3353cu
+#define UB6B3_NETDEBUG_SLOT   0xcf8c8u
+#define UB6B3_DEVICE_SLOT     0x2ec0e0u
 #else
 #define UB_PROFILE_LABEL    "V1.0.0.6B3.8000"
 #define UB_PKG_HINT         "SR7410-WEB-6B3-*.bin"

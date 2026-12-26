@@ -8,7 +8,7 @@
  *      and "b_header" (128 KiB), plus optional "rootfs_data" (overlay).
  *      The 1.5 MiB Immortal Web U-Boot prefix [0x05800000, 0x05980000) is NEVER writable.
  *   3. Refuses to flash unless running from tmpfs/ramfs (stage2) unless --dry-run is passed.
- *   4. Performs full SHA-256 + IEEE CRC32 + 6B3/7B4 profile + live U-Boot prefix CRC32
+ *   4. Performs full SHA-256 + IEEE CRC32 + 6B3/7B4/8B4 profile + live U-Boot prefix CRC32
  *      cross-verification and zero-bad-block scan BEFORE erasing a single byte.
  *   5. Strict Header-Last transaction:
  *      erase b_header -> flash & read-back verify kernel -> flash & read-back verify rootfs ->
@@ -17,6 +17,7 @@
  */
 
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -107,6 +108,18 @@ static const SlotProfile PROFILES[] = {
 		.off_header_in_slot = 0x03f20000u,
 		.len_overlay = 0x010c0000u,
 		.a_hdr_off_in_k1 = 0x03f20000u,
+	},
+	{
+		.id = "8B4",
+		.label = "V1.0.0.8B4.8000",
+		.prefix_crc32 = 0x955e3c9cu,
+		.len_kernel = 0x00560000u,
+		.off_rootfs_in_slot = 0x006e0000u,
+		.len_rootfs_max = 0x03940000u,
+		.hdr_rootfs_off = 0x006e0314u,
+		.off_header_in_slot = 0x04020000u,
+		.len_overlay = 0x00fc0000u,
+		.a_hdr_off_in_k1 = 0x04020000u,
 	},
 };
 
@@ -293,6 +306,47 @@ static const SlotProfile *find_profile_by_crc(uint32_t crc) {
 	return NULL;
 }
 
+/* Match the complete fenced layout, never infer a profile from one dimension. */
+static const SlotProfile *find_profile_by_geometry(uint32_t k2_size, uint32_t ov_size) {
+	const SlotProfile *match = NULL;
+	for (size_t i = 0; i < sizeof(PROFILES)/sizeof(PROFILES[0]); i++) {
+		const SlotProfile *p = &PROFILES[i];
+		if (k2_size != p->off_header_in_slot || ov_size != p->len_overlay) continue;
+		if (match) return NULL; /* Ambiguous table entries must fail closed. */
+		match = p;
+	}
+	return match;
+}
+
+static int header_geometry_ok(const uint8_t hdr[512], const SlotProfile *p) {
+	uint32_t klen = rd_le32(hdr + 0x34);
+	return rd_le32(hdr + 0x30) == p->off_header_in_slot &&
+	       rd_le32(hdr + 0x38) == LEN_PREFIX + 0x334u &&
+	       klen > 0 && (klen % 16u) == 0 && klen <= p->len_kernel - 0x20u &&
+	       rd_le32(hdr + 0x40) == p->len_rootfs_max &&
+	       rd_le32(hdr + 0x44) == p->hdr_rootfs_off;
+}
+
+/* Decide before opening any writable MTD: wrapping a serial can select stock A. */
+static int select_header_serial(uint32_t pkg, uint32_t a, uint32_t b, uint32_t *out) {
+	if (a == UINT32_MAX || b == UINT32_MAX) return -1;
+	uint32_t serial = pkg;
+	if (serial <= a) serial = a + 1u;
+	if (serial <= b) serial = b + 1u;
+	*out = serial;
+	return 0;
+}
+
+static int web_prefix_installed(const SlotProfile *p, const char *sha,
+                                int boot_marker, int web_marker) {
+	if (!p || !boot_marker || !web_marker) return 0;
+	if (strcmp(sha, "78a726c652d244f720059a6ce1957c80a0b61c17ea57e743e0bfe9e1a3496ff6") == 0 ||
+	    strcmp(sha, "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133") == 0 ||
+	    strcmp(sha, "078d622e4e24391e6358bf85e2957cbe74842b16e13a029b0e2f6df317f8fd9e") == 0)
+		return 0;
+	return 1;
+}
+
 static int find_mtd_by_name(const char *name, char *dev_out, size_t cap, uint32_t *size_out, uint32_t *erase_out) {
 	FILE *fp = fopen("/proc/mtd", "r");
 	if (!fp) return -1;
@@ -326,7 +380,13 @@ static int read_mtd_flags(const char *mtd_dev, uint32_t *flags_out) {
 	close(fd);
 	if (n <= 0) return -1;
 	buf[n] = '\0';
-	*flags_out = (uint32_t)strtoul(buf, NULL, 0);
+	char *end;
+	errno = 0;
+	unsigned long flags = strtoul(buf, &end, 0);
+	if (end == buf || errno != 0 || flags > UINT32_MAX) return -1;
+	while (*end && isspace((unsigned char)*end)) end++;
+	if (*end) return -1;
+	*flags_out = (uint32_t)flags;
 	return 0;
 }
 
@@ -335,13 +395,17 @@ static const char *identify_uboot_sha256(const char *sha) {
 		return "6B3 不死 Web U-Boot 前缀";
 	if (strcmp(sha, "eea45ee4542bedc5f65d127bcf0783d9cbdd607b55f2bc8480228df15422abf5") == 0)
 		return "7B4 不死 Web U-Boot 前缀";
+	if (strcmp(sha, "159fcc3e7392df4b85e19d006270fc1020613187a9484db163b023e5efc55583") == 0)
+		return "8B4 不死 Web U-Boot 前缀";
 	if (strcmp(sha, "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133") == 0)
 		return "原厂 6B3 U-Boot 前缀";
 	if (strcmp(sha, "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69") == 0)
 		return "6B3 增强版 U-Boot 前缀";
 	if (strcmp(sha, "078d622e4e24391e6358bf85e2957cbe74842b16e13a029b0e2f6df317f8fd9e") == 0)
 		return "原厂 7B4 U-Boot 前缀";
-	return "不死 Web U-Boot / 自定义 B 槽前缀 (CRC32 已校验)";
+	if (strcmp(sha, "78a726c652d244f720059a6ce1957c80a0b61c17ea57e743e0bfe9e1a3496ff6") == 0)
+		return "原厂 8B4 U-Boot 前缀";
+	return "未知 / 自定义 B 槽前缀 (身份未确认)";
 }
 
 /* ---------------- U-Boot Environment (0x080000, 128 KiB) ---------------- */
@@ -483,7 +547,8 @@ static int probe_device(DeviceInfo *di) {
 		snprintf(di->err, sizeof(di->err), "未检测到完整的 SR7410 MTD 分区表 (需要 kernel1/kernel2/b_header/rootfs_data)");
 		return -1;
 	}
-	if (hdr_sz != LEN_HEADER || hdr_er != EB_SIZE || k2_er != EB_SIZE) {
+	if (hdr_sz != LEN_HEADER || hdr_er != EB_SIZE || k2_er != EB_SIZE ||
+	    k1_er != EB_SIZE || ov_er != EB_SIZE) {
 		snprintf(di->err, sizeof(di->err), "MTD 擦除块或 b_header 尺寸异常");
 		return -1;
 	}
@@ -494,12 +559,16 @@ static int probe_device(DeviceInfo *di) {
 	if (read_mtd_flags(di->hdr_dev, &hdr_flags) == 0)
 		di->hdr_writable = ((hdr_flags & MTD_WRITEABLE_F) != 0) ? 1 : 0;
 
-	if (di->k2_size == PROFILES[0].off_header_in_slot && di->ov_size == PROFILES[0].len_overlay)
-		di->profile = &PROFILES[0];
-	else if (di->k2_size == PROFILES[1].off_header_in_slot && di->ov_size == PROFILES[1].len_overlay)
-		di->profile = &PROFILES[1];
-	else {
+	di->profile = find_profile_by_geometry(di->k2_size, di->ov_size);
+	if (!di->profile) {
 		snprintf(di->err, sizeof(di->err), "无法识别的 SR7410 基线分区尺寸 (kernel2=0x%x overlay=0x%x)", di->k2_size, di->ov_size);
+		return -1;
+	}
+
+	if ((uint64_t)di->profile->a_hdr_off_in_k1 + 512u > k1_sz ||
+	    (uint64_t)LEN_PREFIX + di->profile->len_kernel != di->profile->off_rootfs_in_slot ||
+	    (uint64_t)di->profile->off_rootfs_in_slot + di->profile->len_rootfs_max != di->k2_size) {
+		snprintf(di->err, sizeof(di->err), "A/B 槽内核或校验头边界异常");
 		return -1;
 	}
 
@@ -534,7 +603,8 @@ static int probe_device(DeviceInfo *di) {
 	hex_encode(dig, 32, di->b_prefix_sha256);
 	di->b_prefix_crc32 = pcrc;
 	di->b_prefix_ok = (pcrc == di->profile->prefix_crc32) ? 1 : 0;
-	di->web_uboot_installed = (di->b_prefix_ok && seen_boot_marker && seen_web_marker) ? 1 : 0;
+	di->web_uboot_installed = di->b_prefix_ok &&
+		web_prefix_installed(di->profile, di->b_prefix_sha256, seen_boot_marker, seen_web_marker);
 
 	/* Read U-Boot env at bootloader + 0x80000 (read-only) */
 	snprintf(di->boot_target, sizeof(di->boot_target), "openwrt");
@@ -564,27 +634,39 @@ static int probe_device(DeviceInfo *di) {
 			di->b_serial = rd_le32(hdr + 0x1f4);
 			sanitize_ascii(hdr + 0x10, 32, di->b_soft_ver, sizeof(di->b_soft_ver));
 			sanitize_ascii(hdr + 0xa8, 20, di->b_build_date, sizeof(di->b_build_date));
-			if (rd_le32(hdr + 0x98) == di->profile->prefix_crc32 &&
+			if (header_geometry_ok(hdr, di->profile) &&
+			    rd_le32(hdr + 0x98) == di->profile->prefix_crc32 &&
 			    crc32_update(0, hdr, 0xa4) == rd_le32(hdr + 0xa4) &&
 			    crc32_update(0, hdr, 0x1fc) == rd_le32(hdr + 0x1fc)) {
 				di->b_header_valid = 1;
+			} else {
+				di->b_serial = 0;
 			}
 		}
 		close(fd_hdr);
 	}
 
 	/* Read A-slot serial (read-only) */
+	int a_header_valid = 0;
 	int fd_k1 = open(di->k1_dev, O_RDONLY);
 	if (fd_k1 >= 0) {
 		uint8_t ahdr[512];
 		if (pread_full(fd_k1, ahdr, sizeof(ahdr), (off_t)di->profile->a_hdr_off_in_k1) == 0 &&
-		    memcmp(ahdr + 0x6c, "ZXSLC SR7410", 12) == 0) {
+		    memcmp(ahdr + 0x6c, "ZXSLC SR7410", 12) == 0 &&
+		    header_geometry_ok(ahdr, di->profile) &&
+		    crc32_update(0, ahdr, 0xa4) == rd_le32(ahdr + 0xa4) &&
+		    crc32_update(0, ahdr, 0x1fc) == rd_le32(ahdr + 0x1fc)) {
+			a_header_valid = 1;
 			di->a_serial = rd_le32(ahdr + 0x1f4);
 		}
 		close(fd_k1);
 	}
 
 	free(buf);
+	if (!a_header_valid) {
+		snprintf(di->err, sizeof(di->err), "A 槽校验头读取或校验失败，无法确认回退与 serial");
+		return -1;
+	}
 	di->ok = 1;
 	return 0;
 }
@@ -690,6 +772,18 @@ static int verify_package(const char *path, const SlotProfile *expected_prof, Pk
 		return -1;
 	}
 
+	/* Ranges can be placed in any order, but must never overlap. */
+	if (((uint64_t)pi->kernel_off < (uint64_t)pi->root_off + pi->root_len &&
+	     (uint64_t)pi->root_off < (uint64_t)pi->kernel_off + pi->kernel_len) ||
+	    ((uint64_t)pi->kernel_off < (uint64_t)pi->header_off + pi->header_len &&
+	     (uint64_t)pi->header_off < (uint64_t)pi->kernel_off + pi->kernel_len) ||
+	    ((uint64_t)pi->root_off < (uint64_t)pi->header_off + pi->header_len &&
+	     (uint64_t)pi->header_off < (uint64_t)pi->root_off + pi->root_len)) {
+		close(fd);
+		snprintf(pi->err, sizeof(pi->err), "固件内部分区重叠");
+		return -1;
+	}
+
 	/* 1. Full payload SHA-256 [80..total_size) */
 	uint8_t *buf = (uint8_t *)malloc(EB_SIZE);
 	if (!buf) { close(fd); return -1; }
@@ -740,9 +834,9 @@ static int verify_package(const char *path, const SlotProfile *expected_prof, Pk
 		snprintf(pi->err, sizeof(pi->err), "B 槽校验头内部/外部 CRC32 校验失败");
 		return -1;
 	}
-	if (rd_le32(hdr + 0x40) != prof->len_rootfs_max || rd_le32(hdr + 0x44) != prof->hdr_rootfs_off) {
+	if (!header_geometry_ok(hdr, prof)) {
 		free(buf); close(fd);
-		snprintf(pi->err, sizeof(pi->err), "B 槽校验头 RootFS 几何参数不匹配");
+		snprintf(pi->err, sizeof(pi->err), "B 槽校验头 kernel/header/RootFS 几何参数不匹配");
 		return -1;
 	}
 	pi->hdr_klen   = rd_le32(hdr + 0x34);
@@ -759,7 +853,7 @@ static int verify_package(const char *path, const SlotProfile *expected_prof, Pk
 		snprintf(pi->err, sizeof(pi->err), "内核段魔数不合法");
 		return -1;
 	}
-	if (pi->hdr_klen == 0 || 0x20u + pi->hdr_klen > pi->kernel_len) {
+	if (pi->hdr_klen == 0 || pi->hdr_klen > pi->kernel_len - 0x20u) {
 		free(buf); close(fd);
 		snprintf(pi->err, sizeof(pi->err), "内核有效载荷长度非法 (%u)", pi->hdr_klen);
 		return -1;
@@ -1126,7 +1220,7 @@ static int cmd_verify(const char *pkg_path, const char *forced_profile) {
 	if (forced_profile && forced_profile[0]) {
 		exp = find_profile_by_id(forced_profile);
 		if (!exp) {
-			printf("{\"ok\":false,\"error\":\"非法 --profile 参数 (仅支持 6B3 或 7B4)\"}\n");
+			printf("{\"ok\":false,\"error\":\"非法 --profile 参数 (仅支持 6B3、7B4 或 8B4)\"}\n");
 			return 1;
 		}
 	} else {
@@ -1208,6 +1302,15 @@ static int cmd_flash(const char *pkg_path, int keep_config, const char *backup_t
 
 	const SlotProfile *prof = di.profile;
 	uint32_t expected_bfw_size = prof->len_kernel + prof->len_rootfs_max;
+	uint32_t new_serial;
+	if (select_header_serial(pi.hdr_serial, di.a_serial, di.b_serial, &new_serial) != 0) {
+		fprintf(stderr, "ERROR: A/B 槽 serial 已达 UINT32_MAX，拒绝回绕及擦写\n");
+		return 4;
+	}
+	if (!di.web_uboot_installed || !di.k2_readonly || !di.hdr_writable) {
+		fprintf(stderr, "ERROR: 未确认 Web U-Boot 身份或 MTD 只读/可写围栏，拒绝擦写\n");
+		return 3;
+	}
 
 	if (dry_run) {
 		fprintf(stdout, "DRY_RUN_OK profile=%s sha256=%s root_len=%u keep_config=%d (zero flash writes)\n",
@@ -1383,9 +1486,6 @@ static int cmd_flash(const char *pkg_path, int keep_config, const char *backup_t
 		fprintf(stderr, "ERROR: 读取包内 b_header 失败\n");
 		goto fail;
 	}
-	uint32_t new_serial = pi.hdr_serial;
-	if (di.a_serial + 1 > new_serial) new_serial = di.a_serial + 1;
-	if (di.b_serial + 1 > new_serial) new_serial = di.b_serial + 1;
 	if (new_serial != pi.hdr_serial) {
 		wr_le32(buf + 0x1f4, new_serial);
 		uint32_t ocrc = crc32_update(0, buf, 0x1fc);
@@ -1631,7 +1731,7 @@ static int cmd_stage_overlay(const char *ov_dir, const char *backup_tgz, const c
 int main(int argc, char **argv) {
 	if (argc < 2) {
 		fprintf(stderr,
-			"Usage: %s <probe | verify <pkg.bin> [--profile 6B3|7B4] | "
+			"Usage: %s <probe | verify <pkg.bin> [--profile 6B3|7B4|8B4] | "
 			"flash <pkg.bin> [--keep-config|--wipe-config] [--backup <tgz>] [--dry-run] | "
 			"boot-target <get|set <stock|openwrt>> [--dry-run] [--env-file <path>] | "
 			"stage-overlay <ov_dir> <backup.tgz> <pkg.bin> [--allow-no-mknod]>\n",

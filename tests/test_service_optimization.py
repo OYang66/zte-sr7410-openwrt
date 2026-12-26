@@ -86,7 +86,10 @@ def mock_main(command, args):
     result = 1 if failed else 0
     output = ""
 
-    if not failed and command == "uci":
+    if not failed and command == "pidof":
+        result = 0 if cleaned == ["clash"] and state.get("clash_running", False) else 1
+        output = "7410\n" if result == 0 else ""
+    elif not failed and command == "uci":
         op, *rest = cleaned
         values = effective(state)
         key = rest[0] if rest else ""
@@ -226,14 +229,22 @@ class ShellServiceTests(unittest.TestCase):
         self.bash = shutil.which("bash")
         if not self.bash:
             self.skipTest("Local Bash is required")
-        for name in ("uci", "fw4", "nft", "logger", "wifi", "ubus", "iw", "sleep", "jsonfilter", "modprobe", "sysctl", "ip", "mount_root", "sync", "ifdown", "ifup"):
+        for name in ("uci", "fw4", "nft", "logger", "wifi", "ubus", "iw", "sleep", "jsonfilter", "modprobe", "sysctl", "ip", "mount_root", "sync", "ifdown", "ifup", "pidof"):
             self.install_mock(self.sandbox / "bin" / name, name)
         self.install_mock(self.sandbox / "etc/init.d/openclash", "openclash")
         self.install_mock(self.sandbox / "etc/init.d/firewall", "firewall-service")
         self.install_mock(self.sandbox / "etc/init.d/mwan3", "mwan3-service")
         self.install_mock(self.sandbox / "usr/libexec/zx279133-wan-ports", "wan-ports")
         guard = self.root / "guard-functions.sh"
-        guard.write_text(private_source(function("etc/init.d/sr7410-feature-guard", "apply_guard")), encoding="utf-8")
+        # Extracted functions still need their real global lock and helper context.
+        # Keep the lock beneath the sandbox; otherwise flock retries on an invalid fd.
+        guard_text = source("etc/init.d/sr7410-feature-guard")
+        lock = re.search(r"^LOCK_FILE=.*$", guard_text, re.M)
+        self.assertIsNotNone(lock)
+        self.guard_code = (lock.group(0) + "\n"
+                           + function("etc/init.d/sr7410-feature-guard", "disable_woe_if_active")
+                           + function("etc/init.d/sr7410-feature-guard", "apply_guard"))
+        guard.write_text(private_source(self.guard_code), encoding="utf-8")
         self.env["SERVICE_TEST_GUARD"] = str(guard)
         self.install_mock(
             self.sandbox / "etc/init.d/sr7410-feature-guard", "guard",
@@ -291,10 +302,10 @@ class ShellServiceTests(unittest.TestCase):
                 "openclash.config.ipv6_enable": "1", "openclash.config.china_ip_route": "1",
                 "openclash.config.enable_meta_sniffer": "1", "openclash.config.router_self_proxy": "1",
             })
-        self.configure(committed=config)
+        self.configure(committed=config, clash_running=bool(oc_mode))
 
     def run_guard(self, expected=0):
-        return self.run_shell(function("etc/init.d/sr7410-feature-guard", "apply_guard") + "apply_guard\n", expected)
+        return self.run_shell(self.guard_code + "apply_guard\n", expected)
 
     def assert_offload(self, value):
         values = effective(self.state())

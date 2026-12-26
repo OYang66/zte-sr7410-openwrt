@@ -4,6 +4,7 @@ SR7410 Multi-Profile Firmware Discovery, Slicing & Mathematical Integrity Engine
 Supports:
   - Stock Profile 6B3 (V1.0.0.6B3.8000): prefix=c605f32e, kernel=0x520000, rootfs=+0x6a0000(0x3540000), hdr=+0x3be0000
   - Stock Profile 7B4 (V1.0.0.7B4.8000): prefix=a8c44231, kernel=0x560000, rootfs=+0x6e0000(0x3840000), hdr=+0x3f20000
+  - Stock Profile 8B4 (V1.0.0.8B4.8000): prefix=955e3c9c, kernel=0x560000, rootfs=+0x6e0000(0x3940000), hdr=+0x4020000
 
 Performs full cryptographic & CRC32 cross-verification before a single byte is uploaded.
 """
@@ -85,12 +86,42 @@ STOCK_PROFILES: dict[str, SlotProfile] = {
         a_hdr_phy=0x04720000,
         b_hdr_phy=0x09720000,
     ),
+    "8B4": SlotProfile(
+        id="8B4", label="V1.0.0.8B4.8000",
+        expected_prefix_crc32=0x955E3C9C,
+        off_kernel=0x00180000, len_kernel=0x00560000,
+        off_rootfs=0x006E0000, len_rootfs_max=0x03940000,
+        hdr_rootfs_off=0x006E0314,
+        off_header=0x04020000, off_overlay=0x04040000,
+        len_overlay=0x00FC0000,
+        a_hdr_phy=0x04820000, b_hdr_phy=0x09820000,
+    ),
 }
 
+# A profile must partition the entire slot without holes, overlap or partial erases.
+for _p in STOCK_PROFILES.values():
+    if not (
+        _p.off_kernel == LEN_PREFIX
+        and _p.off_kernel + _p.len_kernel == _p.off_rootfs
+        and _p.off_rootfs + _p.len_rootfs_max == _p.off_header
+        and _p.off_header + LEN_HEADER == _p.off_overlay
+        and _p.off_overlay + _p.len_overlay == MTD_SLOT_SIZE
+        and _p.a_hdr_phy == 0x00800000 + _p.off_header
+        and _p.b_hdr_phy == 0x05800000 + _p.off_header
+        and all(v % EB_SIZE == 0 for v in (
+            _p.off_kernel, _p.len_kernel, _p.off_rootfs, _p.len_rootfs_max,
+            _p.off_header, _p.off_overlay, _p.len_overlay))
+    ):
+        raise ValueError(f"Invalid slot geometry: {_p.id}")
+
 KNOWN_PREFIX_SHA256 = {
+    "78a726c652d244f720059a6ce1957c80a0b61c17ea57e743e0bfe9e1a3496ff6": "原厂 V1.0.0.8B4.8000 U-Boot 前缀",
+    "159fcc3e7392df4b85e19d006270fc1020613187a9484db163b023e5efc55583": "8B4 不死 Web U-Boot 前缀",
     "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133": "原厂 V1.0.0.6B3.8000 U-Boot 前缀",
     "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69": "6B3 增强版 U-Boot 前缀 (支持 DHCP/TFTP 救援)",
+    "6bafecb0c7750dc2f2a6f37c9019ce8a91bcbb305fb37addae000b67c1fb0bf4": "6B3 不死 Web U-Boot 前缀",
     "078d622e4e24391e6358bf85e2957cbe74842b16e13a029b0e2f6df317f8fd9e": "原厂 V1.0.0.7B4.8000 U-Boot 前缀",
+    "eea45ee4542bedc5f65d127bcf0783d9cbdd607b55f2bc8480228df15422abf5": "7B4 不死 Web U-Boot 前缀",
 }
 
 KERNEL_MAGIC = bytes.fromhex("33333333cccccccc88888888dddddddd")
@@ -111,31 +142,56 @@ def _verify_encrypted_fit_hashes(enc_payload: bytes) -> list[str]:
     dec = Cipher(algorithms.AES(ZTE_KERNEL_AES_KEY), modes.ECB()).decryptor()
     fit = dec.update(enc_payload) + dec.finalize()
     magic, tot, off_struct, off_str, _, _, _, _, size_str, size_struct = struct.unpack_from(">10I", fit, 0)
-    if magic != 0xD00DFEED or tot > len(fit) or off_struct + size_struct > tot or off_str + size_str > tot:
-        return ["内核载荷 AES 解密后不是合法 FIT 镜像 (魔数非 0xd00dfeed)"]
-    strs = fit[off_str : off_str + size_str]
+    end = off_struct + size_struct
+    if (magic != 0xD00DFEED or not 40 <= tot <= len(fit)
+            or off_struct < 40 or off_str < 40 or end > tot
+            or off_str + size_str > tot or off_struct % 4):
+        return ["内核载荷 AES 解密后不是合法 FIT 镜像"]
+    strs = fit[off_str:off_str + size_str]
     o = off_struct
     stack: list[str] = []
     props: dict[str, bytes] = {}
-    while o < off_struct + size_struct:
+    ended = False
+    while o + 4 <= end:
         tok = struct.unpack_from(">I", fit, o)[0]
         o += 4
         if tok == 1:
-            e = fit.find(b"\x00", o)
+            e = fit.find(b"\x00", o, end)
+            if e < 0:
+                return ["FIT 节点名未终止"]
             stack.append(fit[o:e].decode("ascii", errors="replace"))
             o = (e + 4) & ~3
         elif tok == 2:
-            if stack:
-                stack.pop()
+            if not stack:
+                return ["FIT 节点栈下溢"]
+            stack.pop()
         elif tok == 3:
+            if not stack or o + 8 > end:
+                return ["FIT 属性头越界"]
             ln, no = struct.unpack_from(">II", fit, o)
             o += 8
-            ne = strs.find(b"\x00", no)
+            ne = strs.find(b"\x00", no) if no < len(strs) else -1
+            if ne < 0 or o + ln > end:
+                return ["FIT 属性名或数据越界"]
             pname = strs[no:ne].decode("ascii", errors="replace")
-            props["/".join(stack) + ":" + pname] = fit[o : o + ln]
+            key = "/".join(stack) + ":" + pname
+            if key in props:
+                return ["FIT 存在重复属性"]
+            props[key] = fit[o:o + ln]
             o = (o + ln + 3) & ~3
+        elif tok == 4:
+            continue
         elif tok == 9:
+            if stack:
+                return ["FIT 节点未闭合"]
+            ended = True
             break
+        else:
+            return ["FIT token 非法"]
+        if o > end:
+            return ["FIT 结构对齐越界"]
+    if not ended:
+        return ["FIT 缺少结束标记"]
     for img_node in ("/images/kernel-1", "/images/fdt-1"):
         data = props.get(f"{img_node}:data")
         algo = props.get(f"{img_node}/hash-1:algo", b"").rstrip(b"\x00")
@@ -192,6 +248,10 @@ class HeaderInfo:
             and self.inner_crc32_stored == self.inner_crc32_calc
             and self.outer_crc32_stored == self.outer_crc32_calc
             and self.uboot_prefix_crc32 == prof.expected_prefix_crc32
+            and self.soft_version == prof.label
+            and self.kernel_offset == prof.off_kernel + 0x334
+            and 0 < self.kernel_len <= prof.len_kernel - 0x20
+            and self.kernel_len % 16 == 0
             and self.rootfs_len == prof.len_rootfs_max
             and self.rootfs_offset == prof.hdr_rootfs_off
         )
@@ -286,6 +346,8 @@ def adapt_header_serial(hdr: bytes, a_serial: int) -> tuple[bytes, int, bool]:
     """Ensure B-slot dwVersionSerialNumber > A-slot serial and recalculate CRC32 @0x1fc."""
     if len(hdr) != LEN_HEADER:
         raise ValueError("Invalid header length")
+    if not 0 <= a_serial < 0xFFFFFFFF:
+        raise ValueError("A-slot serial invalid or exhausted; refuse wraparound")
     buf = bytearray(hdr)
     b_serial = struct.unpack_from("<I", buf, 0x1F4)[0]
     if a_serial >= b_serial:
@@ -299,7 +361,9 @@ def adapt_header_serial(hdr: bytes, a_serial: int) -> tuple[bytes, int, bool]:
 
 def _validate_kernel_bytes(kdata: bytes, hinfo: HeaderInfo) -> tuple[bool, int, int, str, list[str]]:
     errs: list[str] = []
-    prof = hinfo.profile or STOCK_PROFILES["6B3"]
+    prof = hinfo.profile
+    if prof is None:
+        return False, 0, 0, "", ["Unknown header profile; refuse kernel validation"]
     if len(kdata) != prof.len_kernel:
         errs.append(f"Kernel 长度错误: {len(kdata)} (Profile {prof.id} 期望 {prof.len_kernel} / 0x{prof.len_kernel:x})")
         return False, 0, 0, "", errs
@@ -349,7 +413,9 @@ def _compute_rootfs_padded_crc(rpath: Path, target_len: int) -> tuple[int, int, 
 
 def _validate_rootfs_file(rpath: Path, hinfo: HeaderInfo) -> tuple[bool, int, int, int, str, list[str]]:
     errs: list[str] = []
-    prof = hinfo.profile or STOCK_PROFILES["6B3"]
+    prof = hinfo.profile
+    if prof is None:
+        return False, 0, 0, 0, "", ["Unknown header profile; refuse rootfs validation"]
     sz = rpath.stat().st_size
     if sz == 0 or sz > prof.len_rootfs_max or (sz % EB_SIZE) != 0:
         errs.append(f"RootFS 大小非法: {sz} 字节 (Profile {prof.id} 需 128KiB 对齐且 <= 0x{prof.len_rootfs_max:x})")
@@ -387,7 +453,7 @@ def validate_bundle(
             if not prof:
                 return ValidationReport(
                     False,
-                    [f"整槽镜像 U-Boot 前缀 CRC32={prefix_crc:08x} 不属于已支持的原厂版本 (6B3/7B4)"],
+                    [f"整槽镜像 U-Boot 前缀 CRC32={prefix_crc:08x} 不属于已支持的原厂版本 (6B3/7B4/8B4)"],
                     [],
                     raw_prefix_crc32=prefix_crc,
                     raw_prefix_sha256=prefix_sha,
@@ -462,6 +528,8 @@ def validate_bundle(
     except Exception as e:
         return ValidationReport(False, [f"解析校验头失败: {e}"], [])
 
+    if bundle.profile_id and bundle.profile_id != hinfo.profile_id:
+        errors.append("Bundle profile does not match header profile")
     if not hinfo.is_valid:
         errors.append(
             f"校验头异常: board={hinfo.board_magic!r}, profile={hinfo.profile_id or 'unknown'}, "
@@ -537,7 +605,12 @@ def materialize_bundle_parts(
         assert bundle.header_path is not None
         return bundle.kernel_path if need_kernel else None, bundle.root_path if need_rootfs else None, bundle.header_path
 
-    assert bundle.raw_path is not None
+    if bundle.raw_path is None:
+        raise ValueError("Raw image path is missing")
+    # Slicing is not a trust boundary escape: validate again before creating outputs.
+    report = validate_bundle(bundle, require_kernel=need_kernel, require_rootfs=need_rootfs)
+    if not report.ok:
+        raise ValueError("Raw image rejected: " + "; ".join(report.errors))
     work_dir.mkdir(parents=True, exist_ok=True)
     k_out = work_dir / "B-kernel.bin"
     r_out = work_dir / "B-root.bin"
@@ -547,7 +620,9 @@ def materialize_bundle_parts(
         progress_cb("正在从 80MiB 整槽镜像切片提取 Kernel / RootFS / Header...")
     with bundle.raw_path.open("rb") as f:
         prefix = f.read(LEN_PREFIX)
-        prof = find_profile_by_prefix_crc(zlib.crc32(prefix) & 0xFFFFFFFF) or STOCK_PROFILES["6B3"]
+        prof = find_profile_by_prefix_crc(zlib.crc32(prefix) & 0xFFFFFFFF)
+        if prof is None:
+            raise ValueError("Unknown raw image profile; no fallback geometry")
         if need_kernel:
             f.seek(prof.off_kernel)
             k_out.write_bytes(f.read(prof.len_kernel))
@@ -572,7 +647,7 @@ def materialize_bundle_parts(
 
 def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
     """
-    Auto-discover compiled SR7410 firmware releases (6B3 & 7B4) inside a directory.
+    Auto-discover compiled SR7410 firmware releases (6B3, 7B4 & 8B4) inside a directory.
     Smartly pairs shared Kernel or RootFS builds (e.g. V5R15-7B4 reusing B-root-2258-V5R15.bin)
     using exact Header CRC32 matching!
     """
@@ -631,7 +706,7 @@ def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
                 except OSError:
                     pass
             if rp is None:
-                base_tag = re.sub(r"-(6B3|7B4)$", "", tag, flags=re.I)
+                base_tag = re.sub(r"-(6B3|7B4|8B4)$", "", tag, flags=re.I)
                 cand_base = folder / f"B-root-{base_tag}.bin"
                 if cand_base.is_file():
                     rp = cand_base
@@ -661,7 +736,7 @@ def discover_firmware_bundles(folder: Path) -> list[FirmwareBundle]:
             for cand_m in manifests:
                 if ver_part.lower() in cand_m.name.lower() and (
                     not hinfo.profile_id or hinfo.profile_id == "6B3"
-                ) and "7b4" not in cand_m.name.lower():
+                ) and not any(p in cand_m.name.lower() for p in ("7b4", "8b4")):
                     mp = cand_m
                     break
         if mp is not None:

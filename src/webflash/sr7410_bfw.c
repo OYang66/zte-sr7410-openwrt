@@ -22,6 +22,7 @@
 #define SR7410_FW_FENCE_START   (SR7410_B_SLOT_BASE + SR7410_UBOOT_PREFIX_LEN) /* 0x05980000 */
 #define SR7410_HDR_OFF_6B3      0x093e0000ULL
 #define SR7410_HDR_OFF_7B4      0x09720000ULL
+#define SR7410_HDR_OFF_8B4      0x09820000ULL
 #define SR7410_HDR_LEN          0x00020000ULL
 
 static struct mtd_info *bfw_master;
@@ -80,7 +81,8 @@ static int __init sr7410_bfw_init(void)
 
 	if (k2_off != SR7410_B_SLOT_BASE ||
 	    hdr->size != SR7410_HDR_LEN ||
-	    (hdr_off != SR7410_HDR_OFF_6B3 && hdr_off != SR7410_HDR_OFF_7B4)) {
+	    (hdr_off != SR7410_HDR_OFF_6B3 && hdr_off != SR7410_HDR_OFF_7B4 &&
+	     hdr_off != SR7410_HDR_OFF_8B4)) {
 		pr_err("sr7410_bfw: unsupported geometry (k2_off=0x%llx hdr_off=0x%llx hdr_sz=0x%llx)\n",
 		       k2_off, hdr_off, hdr->size);
 		ret = -EINVAL;

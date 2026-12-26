@@ -1,18 +1,28 @@
 #!/bin/sh /etc/rc.common
-# Bind-mount the 33 dBm reg_power-unlocked #2260 ath12k.ko before S10boot runs kmodloader.
+# Bind-mount the 33 dBm reg_power-unlocked #2261 ath12k.ko before S10boot runs kmodloader.
 # Rollback: /etc/init.d/sr7410-wifi-txpower disable && reboot
 
 START=08
 
 MOD_SRC="/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
 MOD_DST="/lib/modules/6.18.38+/ath12k.ko"
-MOD_SHA="c0f4e1ffc40029fa9863d9091b139e18bd3c72e568606e925d538298f4e0baae"
+MOD_SHA="dfa59085123cdcb5654297ba2799f9662c5fdc7c52febc3c4120f75bc90d2d55"
 
 boot() {
 	[ "$(uname -r)" = "6.18.38+" ] || return 0
-	case "$(uname -v)" in "#2260 "*) ;; *) return 0 ;; esac
-	[ -f "$MOD_SRC" ] || return 0
-	got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
+	case "$(uname -v)" in "#2261 "*) ;; *) return 0 ;; esac
+	if [ -f "$MOD_SRC" ]; then
+		got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
+		if [ "$got" != "$MOD_SHA" ] && [ -f "/rom$MOD_SRC" ]; then
+			MOD_SRC="/rom$MOD_SRC"
+			got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
+		fi
+	elif [ -f "/rom$MOD_SRC" ]; then
+		MOD_SRC="/rom$MOD_SRC"
+		got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
+	else
+		return 0
+	fi
 	[ "$got" = "$MOD_SHA" ] || return 0
 	mount --bind "$MOD_SRC" "$MOD_DST" 2>/dev/null || true
 }

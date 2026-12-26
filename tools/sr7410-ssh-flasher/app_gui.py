@@ -30,8 +30,12 @@ from ssh_flasher import (
     FlashOptions,
     FlashResult,
     SR7410SSHClient,
+    get_embedded_web_uboot_path,
+    write_readiness_reason,
 )
 from stock_collector import (
+    COLLECTOR_PROFILES,
+    STOCK_8B4_PREFIX_SHA256,
     CollectOptions,
     CollectResult,
     collect_stock_profile,
@@ -49,6 +53,30 @@ COLOR_WARN_HOVER = "#D97706"
 COLOR_DANGER = "#EF4444"
 COLOR_DANGER_HOVER = "#DC2626"
 COLOR_MUTED = "#94A3B8"
+
+
+def select_profile_bundle(bundles: list[FirmwareBundle], profile_id: str) -> Optional[FirmwareBundle]:
+    """Exact matching only; absence is a blocked selection, not bundles[0]."""
+    if profile_id not in COLLECTOR_PROFILES:
+        return None
+    return next((b for b in bundles if b.profile_id == profile_id), None)
+
+
+def matching_validation(probe: DeviceProbeResult, bundle: FirmwareBundle, report: ValidationReport) -> bool:
+    return bool(probe.profile_id and not write_readiness_reason(probe)
+                and report.ok and report.header_info
+                and report.header_info.profile_id == probe.profile_id
+                and (not bundle.profile_id or bundle.profile_id == probe.profile_id))
+
+
+def web_uboot_ready(probe: Optional[DeviceProbeResult]) -> bool:
+    if not probe or not probe.can_flash_b or not probe.b_header_valid or write_readiness_reason(probe):
+        return False
+    try:
+        get_embedded_web_uboot_path(probe.profile_id)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def get_app_base_dir() -> Path:
@@ -290,7 +318,7 @@ class SR7410FlasherApp(ctk.CTk):
         self.var_flash_mode = ctk.StringVar(value="full")
         self.var_backup = ctk.BooleanVar(value=True)
         self.var_erase_overlay = ctk.BooleanVar(value=True)
-        self.var_dry_run = ctk.BooleanVar(value=False)
+        self.var_dry_run = ctk.BooleanVar(value=True)
 
         # Stock collector tab variables
         self.var_collect_dir = ctk.StringVar(value=str(self.collect_root))
@@ -327,7 +355,7 @@ class SR7410FlasherApp(ctk.CTk):
         ).pack(anchor="w")
         ctk.CTkLabel(
             title_wrap,
-            text="BE7200 Pro+ · 支持原厂 6B3 / 7B4 双架构自动适配 · A 槽只读保护 · B 槽 Header-Last 原子刷写",
+            text="BE7200 Pro+ · 原厂 6B3 / 7B4 / 8B4 精确识别 · 8B4 离线候选（Web U-Boot 未就绪） · A 槽只读保护 · B 槽 Header-Last 原子刷写",
             font=(FONT_FAMILY, 11),
             text_color=COLOR_MUTED,
         ).pack(anchor="w")
@@ -541,14 +569,14 @@ class SR7410FlasherApp(ctk.CTk):
         ub_card.pack(fill="x", pady=(0, 8))
         ctk.CTkLabel(
             ub_card,
-            text="⭐ 首选推荐：一键刷入不死 Web U-Boot（6B3 / 7B4 自动适配 · 3 秒完成）",
+            text="⭐ 首选推荐：一键刷入不死 Web U-Boot（精确版本匹配 · 缺资源阻止）",
             font=(FONT_FAMILY, 14, "bold"),
             text_color="#38BDF8",
         ).pack(anchor="w", padx=14, pady=(10, 4))
         ctk.CTkLabel(
             ub_card,
             text=(
-                "• 仅原子写入 B 槽前缀的 3 个 128 KiB 块（384 KiB），全程绝不碰 mtd0 与原厂 A 槽，中途断电/失败重启 100% 自动回退原厂。\n"
+                "• 仅写入匹配版本 B 槽前缀的差异块；不碰 bootloader 与原厂 A 槽。Header-Last 保留原厂回退路径，实机验收独立进行。\n"
                 "• 刷入后：路由器断电 → 按住 Reset 键上电 → 亮白灯/红白交替闪烁后松手 → 浏览器打开 http://192.168.5.1/ 上传 .bin 固件或无损切换 A/B 双系统！"
             ),
             font=(FONT_FAMILY, 11),
@@ -776,17 +804,17 @@ class SR7410FlasherApp(ctk.CTk):
         info_card.pack(fill="x", pady=(0, 7))
         ctk.CTkLabel(
             info_card,
-            text="1. 多版本原厂固件适配信息采集（100% 只读 / 自动脱敏）",
+            text="1. 多版本原厂固件适配信息采集（不写 NAND / 排除隐私分区）",
             font=(FONT_FAMILY, 14, "bold"),
         ).pack(anchor="w", padx=14, pady=(9, 4))
         ctk.CTkLabel(
             info_card,
             text=(
-                "• 用途：自动采集不同原厂版本（如 V1.0.0.7B4.8000 等）的 MTD 分区表、versionstates、A/B 槽校验头、\n"
+                "• 用途：自动采集不同原厂版本（如 V1.0.0.8B4.8000）的 MTD 分区表、versionstates、A/B 槽校验头、\n"
                 "  U-Boot 前缀 CRC32、内核封装头部与设备树，并打包为单个 .zip 文件发给开发者编译整合适配固件。\n"
-                "• 安全与隐私：全程纯 SSH 只读流式拉取，绝不写入闪存、不占用路由器 /tmp 空间；\n"
+                "• 安全与隐私：SSH 只读流式拉取，不写 NAND；缺少 dd 时会上传小型 RAM dump 辅助程序；\n"
                 "  绝不采集 tags / wifi / usercfg 等含 SN、MAC、射频校准、宽带或 Wi-Fi 密码的隐私分区。\n"
-                "• 提示：即使左侧体检显示「门禁拦截」（如新版原厂固件不匹配 6B3），只要 SSH 已连接即可直接采集！"
+                "• 提示：即使左侧体检显示「门禁拦截」（如 8B4 刷写链或资源未就绪），只要 SSH 已连接即可直接采集！"
             ),
             font=(FONT_FAMILY, 11),
             text_color="#CBD5E1",
@@ -817,7 +845,7 @@ class SR7410FlasherApp(ctk.CTk):
         ctk.CTkEntry(
             r_note,
             textvariable=self.var_collect_note,
-            placeholder_text="可选：例如 V1.0.0.7B4.8000 / Boot V1.1.1 / 联系人称呼",
+            placeholder_text="可选：例如 V1.0.0.8B4.8000 / Boot V1.1.1 / 联系人称呼",
             font=(FONT_FAMILY, 11),
             height=30,
         ).pack(side="left", fill="x", expand=True)
@@ -853,7 +881,7 @@ class SR7410FlasherApp(ctk.CTk):
 
         self.lbl_collect_status = ctk.CTkLabel(
             act_card,
-            text="就绪：请在左侧连接路由器 SSH（无需通过 6B3 刷机门禁），即可点击下方一键采集。",
+            text="就绪：请在左侧连接路由器 SSH（无需通过刷写门禁），即可点击下方一键采集。",
             font=(FONT_FAMILY, 11),
             text_color=COLOR_MUTED,
             anchor="w",
@@ -918,19 +946,23 @@ class SR7410FlasherApp(ctk.CTk):
 
         ctk.CTkLabel(
             scroll,
-            text="ZTE SR7410 256MiB SPI-NAND 双槽物理布局（原厂 V1.0.0.6B3.8000）",
+            text="ZTE SR7410 256MiB SPI-NAND：各版本布局对照（8B4 仅识别，非刷写证明）",
             font=(FONT_FAMILY, 14, "bold"),
         ).pack(anchor="w", padx=6, pady=(4, 8))
 
         partitions = [
-            ("mtd0~mtd5", "0x0000000 - 0x0800000", "8 MiB", "bootloader / tags / wifi / usercfg / defcfg", "🔒 严禁写入 (只读)", "#334155"),
-            ("mtd6 (A 槽)", "0x0800000 - 0x5800000", "80 MiB", "原厂 A 槽系统 (kernel1) — 防变砖底牌", "🔒 永久只读保护", "#065F46"),
-            ("mtd7 前缀", "0x5800000 - 0x5980000", "1.5 MiB", "B 槽 U-Boot 引导前缀 (CRC32=c605f32e)", "🔒 保留原样不修改", "#334155"),
-            ("mtd7 内核", "0x5980000 - 0x5EA0000", "5.125 MiB", "ImmortalWrt #2258 FIT 内核 + DTB (41 块)", "✏ 原子擦写 + 回读校验", "#1E40AF"),
-            ("mtd7 根系统", "0x5EA0000 - 0x93E0000", "53.25 MiB", "SquashFS 只读根文件系统 (全擦 426 块)", "✏ 原子擦写 + 回读校验", "#1D4ED8"),
-            ("mtd7 校验头", "0x93E0000 - 0x9400000", "128 KiB", "B 槽启动校验头 (Header-Last 原子提交点)", "⚡ 先擦后写 + 自动递增序号", "#B45309"),
-            ("mtd7 Overlay", "0x9400000 - 0xA800000", "20 MiB", "OpenWrt JFFS2 持久化用户配置区", "♻ 首次擦空 / 升级可选保留", "#4338CA"),
+            ("mtd0~mtd5", "0x0000000 - 0x0800000", "8 MiB", "bootloader / tags / wifi / usercfg / defcfg", "🔒 严禁写入", "#334155"),
+            ("mtd6 (A 槽)", "0x0800000 - 0x5800000", "80 MiB", "原厂 A 槽系统 (kernel1)", "🔒 永久只读保护", "#065F46"),
         ]
+        for prof in COLLECTOR_PROFILES.values():
+            for label, start, length in (
+                ("前缀", 0, 0x180000), ("内核", prof.off_kernel, prof.len_kernel),
+                ("RootFS", prof.off_rootfs, prof.len_rootfs_max),
+                ("Header", prof.off_header, 0x20000), ("Overlay", prof.off_overlay, prof.len_overlay),
+            ):
+                partitions.append((f"{prof.id} {label}", f"0x{0x5800000+start:07x} - 0x{0x5800000+start+length:07x}",
+                                   f"{length / 1024**2:g} MiB", f"槽内 +0x{start:07x} / CRC={prof.expected_prefix_crc32:08x}",
+                                   "8B4: 等待同版刷写链" if prof.id == "8B4" else "按设备精确匹配", "#334155"))
 
         for name, addr, size, desc, policy, color in partitions:
             row = ctk.CTkFrame(scroll, corner_radius=8, fg_color=color)
@@ -1053,7 +1085,7 @@ class SR7410FlasherApp(ctk.CTk):
     def _show_safety_guide(self) -> None:
         messagebox.showinfo(
             "SR7410 免拆机刷机安全红线",
-            "1. 本工具仅针对中兴 SR7410 (BE7200 Pro+) 原厂版本 V1.0.0.6B3.8000 双槽布局设计；\n"
+            "1. 本工具针对中兴 SR7410 (BE7200 Pro+)；6B3 / 7B4 刷写，8B4 识别不代表刷写就绪；\n"
             "2. 原厂 A 槽 [0x800000, 0x5800000) 及 bootloader/tags/wifi 全程只读保护，绝不修改；\n"
             "3. 刷写全程内置 ARM64 静态 MTD 写入器执行 Header-Last 原子事务：\n"
             "   先擦 B 校验头 → 写内核/RootFS → 全段回读校验 → 自动适配版本号 → 提交 B 校验头；\n"
@@ -1154,7 +1186,7 @@ class SR7410FlasherApp(ctk.CTk):
 
         messagebox.showinfo(
             "原厂版本采集完成",
-            f"已成功生成原厂系统版本适配包（100% 只读、不含隐私分区）：\n\n"
+            f"已成功生成原厂系统版本适配包（不写 NAND、不含隐私分区）：\n\n"
             f"{res.zip_path}\n"
             f"大小：{sz_kb:.1f} KiB\n\n"
             f"请将该 .zip 文件直接发送给开发者，即可用于编译整合对应原厂版本的刷机固件。",
@@ -1207,8 +1239,24 @@ class SR7410FlasherApp(ctk.CTk):
 
         labels = [b.display_label() for b in bundles]
         self.opt_bundle.configure(values=labels)
-        self.var_selected_bundle.set(labels[0])
-        self._on_bundle_selected(labels[0])
+        if self.probe_res and self.probe_res.profile_id:
+            self._select_device_bundle(self.probe_res.profile_id)
+        else:
+            self.var_selected_bundle.set(labels[0])
+            self._on_bundle_selected(labels[0])
+
+    def _select_device_bundle(self, profile_id: str) -> None:
+        match = select_profile_bundle(self.discovered_bundles, profile_id)
+        if match:
+            label = match.display_label()
+            self.var_selected_bundle.set(label)
+            self._on_bundle_selected(label)
+        else:
+            self.var_selected_bundle.set(f"(缺少 {profile_id} 专属固件；禁止借用 6B3/7B4)")
+            self.current_bundle = None
+            self.current_validation = None
+            self._render_validation(None)
+            self._append_log("ERROR", f"目录中缺少 {profile_id} 专属固件；已清除旧版本选择")
 
     def _on_bundle_selected(self, label: str) -> None:
         match = next((b for b in self.discovered_bundles if b.display_label() == label), None)
@@ -1291,16 +1339,20 @@ class SR7410FlasherApp(ctk.CTk):
         mode = self.var_flash_mode.get()
         req_k = mode == "full"
         req_r = mode in ("full", "rootfs_only")
+        self.current_validation = None
+        generation = getattr(self, "_validation_generation", 0) + 1
+        self._validation_generation = generation
+        self._refresh_action_button()
         self.lbl_val_badge.configure(text="正在计算 CRC32/SHA256...", fg_color="#334155")
 
         def _worker() -> None:
             rep = validate_bundle(bundle, require_kernel=req_k, require_rootfs=req_r)
-            self._ui_call(lambda: self._on_validation_done(bundle, rep))
+            self._ui_call(lambda: self._on_validation_done(bundle, rep, generation))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_validation_done(self, bundle: FirmwareBundle, rep: ValidationReport) -> None:
-        if bundle is not self.current_bundle:
+    def _on_validation_done(self, bundle: FirmwareBundle, rep: ValidationReport, generation: Optional[int] = None) -> None:
+        if bundle is not self.current_bundle or (generation is not None and generation != self._validation_generation):
             return
         self.current_validation = rep
         self._render_validation(rep)
@@ -1424,15 +1476,8 @@ class SR7410FlasherApp(ctk.CTk):
             return
         self.probe_res = probe
         self._render_probe(probe)
-        # Auto-select matching profile bundle (6B3 / 7B4) if available in directory mode
-        if probe and probe.profile_id and self.var_fw_source.get() == "自动识别目录" and self.discovered_bundles:
-            if not self.current_bundle or self.current_bundle.profile_id != probe.profile_id:
-                match = next((b for b in self.discovered_bundles if b.profile_id == probe.profile_id), None)
-                if match:
-                    lbl = match.display_label()
-                    self.var_selected_bundle.set(lbl)
-                    self._on_bundle_selected(lbl)
-                    self._append_log("INFO", f"已自动匹配并切换至 {probe.profile_id} 专属固件: {lbl}")
+        if probe.profile_id and self.var_fw_source.get() == "自动识别目录":
+            self._select_device_bundle(probe.profile_id)
         self._refresh_action_button()
 
     def _render_probe(self, p: Optional[DeviceProbeResult]) -> None:
@@ -1463,7 +1508,7 @@ class SR7410FlasherApp(ctk.CTk):
             self.probe_labels["prefix"].configure(text="ImmortalWrt 保护中", text_color="#60A5FA")
             self.probe_labels["bad"].configure(text="—", text_color=COLOR_MUTED)
             self.probe_labels["serial"].configure(text="b_header 就绪" if p.immortal_switch_ready else "未就绪")
-            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB")
+            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB" if p.tmp_free_mib is not None else "可用容量未知")
             self.lbl_gate_banner.configure(text=p.block_reason, fg_color="#1E3A5F", text_color="#BAE6FD")
             if p.immortal_switch_ready:
                 self.btn_switch_slot.configure(state="normal", text="一键切回原厂 A 槽 (sr7410-switch-stock)", fg_color=COLOR_WARN, hover_color=COLOR_WARN_HOVER, text_color="#0F172A")
@@ -1475,16 +1520,17 @@ class SR7410FlasherApp(ctk.CTk):
             self.probe_labels["prefix"].configure(text=p.b_prefix_crc32 or "—")
             self.probe_labels["bad"].configure(text=f"{p.mtd7_bad_blocks} 块")
             self.probe_labels["serial"].configure(text=f"A={p.a_serial} | B={p.b_serial}")
-            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB")
+            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB" if p.tmp_free_mib is not None else "可用容量未知")
             self.lbl_gate_banner.configure(text=p.block_reason, fg_color="#78350F", text_color="#FDE68A")
             self.btn_switch_slot.configure(state="normal", text="原厂切回 A 槽 (fw_flashing switch)", fg_color=COLOR_WARN, hover_color=COLOR_WARN_HOVER, text_color="#0F172A")
-        elif p.os_mode == "stock_a" and p.can_flash_b:
+        elif p.os_mode == "stock_a" and p.can_flash_b and not write_readiness_reason(p):
             self.lbl_conn_pill.configure(text=f"● 原厂 A 槽 ({p.profile_id}) · 可安全刷 B 槽", fg_color=COLOR_SUCCESS, text_color="white")
             self.probe_labels["mtd7"].configure(text="PASS (80MiB / 128KiB)", text_color="#34D399")
             p_desc = (
                 "6B3 增强版" if p.b_prefix_sha256.startswith("10335973")
                 else ("6B3 原厂版" if p.b_prefix_sha256.startswith("a6292edd")
-                      else ("7B4 原厂版" if p.b_prefix_sha256.startswith("078d622e") else f"{p.profile_id} 匹配"))
+                      else ("7B4 原厂版" if p.b_prefix_sha256.startswith("078d622e")
+                            else ("8B4 原厂版" if p.b_prefix_sha256 == STOCK_8B4_PREFIX_SHA256 else f"{p.profile_id} 匹配")))
             )
             self.probe_labels["prefix"].configure(text=f"PASS ({p.b_prefix_crc32} · {p_desc})", text_color="#34D399")
             self.probe_labels["bad"].configure(text="PASS (0 坏块)", text_color="#34D399")
@@ -1496,12 +1542,12 @@ class SR7410FlasherApp(ctk.CTk):
             )
             self.btn_switch_slot.configure(state="disabled", text="当前已在原厂 A 槽")
         else:
-            self.lbl_conn_pill.configure(text="● 门禁拦截", fg_color=COLOR_DANGER, text_color="white")
+            self.lbl_conn_pill.configure(text=f"● {p.profile_id or '未知版本'} 已识别 · 刷写拦截", fg_color=COLOR_DANGER, text_color="white")
             self.probe_labels["mtd7"].configure(text="PASS" if p.mtd7_geometry_ok else "FAIL", text_color="#34D399" if p.mtd7_geometry_ok else "#F87171")
-            self.probe_labels["prefix"].configure(text=f"{p.b_prefix_crc32 or '—'}", text_color="#34D399" if p.b_prefix_ok else "#F87171")
+            self.probe_labels["prefix"].configure(text=f"{p.profile_id or '未知'} / CRC={p.b_prefix_crc32 or '—'} / Header=0x{p.off_header:x}", text_color="#34D399" if p.b_prefix_ok else "#F87171")
             self.probe_labels["bad"].configure(text=f"{p.mtd7_bad_blocks}" if p.mtd7_bad_blocks >= 0 else "—")
             self.probe_labels["serial"].configure(text=f"A={p.a_serial} | B={p.b_serial}")
-            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB")
+            self.probe_labels["tmp"].configure(text=f"{p.tmp_free_mib} MiB" if p.tmp_free_mib is not None else "可用容量未知")
             self.lbl_gate_banner.configure(
                 text=f"✗ {p.block_reason}\n→ 若为新版原厂固件，请切到「原厂版本采集」页一键导出适配包。",
                 fg_color="#7F1D1D",
@@ -1742,6 +1788,7 @@ class SR7410FlasherApp(ctk.CTk):
             and self.current_validation is not None
             and self.current_validation.ok
             and not prof_mismatch
+            and matching_validation(self.probe_res, self.current_bundle, self.current_validation)
         )
         if prof_mismatch and self.probe_res and self.current_validation and self.current_validation.header_info:
             txt = (
@@ -1771,12 +1818,12 @@ class SR7410FlasherApp(ctk.CTk):
             and self.ssh.is_connected
             and self.probe_res is not None
             and self.probe_res.can_flash_b
-            and self.probe_res.profile_id in ("6B3", "7B4")
+            and web_uboot_ready(self.probe_res)
         )
         if can_web_uboot and self.probe_res:
             ub_txt = f"⭐ 一键刷入不死 Web U-Boot [{self.probe_res.profile_id}]（Header-Last 原子写入）"
         else:
-            ub_txt = "一键刷入不死 Web U-Boot（需先连接原厂 A 槽并通过体检）"
+            ub_txt = f"Web U-Boot 阻止：{self.probe_res.profile_id or '未知'} 门禁/同版内置资源未就绪" if self.probe_res else "Web U-Boot（需连接原厂 A 槽并通过体检）"
         self.btn_install_web_uboot.configure(
             text=ub_txt,
             state="normal" if can_web_uboot else "disabled",
@@ -1793,7 +1840,7 @@ class SR7410FlasherApp(ctk.CTk):
         )
 
     def _on_install_web_uboot_click(self, dry_run: bool = False) -> None:
-        if self.busy or not self.ssh.is_connected or not self.probe_res or not self.probe_res.can_flash_b:
+        if self.busy or not self.ssh.is_connected or not web_uboot_ready(self.probe_res):
             return
         prof_id = self.probe_res.profile_id
         if not dry_run:
@@ -1802,7 +1849,7 @@ class SR7410FlasherApp(ctk.CTk):
                 f"即将向路由器 B 槽前缀刷入 {prof_id} 专属不死 Web U-Boot：\n\n"
                 "• 仅擦写 B 槽前 1.5 MiB 中变更的 3 个 128 KiB 块（384 KiB）；\n"
                 "• 全程绝不触碰一级引导 mtd0 与原厂 A 槽（mtd6）；\n"
-                "• 严格执行 Header-Last 原子顺序：中途任何异常或断电重启 100% 自动回退原厂 A 槽；\n"
+                "• 严格执行 Header-Last 原子顺序：保留原厂 A 槽回退路径，刷写/启动验收需独立进行；\n"
                 "• 刷前自动备份 tags / wifi / B 槽前缀与校验头到本地 backups 目录。\n\n"
                 "刷入完成后，断电按住 Reset 键上电即可打开 http://192.168.5.1/ 恢复页面。\n确定开始吗？",
             )

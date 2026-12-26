@@ -4,7 +4,7 @@ Read-only Stock Firmware Information Collector for ZTE SR7410 (BE7200 Pro+).
 Purpose:
   Safely collects non-sensitive system, MTD layout, versionstates, U-Boot prefix,
   A/B slot headers, kernel head sample, live FDT, and bootloader metadata from
-  ANY stock firmware version over SSH (100% read-only, zero /tmp disk usage on router).
+  stock firmware over SSH (no NAND writes; a small RAM-only dump helper may be needed).
   Packages everything into a single .zip archive + human-readable REPORT.md + profile.json
   for multi-version firmware & flasher adaptation.
 """
@@ -30,6 +30,8 @@ from firmware_engine import (
     LEN_HEADER,
     LEN_PREFIX,
     OFF_HEADER,
+    STOCK_PROFILES,
+    SlotProfile,
     parse_header_bytes,
 )
 
@@ -38,7 +40,72 @@ CollectProgressCb = Callable[[float, str], None]  # (fraction 0..1, detail)
 # Known stock slot base physical addresses on SR7410 256MiB NAND
 STOCK_A_PHY_BASE = 0x00800000
 STOCK_B_PHY_BASE = 0x05800000
-COMMON_HEADER_OFFSETS = (0x03BE0000, 0x03F20000)  # V1.0.0.6B3.8000, V1.0.0.7B4.8000
+STOCK_SLOT_SIZE = 0x05000000
+# Identification is independent of write-engine support. Never register these
+# entries in firmware_engine: recognizing a collection does not enable writes.
+COLLECTOR_PROFILES = {
+    "6B3": STOCK_PROFILES["6B3"],
+    "7B4": STOCK_PROFILES["7B4"],
+    "8B4": SlotProfile(
+        id="8B4", label="V1.0.0.8B4.8000", expected_prefix_crc32=0x955E3C9C,
+        off_kernel=0x00180000, len_kernel=0x00560000,
+        off_rootfs=0x006E0000, len_rootfs_max=0x03940000,
+        hdr_rootfs_off=0x006E0314, off_header=0x04020000,
+        off_overlay=0x04040000, len_overlay=0x00FC0000,
+        a_hdr_phy=0x04820000, b_hdr_phy=0x09820000,
+    ),
+}
+COMMON_HEADER_OFFSETS = tuple(p.off_header for p in COLLECTOR_PROFILES.values())
+STOCK_8B4_PREFIX_SHA256 = "78a726c652d244f720059a6ce1957c80a0b61c17ea57e743e0bfe9e1a3496ff6"
+
+
+def identify_stock_layout(prefix_crc: int, header_offset: int, soft_version: str) -> Optional[SlotProfile]:
+    """Bind only an exact version + prefix CRC + observed header address."""
+    return next((p for p in COLLECTOR_PROFILES.values()
+                 if p.expected_prefix_crc32 == prefix_crc and p.off_header == header_offset
+                 and p.label == soft_version.strip()), None)
+
+
+def header_matches_layout(header: HeaderAnalysis, layout: SlotProfile) -> bool:
+    # Stock kernel payload starts inside its encrypted envelope; do not confuse
+    # its raw length with the padded partition length used by image builders.
+    return (
+        header.inner_crc_ok and header.outer_crc_ok
+        and header.board_magic == "ZXSLC SR7410"
+        and header.soft_version == layout.label
+        and header.mtd_offset == layout.off_header
+        and header.uboot_prefix_crc32 == f"{layout.expected_prefix_crc32:08x}"
+        and header.kernel_offset == layout.off_kernel + 0x334
+        and 0 < header.kernel_len <= layout.len_kernel - 0x20
+        and header.kernel_len % 16 == 0
+        and header.kernel_offset + header.kernel_len <= layout.off_rootfs
+        and header.rootfs_offset == layout.hdr_rootfs_off
+        and header.rootfs_len == layout.len_rootfs_max
+    )
+
+
+def parse_df_k(text: str, mountpoint: str) -> tuple[Optional[int], Optional[int]]:
+    """Return total/free BYTES, preserving unknown instead of inventing zero."""
+    # POSIX df may wrap the filesystem name onto a separate line.
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 5 and fields[-1] == mountpoint:
+            nums = fields[-5:-2]
+            if len(nums) == 3 and all(n.isdigit() for n in nums):
+                total, used, available = map(int, nums)
+                if used <= total and available <= total:
+                    return total * 1024, available * 1024
+    return None, None
+
+
+def tmpfs_mount_sizes(text: str) -> dict[str, int]:
+    """Mount size= describes a ceiling, NOT measured free capacity."""
+    sizes = {}
+    for mount, opts in re.findall(r"^tmpfs on (\S+) type tmpfs \(([^)]*)\)", text, re.M):
+        m = re.search(r"(?:^|,)size=(\d+)([kKmMgG]?)(?:,|$)", opts)
+        if m:
+            sizes[mount] = int(m[1]) * {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m[2].lower()]
+    return sizes
 
 
 @dataclasses.dataclass
@@ -138,6 +205,8 @@ def analyze_header_bytes(
     hdr: bytes, slot: str, mtd_dev: str, mtd_offset: int, phy_base: int
 ) -> HeaderAnalysis:
     """Parse and analyze a 128KiB ZTE SR7410 slot header."""
+    if len(hdr) != LEN_HEADER:
+        raise ValueError(f"Header 读取长度异常: {len(hdr)} != {LEN_HEADER}")
     hi = parse_header_bytes(hdr)
     return HeaderAnalysis(
         slot=slot,
@@ -169,50 +238,46 @@ def analyze_header_bytes(
 
 
 def resolve_header_offsets(vs: dict[str, int]) -> tuple[int, int, str]:
-    """
-    Determine (a_mtd_off, b_mtd_off, active_slot) from versionstates.
-    Falls back to V1.0.0.6B3.8000 default (0x03be0000) if unavailable.
-    """
-    cur_boot = vs.get("curverBootStartPhyAddr")
-    cur_phy = vs.get("currentverphyaddr")
-    cur_hdr = vs.get("curverheaderaddr")
-    back_phy = vs.get("backverphyaddr")
-    back_hdr = vs.get("backverheaderaddr")
+    """Resolve explicit, aligned A/B addresses; no guessed 6B3 or mirrored slot."""
+    def slot_at(addr: int) -> str:
+        if STOCK_A_PHY_BASE <= addr < STOCK_B_PHY_BASE:
+            return "A"
+        if STOCK_B_PHY_BASE <= addr < STOCK_B_PHY_BASE + STOCK_SLOT_SIZE:
+            return "B"
+        raise ValueError(f"Header 地址越界: 0x{addr:x}")
 
-    active_slot = "unknown"
-    if cur_boot == STOCK_A_PHY_BASE or cur_phy in (STOCK_A_PHY_BASE, STOCK_A_PHY_BASE + LEN_PREFIX):
-        active_slot = "A"
-    elif cur_boot == STOCK_B_PHY_BASE or cur_phy in (STOCK_B_PHY_BASE, STOCK_B_PHY_BASE + LEN_PREFIX):
-        active_slot = "B"
-    elif cur_hdr is not None:
-        if STOCK_A_PHY_BASE <= cur_hdr < STOCK_B_PHY_BASE:
-            active_slot = "A"
-        elif cur_hdr >= STOCK_B_PHY_BASE:
-            active_slot = "B"
+    offsets = {}
+    for key in ("curverheaderaddr", "backverheaderaddr"):
+        addr = vs.get(key)
+        if addr is None:
+            raise ValueError(f"versionstates 缺少 {key}；停止读取 Header，禁止默认 6B3 地址")
+        slot = slot_at(addr)
+        base = STOCK_A_PHY_BASE if slot == "A" else STOCK_B_PHY_BASE
+        off = addr - base
+        if off % EB_SIZE or not LEN_PREFIX <= off <= STOCK_SLOT_SIZE - LEN_HEADER:
+            raise ValueError(f"{key} 未对齐或超出 Header 范围: 0x{addr:x}")
+        if slot in offsets:
+            raise ValueError("versionstates 的当前/备用 Header 指向同一槽")
+        offsets[slot] = off
 
-    a_off: Optional[int] = None
-    b_off: Optional[int] = None
-    for hdr_addr in (cur_hdr, back_hdr):
-        if hdr_addr is None:
+    active_slot = slot_at(vs["curverheaderaddr"])
+    for key in ("curverBootStartPhyAddr", "currentverphyaddr"):
+        addr = vs.get(key)
+        if addr is None:
             continue
-        if STOCK_A_PHY_BASE <= hdr_addr < STOCK_B_PHY_BASE:
-            a_off = hdr_addr - STOCK_A_PHY_BASE
-        elif STOCK_B_PHY_BASE <= hdr_addr < STOCK_B_PHY_BASE + 0x05000000:
-            b_off = hdr_addr - STOCK_B_PHY_BASE
-
-    if a_off is None and b_off is not None:
-        a_off = b_off
-    if b_off is None and a_off is not None:
-        b_off = a_off
-    if a_off is None:
-        a_off = OFF_HEADER
-    if b_off is None:
-        b_off = OFF_HEADER
-
-    # Ensure 128KiB aligned
-    a_off = (a_off // EB_SIZE) * EB_SIZE
-    b_off = (b_off // EB_SIZE) * EB_SIZE
-    return a_off, b_off, active_slot
+        allowed = ((STOCK_A_PHY_BASE,) if key == "curverBootStartPhyAddr" else
+                   (STOCK_A_PHY_BASE, STOCK_A_PHY_BASE + LEN_PREFIX))
+        b_allowed = ((STOCK_B_PHY_BASE,) if key == "curverBootStartPhyAddr" else
+                     (STOCK_B_PHY_BASE, STOCK_B_PHY_BASE + LEN_PREFIX))
+        indicated = "A" if addr in allowed else ("B" if addr in b_allowed else "unknown")
+        if indicated != active_slot:
+            raise ValueError(f"{key} 与当前 Header 槽位冲突: 0x{addr:x}")
+    back_phy = vs.get("backverphyaddr")
+    if back_phy is not None:
+        backup_base = STOCK_B_PHY_BASE if active_slot == "A" else STOCK_A_PHY_BASE
+        if back_phy not in (backup_base, backup_base + LEN_PREFIX):
+            raise ValueError(f"backverphyaddr 与备用 Header 槽位冲突: 0x{back_phy:x}")
+    return offsets["A"], offsets["B"], active_slot
 
 
 def build_report_markdown(profile: dict) -> str:
@@ -224,6 +289,12 @@ def build_report_markdown(profile: dict) -> str:
     hdr_b = profile.get("header_b")
     kh = profile.get("kernel_head", {})
     compat = profile.get("compatibility_vs_6b3", {})
+    layout = profile.get("stock_layout") or {}
+    total = sys_i.get("tmp_total_mib")
+    free = sys_i.get("tmp_free_mib")
+    space_text = f"{free} MiB" if free is not None else "未知（非 0 MiB）"
+    total_text = f"{total} MiB" if total is not None else "未知"
+
 
     lines = [
         "# ZTE SR7410 (BE7200 Pro+) 原厂系统版本采集报告",
@@ -235,7 +306,10 @@ def build_report_markdown(profile: dict) -> str:
         f"- Boot 版本号：`{sys_i.get('boot_version') or '(未知)'}`",
         f"- 当前运行槽位：`{profile.get('active_slot', 'unknown')}`",
         f"- 内核信息：`{sys_i.get('uname', '')}`",
-        f"- `/tmp` 可用空间：`{sys_i.get('tmp_free_mib', '?')} MiB`（总计 `{sys_i.get('tmp_total_mib', '?')} MiB`）",
+        f"- `/tmp` 可用空间：`{space_text}`（总计 `{total_text}`；来源 `{sys_i.get('tmp_space_source', 'legacy')}`）",
+        f"- 原厂布局识别：`{profile.get('recognized_profile_id') or '未验证'}`（采集识别不等于可刷写）",
+        f"- Header：`{hex(layout['off_header']) if layout else '未绑定'}`；Overlay：`{hex(layout['off_overlay']) if layout else '未绑定'}`",
+        "- 上传容量门禁：按实际文件字节 + 4 MiB 余量检查；仅使用 /tmp、/var、/DPITMP 的实测可用空间。",
     ]
     if profile.get("note"):
         lines.append(f"- 测试者备注：{profile['note']}")
@@ -246,7 +320,7 @@ def build_report_markdown(profile: dict) -> str:
         "",
         f"- Header 偏移是否一致：`{'一致 (0x03be0000)' if compat.get('header_offset_matches_6b3') else '不一致！当前为 ' + compat.get('a_header_offset', '?')}`",
         f"- U-Boot 前缀 CRC32 是否一致：`{'一致 (c605f32e)' if compat.get('prefix_crc_matches_6b3') else '不一致！当前为 ' + str(pfx.get('a_crc32', '?'))}`",
-        f"- `/tmp` 是否满足 80MiB 整包上传：`{'满足' if compat.get('tmp_ge_80mib') else '不足，需流式写入或扩展 tmpfs'}`",
+        f"- `/tmp` 是否满足 80MiB 整包上传：`{'满足' if compat.get('tmp_ge_80mib') else '不足或未知；按分件实际字节选择已验证 RAM 暂存区，禁止直接流式刷 NAND'}`",
         f"- 内核加密魔数是否一致：`{'一致 (33333333...dddddddd)' if kh.get('magic_matches_zte') else '不一致！实测前16字节=' + kh.get('first_16_hex', '?')}`",
         "",
         "## 双系统状态（versionstates）",
@@ -340,7 +414,7 @@ def collect_stock_profile(
 
     try:
         _prog(0.05, "正在读取系统版本、/proc/mtd、versionstates 与内存/挂载信息...")
-        ssh_client.log("INFO", "开始只读采集原厂系统版本信息（零写入 / 不占用路由器 /tmp）...")
+        ssh_client.log("INFO", "开始只读采集原厂系统版本信息（不写 NAND / 原生 dump 辅助程序仅暂存 RAM）...")
 
         rc, out, _ = ssh_client.exec_cmd(
             "PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH; "
@@ -385,14 +459,13 @@ def collect_stock_profile(
         memdf_txt = sections.get("MEMDF", "").strip()
         etcver_txt = sections.get("ETCVER", "").strip()
 
-        tmp_total_mib = 0
-        tmp_free_mib = 0
-        dftmp_parts = sections.get("DFTMPK", "").strip().split()
-        if len(dftmp_parts) >= 4:
-            if dftmp_parts[1].isdigit():
-                tmp_total_mib = int(dftmp_parts[1]) // 1024
-            if dftmp_parts[3].isdigit():
-                tmp_free_mib = int(dftmp_parts[3]) // 1024
+        mount_sizes = tmpfs_mount_sizes(memdf_txt)
+        tmp_total_bytes, tmp_free_bytes = parse_df_k(sections.get("DFTMPK", ""), "/tmp")
+        tmp_space_source = "df-k" if tmp_total_bytes is not None else "mount-size/free-unknown"
+        if tmp_total_bytes is None:
+            tmp_total_bytes = mount_sizes.get("/tmp")
+        tmp_total_mib = tmp_total_bytes // (1024**2) if tmp_total_bytes is not None else None
+        tmp_free_mib = tmp_free_bytes // (1024**2) if tmp_free_bytes is not None else None
 
         tools_map: dict[str, str] = {}
         for line in sections.get("TOOLS", "").splitlines():
@@ -408,9 +481,16 @@ def collect_stock_profile(
 
         # Locate kernel1 / kernel2 / bootloader devices from /proc/mtd
         mtd_by_name = {p["name"]: p for p in mtd_parts}
-        dev_a = mtd_by_name.get("kernel1", {}).get("dev", "/dev/mtd6")
-        dev_b = mtd_by_name.get("kernel2", {}).get("dev", "/dev/mtd7")
-        dev_bl = mtd_by_name.get("bootloader", {}).get("dev", "")
+        for name, dev in (("kernel1", "/dev/mtd6"), ("kernel2", "/dev/mtd7")):
+            if sum(p["name"] == name for p in mtd_parts) != 1 or sum(p["dev"] == dev for p in mtd_parts) != 1:
+                raise ValueError(f"{name} 分区名或设备重复/缺失；停止 MTD 采集")
+            part = mtd_by_name.get(name, {})
+            if (part.get("dev"), part.get("size"), part.get("erasesize")) != (dev, STOCK_SLOT_SIZE, EB_SIZE):
+                raise ValueError(f"{name} 分区名/设备/容量/擦除块异常；停止 MTD 采集")
+        dev_a = mtd_by_name["kernel1"]["dev"]
+        dev_b = mtd_by_name["kernel2"]["dev"]
+        bootloader = mtd_by_name.get("bootloader", {})
+        dev_bl = bootloader.get("dev", "") if bootloader.get("size") == 0x100000 and bootloader.get("erasesize") == EB_SIZE else ""
 
         a_hdr_off, b_hdr_off, active_slot = resolve_header_offsets(vs_parsed)
         ssh_client.log(
@@ -431,6 +511,10 @@ def collect_stock_profile(
                 dev_a, a_pfx_path, bs=EB_SIZE, count=LEN_PREFIX // EB_SIZE, skip=0
             )
             a_pfx_bytes = a_pfx_path.read_bytes()
+            if len(a_pfx_bytes) != LEN_PREFIX:
+                raise ValueError("A 槽前缀读取长度不完整")
+            a_pfx_sha = hashlib.sha256(a_pfx_bytes).hexdigest()
+            a_pfx_crc = zlib.crc32(a_pfx_bytes) & 0xFFFFFFFF
             a_chunks = compute_chunk_crc32s(a_pfx_bytes, EB_SIZE)
             ssh_client.log("PASS", f"A 槽前缀读取完成: CRC32={a_pfx_crc:08x}, SHA256={a_pfx_sha[:16]}...")
 
@@ -440,6 +524,10 @@ def collect_stock_profile(
                 dev_b, b_pfx_path, bs=EB_SIZE, count=LEN_PREFIX // EB_SIZE, skip=0
             )
             b_pfx_bytes = b_pfx_path.read_bytes()
+            if len(b_pfx_bytes) != LEN_PREFIX:
+                raise ValueError("B 槽前缀读取长度不完整")
+            b_pfx_sha = hashlib.sha256(b_pfx_bytes).hexdigest()
+            b_pfx_crc = zlib.crc32(b_pfx_bytes) & 0xFFFFFFFF
             b_chunks = compute_chunk_crc32s(b_pfx_bytes, EB_SIZE)
             ab_identical = (a_pfx_bytes == b_pfx_bytes)
             ssh_client.log(
@@ -484,6 +572,8 @@ def collect_stock_profile(
                     dev_a, kh_path, bs=EB_SIZE, count=1, skip=LEN_PREFIX // EB_SIZE
                 )
                 kh_bytes = kh_path.read_bytes()
+                if len(kh_bytes) != EB_SIZE:
+                    raise ValueError("Kernel 头部样本读取不完整")
                 magic_ok = (kh_bytes[:16] == KERNEL_MAGIC)
                 kernel_head_info = {
                     "collected": True,
@@ -537,13 +627,24 @@ def collect_stock_profile(
                     bl_info["error"] = str(e)
                     ssh_client.log("WARN", f"提取 Bootloader 跳过: {e}")
 
+            layout_a = identify_stock_layout(a_pfx_crc, a_hdr_off, a_hdr_analysis.soft_version)
+            layout_b = identify_stock_layout(b_pfx_crc, b_hdr_off, b_hdr_analysis.soft_version)
+            layout_ok = bool(layout_a and layout_b and layout_a.id == layout_b.id
+                             and soft_ver == layout_a.label
+                             and header_matches_layout(a_hdr_analysis, layout_a)
+                             and header_matches_layout(b_hdr_analysis, layout_b))
+            layout = layout_a if layout_ok else None
             # Assemble structured profile.json and REPORT.md
             _prog(0.95, "正在生成结构化分析报告并打包 ZIP...")
             ts_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             ts_file = datetime.now().strftime("%Y%m%d_%H%M%S")
 
             profile = {
-                "collector_version": "1.0",
+                "collector_version": "1.1",
+                "recognized_profile_id": layout.id if layout else "",
+                "stock_layout": dataclasses.asdict(layout) if layout else None,
+                "stock_layout_verified": layout_ok,
+                "write_support": "NOT RUN: collection is not write authorization",
                 "collected_at": ts_iso,
                 "note": opts.note.strip(),
                 "active_slot": active_slot,
@@ -555,6 +656,9 @@ def collect_stock_profile(
                     "arch": arch_txt,
                     "tmp_total_mib": tmp_total_mib,
                     "tmp_free_mib": tmp_free_mib,
+                    "tmp_free_bytes": tmp_free_bytes,
+                    "tmp_space_source": tmp_space_source,
+                    "tmpfs_mount_sizes": mount_sizes,
                     "tools": tools_map,
                 },
                 "mtd_partitions": mtd_parts,
@@ -581,7 +685,7 @@ def collect_stock_profile(
                     "a_header_offset": f"0x{a_hdr_off:07x}",
                     "b_header_offset": f"0x{b_hdr_off:07x}",
                     "prefix_crc_matches_6b3": (a_pfx_crc == EXPECTED_PREFIX_CRC32),
-                    "tmp_ge_80mib": (tmp_free_mib >= 80),
+                    "tmp_ge_80mib": (tmp_free_mib is not None and tmp_free_mib >= 80),
                 },
                 "raw_texts": {
                     "proc_mtd": proc_mtd_txt,

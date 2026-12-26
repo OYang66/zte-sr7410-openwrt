@@ -10,6 +10,12 @@ dns:
     - '+.taier.cn'
     - '+.taierapp.com'
     - '+.speedtest.cn'
+    - '+.pool.ntp.org'
+    - '*.pool.ntp.org'
+    - 'ntp.ubuntu.com'
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
   fallback:
     - https://1.1.1.1/dns-query#RULES
     - https://8.8.8.8/dns-query#RULES

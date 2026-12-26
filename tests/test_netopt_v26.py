@@ -79,8 +79,22 @@ class TestNetoptV26(unittest.TestCase):
             "speedtest.cn",
             "amap-aos-info-nogw.amap.com",
             "amdcopen.m.taobao.com",
+            "cdn.ynuf.aliapp.org",
+            "acjs.aliyun.com",
+            "hm.baidu.com",
+            "collector.github.com",
+            "collector.githubapp.com",
+            "mcgi.v.qq.com",
+            "aiseet.aa.atianqi.com",
+            "gvideo.qpic.cn",
+            "video.dispatch.tc.qq.com",
+            "vlive.qqvideo.tc.qq.com",
+            "apd-pcdnwxlogin.teg.tencent-cloud.net",
+            "wspeed.qq.com",
         ):
             self.assertIn(f"list allowed_domain '{domain}'", cfg)
+        self.assertIn("list force_dns_port '53'", cfg)
+        self.assertNotIn("list force_dns_port '853'", cfg)
         self.assertIn("anti-ad-domains.txt", cfg)
 
     def test_openclash_and_wireless_configs(self):
@@ -91,6 +105,9 @@ class TestNetoptV26(unittest.TestCase):
         self.assertIn("[YAML]", text)
         self.assertIn("+fake-ip-filter:", text)
         self.assertIn("'+.cnspeedtest.com'", text)
+        self.assertIn("'*.pool.ntp.org'", text)
+        self.assertIn("'ntp.ubuntu.com'", text)
+        self.assertIn("nameserver:", text)
         self.assertIn("fallback:", text)
         self.assertIn("fallback-filter:", text)
         self.assertIn("'+.gvt2.com':", text)
@@ -100,7 +117,7 @@ class TestNetoptV26(unittest.TestCase):
 
         wireless = (FILES / "files/../files/etc/config/wireless").resolve()
         wtext = (FILES / "etc/config/wireless").read_text(encoding="utf-8")
-        self.assertEqual(wtext.count("option wpa_group_rekey '86400'"), 2)
+        self.assertEqual(wtext.count("option wpa_group_rekey '0'"), 2)
         self.assertIn("option ssid 'SR7410-5G'", wtext)
         self.assertIn("option ssid 'SR7410-2.4G'", wtext)
         for line in wtext.splitlines():
@@ -177,6 +194,9 @@ class TestNetoptV26(unittest.TestCase):
             captured = (root / "tmp/captured_rules.yaml").read_text(encoding="utf-8")
             self.assertIn("DOMAIN-SUFFIX,cnspeedtest.com,DIRECT", captured)
             self.assertIn("DOMAIN-SUFFIX,duoweisoft.com,DIRECT", captured)
+            self.assertIn("DOMAIN-SUFFIX,right.com.cn,DIRECT", captured)
+            self.assertIn("DOMAIN-SUFFIX,pool.ntp.org,DIRECT", captured)
+            self.assertIn("DOMAIN,ntp.ubuntu.com,DIRECT", captured)
             self.assertIn("DOMAIN-SUFFIX,gvt2.com,🚀 节点选择", captured)
             self.assertIn("DOMAIN-SUFFIX,chatgpt.com,🚀 节点选择", captured)
 

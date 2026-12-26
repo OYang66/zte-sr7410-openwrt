@@ -6,6 +6,7 @@ datas = [
     ('assets/app.png', 'assets'),
     ('assets/UBOOT-B-PREFIX-WEB-6B3.bin', 'assets'),
     ('assets/UBOOT-B-PREFIX-WEB-7B4.bin', 'assets'),
+    ('assets/UBOOT-B-PREFIX-WEB-8B4.bin', 'assets'),
 ]
 datas += collect_data_files('customtkinter')
 

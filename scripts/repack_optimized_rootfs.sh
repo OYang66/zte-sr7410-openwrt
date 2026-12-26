@@ -25,10 +25,10 @@ import crypt, hashlib, json, os, stat, sys
 from pathlib import Path
 root, work = map(Path, sys.argv[1:])
 module = root/'lib/modules/6.18.38+/ath12k.ko'
-assert hashlib.sha256(module.read_bytes()).hexdigest() == '61c86faeb56cf7abc7ae4af508aff872b5ae414c6fd134ddcf77e9c38f5f51ff'
+assert hashlib.sha256(module.read_bytes()).hexdigest() == '0123429e8618c8f1be89d4b937e39cf6f03ca4e7661ccf02f895472a3ae3a0ec'
 txp_mod = root/'etc/sr7410-wifi/ath12k-2258-33dbm.ko'
 assert txp_mod.is_file() and (txp_mod.stat().st_mode & 0o777) == 0o644, 'Missing or bad mode on ath12k-2258-33dbm.ko'
-assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == 'c0f4e1ffc40029fa9863d9091b139e18bd3c72e568606e925d538298f4e0baae'
+assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == 'dfa59085123cdcb5654297ba2799f9662c5fdc7c52febc3c4120f75bc90d2d55'
 assert (root/'etc/rc.d/S08sr7410-wifi-txpower').readlink() == Path('../init.d/sr7410-wifi-txpower')
 assert (root/'etc/init.d/sr7410-wifi-txpower').stat().st_mode & 0o111
 assert (root/'etc/rc.d/S12sr7410-rom-sync').readlink() == Path('../init.d/sr7410-rom-sync')

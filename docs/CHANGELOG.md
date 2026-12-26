@@ -1,6 +1,20 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R31 / Kernel #2260）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R32 / Kernel #2261）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新公开版为 **Kernel `#2260`（含 `sr7410-overclock` 温控超频设备树 + 双向 Wi-Fi WOE/NPU 硬卸载）+ RootFS `V5R31`**。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2261`（统一重建 ABI + 开启 `IPV6_MULTIPLE_TABLES` / `IPV6_SUBTREES`）+ RootFS `V5R32`（全适配 `6B3 / 7B4 / 8B4`）**。
+
+---
+
+## V5R32 / Kernel #2261 IPv6 多表与 ABI 修复、8B4 不死 Web U-Boot 及网络稳定性收敛（2026-12-26）
+
+- **🔧 Issue #17 IPv6 分片崩溃根因修复与多路由表支持（`#2261`）**：
+  - 针对 [issue #17](https://github.com/OYang66/zte-sr7410-openwrt/issues/17) 排查并确认 `V5R31` 中 `nf_defrag_ipv6.ko` 与 `Image` 的 `inet6_dev.stats.ipv6` 结构体偏移错配（`928/0x3a0` vs `944/0x3b0`），基于完整 [sr7410-kernel-2261.config](../configs/sr7410-kernel-2261.config) 统一重编 `Image`、全部 201 个树内 `.ko` 模块（补齐此前缺失的 52 个模块）及外部模块（`nft_fullcone`、`sr7410_bfw`、`sr7410_uboot_env` + 33 dBm `ath12k` 变体），离线偏移探针验证全部对齐至 `944`。
+  - 正式开启 **`CONFIG_IPV6_MULTIPLE_TABLES=y`**、**`CONFIG_IPV6_SUBTREES=y`**、**`CONFIG_NF_TABLES_INET=y`**，内建 `fib6_rules_init / fib6_rule_lookup`，支持 `ip -6 rule`、多 WAN IPv6 分流及 `llGNework / Open-Box sing-box` IPv6 TUN 规则，同时恢复 `dhcp` 中 IPv6 `dhcpv6 / ra / ndp` `relay`。（真机双 WAN IPv6 P2P 压测与 TUN 插件全流程待实机反馈复测。）
+- **🛡️ 原厂 `V1.0.0.8B4.8000` 专属不死 Web U-Boot 与三版本统一打包**：
+  - 逆向校验 `8B4` 原厂 BL2 (`bootloader.bin`) 与 U-Boot 函数偏移，新增 `TARGET_8B4` 构建出 **`UBOOT-B-PREFIX-WEB-8B4.bin`**（1.5 MiB，GF(2) 尾部补偿使 CRC32 保持 `0x955e3c9c`，SHA-256 `159fcc3e...`）。
+  - 更新 `sr7410-webflash`、`sr7410_flash_b`、`SR7410-SSH-Flasher.exe` 及 V5R32 发布包，正式输出 `SR7410-WEB-8B4-V5R32.bin` 与 80 MiB `B-FINAL-V5R32-8B4.raw`；离线二进制与仿真测试全部通过，**真实 `8B4` 物理机冷启动与 Reset 恢复页待实体机首测验收**。
+- **🌐 20 小时运行复盘与网络/无线/电视流媒体优化**：
+  - 优化 `adblock-fast` 与 `OpenClash` 白名单/规则（修正部分网站/论坛触发人机验证与掉登录、移动端 GitHub 图片/资源加载、`muse.ai` 与腾讯视频缓冲卡顿）；
+  - 双频 Wi-Fi 默认设 `wpa_group_rekey '0'` 防组密钥重协商抖动，版本升至 **`V5R32`**（`v5r32-2261-full`、`header_serial=37`）。
 
 ---
 

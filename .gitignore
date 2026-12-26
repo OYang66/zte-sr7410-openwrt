@@ -12,5 +12,7 @@
 *.log
 __pycache__/
 *.pyc
-.DS_Store
+*.DS_Store
 Thumbs.db
+tools/sr7410-ssh-flasher/build/
+tools/sr7410-ssh-flasher/dist/

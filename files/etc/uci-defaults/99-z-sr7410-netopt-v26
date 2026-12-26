@@ -29,13 +29,38 @@ if uci -q get adblock-fast.config >/dev/null 2>&1; then
 		uci set adblock-fast.config.compressed_cache='1'
 		adbf_changed=1
 	fi
+	if uci -q get adblock-fast.config.force_dns_port | tr ' ' '\n' | grep -qx '853'; then
+		uci -q del_list adblock-fast.config.force_dns_port='853' && adbf_changed=1
+	fi
 	for d in \
 		gvt1.com gvt2.com gvt3.com gvt1-cn.com xn--ngstr-lra8j.com \
 		clientservices.googleapis.com play.googleapis.com play-fe.googleapis.com \
 		android.clients.google.com mtalk.google.com dl.google.com \
 		cnspeedtest.com cnspeedtest.cn duoweisoft.com \
 		chinataier.cn chinataier.com caict.ac.cn taier.cn taierapp.com speedtest.cn \
-		amap-aos-info-nogw.amap.com amdcopen.m.taobao.com
+		amap-aos-info-nogw.amap.com amdcopen.m.taobao.com \
+		ynuf.aliapp.org cdn.ynuf.aliapp.org acjs.aliyun.com gma.alicdn.com \
+		aeis.alicdn.com cf.aliyun.com fourier.taobao.com mmstat.com \
+		aegis.qq.com anti-bot.baidu.com anquan.baidu.com hm.baidu.com \
+		hcaptcha.com a.hcaptcha.com geetest.com static.geetest.com \
+		api.geetest.com challenges.cloudflare.com \
+		collector.github.com collector.githubapp.com \
+		mcgi.v.qq.com aiseet.aa.atianqi.com \
+		andrqd.play.aiseet.atianqi.com api.poll.aiseet.atianqi.com \
+		otheve.play.aiseet.atianqi.com othstr.play.aiseet.atianqi.com \
+		livep.l.ott.video.qq.com lives.l.ott.video.qq.com \
+		livep.l.aiseet.atianqi.com lives.l.aiseet.atianqi.com \
+		news-l.play.ott.video.qq.com gvideo.qpic.cn \
+		video.dispatch.tc.qq.com vlive.qqvideo.tc.qq.com vmindhls.tc.qq.com \
+		apd-pcdnwxlogin.teg.tencent-cloud.net apd-pcdnwxnat.teg.tencent-cloud.net \
+		apd-pcdnwxstat.teg.tencent-cloud.net rcgi.video.qq.com \
+		sdkconfig.play.aiseet.atianqi.com sdkconfig.video.qq.com \
+		sdksp.video.qq.com sec.video.qq.com sv-video.play.aiseet.atianqi.com \
+		appcfg.v.qq.com commdata.v.qq.com bkcommdata.v.qq.com bksoup.v.qq.com \
+		vpic.video.qq.com wspeed.qq.com isdspeed.qq.com \
+		lives.l.cp81.ott.cibntv.net news-l.play.cp81.ott.cibntv.net \
+		t-l.play.aiseet.atianqi.com natdetection.onethingpcs.com \
+		tmfsdk.m.qq.com tmfsdktcpv4.m.qq.com tmfmazu.m.qq.com tmfmazu-wangka.m.qq.com
 	do
 		if ! uci -q get adblock-fast.config.allowed_domain | tr ' ' '\n' | grep -qx "$d"; then
 			uci add_list "adblock-fast.config.allowed_domain=$d"
@@ -99,15 +124,22 @@ if uci -q get openclash.config >/dev/null 2>&1; then
 		uci add_list openclash.sr7410_optimize.config='all'
 		oc_changed=1
 	fi
+	if [ "$(uci -q get openclash.config.store_fakeip)" != "1" ]; then
+		uci set openclash.config.store_fakeip='1'
+		oc_changed=1
+	fi
 	[ "$oc_changed" = 1 ] && uci commit openclash
 fi
 
-# 4. Set Wi-Fi GTK group rekey interval to 24h when unset to avoid 2.4G IoT bursts
+# 4. Disable periodic Wi-Fi GTK group rekeying when unset or 86400 to avoid 2.4G/5G STA mass disconnects
 wifi_changed=0
 for iface in default_radio0 default_radio1; do
-	if uci -q get "wireless.${iface}" >/dev/null 2>&1 && [ -z "$(uci -q get "wireless.${iface}.wpa_group_rekey")" ]; then
-		uci set "wireless.${iface}.wpa_group_rekey=86400"
-		wifi_changed=1
+	if uci -q get "wireless.${iface}" >/dev/null 2>&1; then
+		cur_rekey="$(uci -q get "wireless.${iface}.wpa_group_rekey")"
+		if [ -z "$cur_rekey" ] || [ "$cur_rekey" = "86400" ]; then
+			uci set "wireless.${iface}.wpa_group_rekey=0"
+			wifi_changed=1
+		fi
 	fi
 done
 [ "$wifi_changed" = 1 ] && uci commit wireless

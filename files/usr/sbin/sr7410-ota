@@ -90,7 +90,7 @@ current_version_json() {
 	elif [ -f /etc/sr7410-version ]; then
 		cat /etc/sr7410-version
 	else
-		printf '{"version":"V5R31","tag":"v5r31-2260-full","kernel_build":2260,"repo":"%s"}' "$DEFAULT_REPO"
+		printf '{"version":"V5R32","tag":"v5r32-2261-full","kernel_build":2261,"repo":"%s"}' "$DEFAULT_REPO"
 	fi
 }
 
@@ -173,10 +173,10 @@ cmd_check() {
 	mirror="$(get_mirror)"
 	probe="$("$WEBFLASH" probe 2>/dev/null || printf '{"ok":false}')"
 	profile="$(printf '%s' "$probe" | jsonfilter -e '@.profile_id' 2>/dev/null || true)"
-	[ -n "$profile" ] || {
-		printf '{"ok":false,"error":"未能识别本机 SR7410 基线（6B3/7B4），无法匹配在线固件"}\n'
+	case "$profile" in 6B3|7B4|8B4) ;; *)
+		printf '{"ok":false,"error":"未能识别本机 SR7410 基线（6B3/7B4/8B4），无法匹配在线固件"}\n'
 		return 1
-	}
+	;; esac
 
 	raw_file="$RUN/releases.json"
 	api_url="https://api.github.com/repos/${repo}/releases?per_page=10"

@@ -50,6 +50,19 @@ static const struct sr74_slot_geom GEOM_ACTIVE = {
     .nand_overlay_off = 0x09740000u,
     .nand_overlay_len = 0x010c0000u,
 };
+#elif defined(TARGET_8B4)
+static const struct sr74_slot_geom GEOM_ACTIVE = {
+    .name             = "V1.0.0.8B4.8000",
+    .prefix_crc32     = 0x955e3c9cu,
+    .nand_kernel_off  = 0x05980000u,
+    .nand_kernel_len  = 0x00560000u,
+    .nand_root_off    = 0x05ee0000u,
+    .nand_root_max    = 0x03940000u,
+    .nand_header_off  = 0x09820000u,
+    .nand_header_len  = 0x00020000u,
+    .nand_overlay_off = 0x09840000u,
+    .nand_overlay_len = 0x00fc0000u,
+};
 #else
 static const struct sr74_slot_geom GEOM_ACTIVE = {
     .name             = "V1.0.0.6B3.8000",

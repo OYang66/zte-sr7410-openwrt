@@ -37,10 +37,13 @@ if [ -n "$CONFIG_FILE" ] && [ -f "$CONFIG_FILE" ] && [ "$(uci -q get openclash.s
 		echo "rules:"
 		for d in \
 			cnspeedtest.com cnspeedtest.cn duoweisoft.com \
-			chinataier.cn chinataier.com caict.ac.cn taier.cn taierapp.com speedtest.cn
+			chinataier.cn chinataier.com caict.ac.cn taier.cn taierapp.com speedtest.cn \
+			pool.ntp.org right.com.cn dismall.com geetest.com aliapp.org mmstat.com \
+			chiphell.com ngabbs.com
 		do
 			printf "  - 'DOMAIN-SUFFIX,%s,DIRECT'\n" "$d"
 		done
+		printf "  - 'DOMAIN,ntp.ubuntu.com,DIRECT'\n"
 		case "$match_target" in
 			""|DIRECT|REJECT|REJECT-DROP|PASS) ;;
 			*)

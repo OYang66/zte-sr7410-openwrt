@@ -27,23 +27,23 @@ class TestWifiTxpowerUnlock(unittest.TestCase):
         self.assertIn('MOD_SRC="/etc/sr7410-wifi/ath12k-2258-33dbm.ko"', init_sh)
         self.assertIn('MOD_DST="/lib/modules/6.18.38+/ath12k.ko"', init_sh)
         self.assertIn(
-            'MOD_SHA="c0f4e1ffc40029fa9863d9091b139e18bd3c72e568606e925d538298f4e0baae"',
+            'MOD_SHA="dfa59085123cdcb5654297ba2799f9662c5fdc7c52febc3c4120f75bc90d2d55"',
             init_sh,
         )
-        self.assertIn('"#2260 "', init_sh)
+        self.assertIn('"#2261 "', init_sh)
         self.assertIn('mount --bind "$MOD_SRC" "$MOD_DST"', init_sh)
 
-        # Preinit 90-sr7410-qualified-wifi must verify #2260 ROM ath12k.ko digest
+        # Preinit 90-sr7410-qualified-wifi must verify #2261 ROM ath12k.ko digest
         preinit = (REPO / "files/lib/preinit/90-sr7410-qualified-wifi").read_text(encoding="utf-8")
-        self.assertIn("61c86faeb56cf7abc7ae4af508aff872b5ae414c6fd134ddcf77e9c38f5f51ff", preinit)
-        self.assertIn("'#2260 '", preinit)
+        self.assertIn("0123429e8618c8f1be89d4b937e39cf6f03ca4e7661ccf02f895472a3ae3a0ec", preinit)
+        self.assertIn("'#2261 '", preinit)
 
         apply_sh = (REPO / "scripts/apply_overlay.sh").read_text(encoding="utf-8")
         self.assertIn("etc/init.d/sr7410-wifi-txpower", apply_sh)
         self.assertIn("S08sr7410-wifi-txpower", apply_sh)
 
         repack_sh = (REPO / "scripts/repack_optimized_rootfs.sh").read_text(encoding="utf-8")
-        self.assertIn("c0f4e1ffc40029fa9863d9091b139e18bd3c72e568606e925d538298f4e0baae", repack_sh)
+        self.assertIn("dfa59085123cdcb5654297ba2799f9662c5fdc7c52febc3c4120f75bc90d2d55", repack_sh)
         self.assertIn("S08sr7410-wifi-txpower", repack_sh)
 
     def test_patch_builder_rejects_wrong_digest_or_instruction(self):

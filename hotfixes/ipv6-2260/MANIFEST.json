@@ -1,0 +1,20 @@
+{
+  "target_kernel_build": 2260,
+  "target_image_sha256": "dca46f4b8100916c7d4f62060a02f77c39d9e6540cfde5b64fb7a5bed06781d3",
+  "published_module_sha256": "538a359edb559986cf8e26004735729c46bafb21921ffa04436561976b19012f",
+  "repaired_module_sha256": "5064155bff2ad8a3f5975fab6441fd2486f35a6846da6aae3318f898235c172e",
+  "repaired_module_size": 18960,
+  "inet6_dev_stats_ipv6_offset": 944,
+  "published_wrong_offset": 928,
+  "net_device_ip6_ptr_offset": 184,
+  "net_mib_ipv6_statistics_offset": 512,
+  "source_base_commit": "e1efdeed1398eeb9e6b950a757ae9d6f7293736d",
+  "configuration": "Reconstructed from the actual generated auto.conf; normalized final config has no semantic differences",
+  "reconstructed_config_sha256": "8929716de4f8ac27095ff1d8b49fe73927b14afb1c57fb79ba12b6e4d1df9c47",
+  "real_disassembly_verified": true,
+  "offline_rootfs_roundtrip_verified": true,
+  "ipv6_policy_routing_added": false,
+  "hardware_qualified": false,
+  "router_operations": 0,
+  "automatic_general_overlay_install": false
+}
