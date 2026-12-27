@@ -575,6 +575,8 @@ struct zx279133_rx_stats {
 	u64_stats_t rx_page_lookup_misses;
 	u64_stats_t rx_jumbo_drops;
 	u64_stats_t rx_descriptor_flag_drops;
+	u64_stats_t rx_drop_unmapped_ppu;
+	u64_stats_t rx_drop_woe_unbound;
 	u64_stats_t rx_page_alloc_failures;
 	u64_stats_t rx_copy_fallbacks;
 	u64_stats_t rx_skb_alloc_failures;

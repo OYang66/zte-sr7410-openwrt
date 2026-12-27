@@ -134,6 +134,7 @@ struct zx279133_woe {
 	bool netdev_nb_registered;
 	bool rls_irq_requested;
 	bool rls_irq_enabled;
+	u32 rls_deferred_mask;
 	struct napi_struct rls_napi;
 	u32 rls_rd[3];
 	u8 trap_qid;
@@ -321,6 +322,7 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 	u32 paddrs[256];
 	u32 ack[3] = {};
 	u32 total = 0;
+	u32 deferred_mask = 0;
 	bool more = false;
 	unsigned int r;
 	int work_done;
@@ -341,6 +343,32 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 
 		if (!cnt)
 			continue;
+
+		/*
+		 * Stock plat_132.ko: ring 0 -> card0 (band0 5G), ring 1 -> card1 (band1 2.4G).
+		 * On dual-band SR7410, route ring 2 to band 1 as well in case WOE ring 2
+		 * emits its releases on IDM RLS ring 2.
+		 */
+		target_band = (r == 0) ? 0 : 1;
+		b = &woe->bands[target_band];
+		rcu_read_lock();
+		cb = READ_ONCE(b->rx_rls_cb);
+		smp_rmb();
+		ctx = READ_ONCE(b->rx_rls_ctx);
+		if (unlikely(!cb || !ctx || !READ_ONCE(b->attached))) {
+			/* Do not advance rls_rd or ACK hardware until a callback is
+			 * attached, or those DMA buffers are permanently leaked.
+			 * Defer this ring's IRQ bit to avoid a level-triggered storm.
+			 */
+			rcu_read_unlock();
+			deferred_mask |= BIT(24 + r);
+			continue;
+		}
+		if (unlikely(r == 2))
+			dev_warn_ratelimited(eth->dev,
+					     "WOE[rls] ring 2 active (cnt=%u); routing to band1\n",
+					     cnt);
+
 		if (cnt > ARRAY_SIZE(paddrs)) {
 			n = ARRAY_SIZE(paddrs);
 			more = true;
@@ -368,18 +396,7 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 				 paddrs[0], n > 1 ? paddrs[1] : 0);
 		}
 
-		/*
-		 * Stock plat_132.ko: ring 0 -> card0 (band0 5G), ring 1 -> card1 (band1 2.4G).
-		 * On dual-band SR7410, route ring 2 to band 1 as well in case WOE ring 2
-		 * emits its releases on IDM RLS ring 2.
-		 */
-		target_band = (r == 0) ? 0 : 1;
-		b = &woe->bands[target_band];
-		rcu_read_lock();
-		cb = READ_ONCE(b->rx_rls_cb);
-		smp_rmb();
-		ctx = READ_ONCE(b->rx_rls_ctx);
-		if (likely(cb && ctx && b->attached)) {
+		{
 			u32 rec = cb(ctx, paddrs, n);
 
 			if (rec)
@@ -402,8 +419,34 @@ static int zx279133_woe_rls_poll(struct napi_struct *napi, int budget)
 		unsigned long flags;
 
 		spin_lock_irqsave(&eth->irq_lock, flags);
-		if (READ_ONCE(woe->rls_irq_enabled))
-			zx279133_idm_set_masked(eth, ZX279133_IDM_RLS_IRQ_MASK, false);
+		if (READ_ONCE(woe->rls_irq_enabled)) {
+			u32 mask;
+
+			if (deferred_mask) {
+				unsigned int dr;
+
+				for (dr = 0; dr < 3; dr++) {
+					struct zx279133_woe_band *db;
+					zx279133_woe_rx_rls_cb_t dcb;
+					void *dctx;
+
+					if (!(deferred_mask & BIT(24 + dr)))
+						continue;
+					db = &woe->bands[dr == 0 ? 0 : 1];
+					dcb = READ_ONCE(db->rx_rls_cb);
+					smp_rmb();
+					dctx = READ_ONCE(db->rx_rls_ctx);
+					if (dcb && dctx && READ_ONCE(db->attached))
+						deferred_mask &= ~BIT(24 + dr);
+				}
+			}
+			woe->rls_deferred_mask = deferred_mask;
+			mask = ZX279133_IDM_RLS_IRQ_MASK & ~deferred_mask;
+			if (mask)
+				zx279133_idm_set_masked(eth, mask, false);
+			if (deferred_mask)
+				zx279133_idm_set_masked(eth, deferred_mask, true);
+		}
 		spin_unlock_irqrestore(&eth->irq_lock, flags);
 	}
 	return work_done;
@@ -457,6 +500,7 @@ static void zx279133_woe_rls_enable_locked(struct zx279133_woe *woe)
 	enable_irq(eth->irqs[3]);
 
 	spin_lock_irqsave(&eth->irq_lock, flags);
+	woe->rls_deferred_mask = 0;
 	zx279133_idm_set_masked(eth, ZX279133_IDM_RLS_IRQ_MASK, false);
 	spin_unlock_irqrestore(&eth->irq_lock, flags);
 
@@ -475,6 +519,7 @@ static void zx279133_woe_rls_disable_locked(struct zx279133_woe *woe)
 
 	spin_lock_irqsave(&eth->irq_lock, flags);
 	WRITE_ONCE(woe->rls_irq_enabled, false);
+	woe->rls_deferred_mask = 0;
 	zx279133_idm_set_masked(eth, ZX279133_IDM_RLS_IRQ_MASK, true);
 	spin_unlock_irqrestore(&eth->irq_lock, flags);
 
@@ -914,7 +959,7 @@ int zx279133_woe_attach_band(const struct zx279133_woe_wifi_info *info,
 		}
 	}
 
-	b->attached = true;
+	WRITE_ONCE(b->attached, true);
 	if (mode >= ZX279133_WOE_MODE_TX_ONLY)
 		zx279133_woe_update_enable_regs(woe);
 
@@ -1006,7 +1051,7 @@ void zx279133_woe_detach_band(struct zx279133_woe_band_handle *handle)
 				  ZX279133_WOE_RX_RDP_TIMEOUT_EN(ring_id), 0);
 			zx279133_woe_se_program_band_locked(woe, b, false);
 		}
-		b->attached = false;
+		WRITE_ONCE(b->attached, false);
 		b->active_mode = ZX279133_WOE_MODE_OFF;
 		RCU_INIT_POINTER(b->ndev, NULL);
 		WRITE_ONCE(b->rx_np1_cb, NULL);
@@ -1227,9 +1272,25 @@ int zx279133_woe_register_rx_rls_cb(u8 band_id, zx279133_woe_rx_rls_cb_t cb,
 	mutex_lock(&woe->lock);
 	b = &woe->bands[band_id];
 	if (cb) {
+		unsigned long flags;
+		u32 band_mask = (band_id == 0) ? BIT(24) : (BIT(25) | BIT(26));
+		bool kick = false;
+
 		WRITE_ONCE(b->rx_rls_ctx, ctx);
 		smp_wmb();
 		WRITE_ONCE(b->rx_rls_cb, cb);
+		spin_lock_irqsave(&woe->eth->irq_lock, flags);
+		if (woe->rls_deferred_mask & band_mask) {
+			woe->rls_deferred_mask &= ~band_mask;
+			if (READ_ONCE(woe->rls_irq_enabled))
+				kick = true;
+		}
+		spin_unlock_irqrestore(&woe->eth->irq_lock, flags);
+		if (kick) {
+			local_bh_disable();
+			napi_schedule(&woe->rls_napi);
+			local_bh_enable();
+		}
 	} else {
 		WRITE_ONCE(b->rx_rls_cb, NULL);
 		WRITE_ONCE(b->rx_rls_ctx, NULL);
@@ -2567,7 +2628,7 @@ void zx279133_woe_exit(struct zx279133_eth *eth)
 		pr_emerg("zx279133-woe: exit quiesce done\n");
 	}
 	for (i = 0; i < ZX279133_WOE_MAX_BANDS; i++) {
-		woe->bands[i].attached = false;
+		WRITE_ONCE(woe->bands[i].attached, false);
 		woe->bands[i].active_mode = ZX279133_WOE_MODE_OFF;
 		RCU_INIT_POINTER(woe->bands[i].ndev, NULL);
 		WRITE_ONCE(woe->bands[i].rx_np1_cb, NULL);

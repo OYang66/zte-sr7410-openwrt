@@ -352,6 +352,7 @@ static u16 zx279133_idm_rx_restore_lan_l2(struct sk_buff *skb, u32 metadata0)
 	} else if ((l3_prefix & 0xf000) == 0x6000) {
 		protocol = ETH_P_IPV6;
 	} else if (l3_prefix == ARPHRD_ETHER &&
+		   skb_headlen(skb) >= 2 * ETH_ALEN + 4 &&
 		   get_unaligned_be16(skb->data + 2 * ETH_ALEN) == ETH_P_IP &&
 		   skb->data[2 * ETH_ALEN + 2] == ETH_ALEN &&
 		   skb->data[2 * ETH_ALEN + 3] == 4) {
@@ -953,7 +954,7 @@ deliver_skb:
 				} else if (src_ppu >= 1 && src_ppu <= ZX279133_NATIVE_PORTS) {
 					native_ndev = zx279133_native_rx_get(eth, src_ppu);
 					if (!native_ndev) {
-						zx279133_stats_rx_dropped(eth, eth->ndev);
+						u64_stats_inc(&stats->rx_drop_unmapped_ppu);
 						dev_kfree_skb_any(skb);
 						goto release_desc;
 					}
@@ -963,7 +964,7 @@ deliver_skb:
 					native_ndev = zx279133_woe_rx_ndev_get(eth, src_ppu, queue,
 									       word1, desc->metadata, skb);
 					if (!native_ndev) {
-						zx279133_stats_rx_dropped(eth, eth->ndev);
+						u64_stats_inc(&stats->rx_drop_woe_unbound);
 						dev_kfree_skb_any(skb);
 						goto release_desc;
 					}
@@ -987,7 +988,7 @@ deliver_skb:
 				} else {
 					zx279133_woe_rx_debug_drop(eth, src_ppu, queue,
 								  word1, desc->metadata, skb);
-					zx279133_stats_rx_dropped(eth, eth->ndev);
+					u64_stats_inc(&stats->rx_drop_unmapped_ppu);
 					dev_kfree_skb_any(skb);
 					goto release_desc;
 				}
