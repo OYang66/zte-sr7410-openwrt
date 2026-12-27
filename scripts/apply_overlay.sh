@@ -88,6 +88,7 @@ for rel in \
     etc/hotplug.d/iface/01-mvifcreate \
     etc/hotplug.d/iface/95-sr7410-pppoe-rps \
     etc/hotplug.d/iface/99-sr7410-openclash-wan \
+    etc/hotplug.d/net/95-sr7410-woe \
     etc/init.d/done \
     etc/init.d/homebox \
     etc/init.d/openclash \
@@ -328,7 +329,9 @@ for rel in \
     usr/libexec/zte-mesh/attach \
     usr/libexec/zte-mesh/wlan-sync \
     usr/libexec/rpcd/luci.zte-mesh \
+    etc/hotplug.d/iface/95-sr7410-pppoe-rps \
     etc/hotplug.d/iface/99-sr7410-openclash-wan \
+    etc/hotplug.d/net/95-sr7410-woe \
     bin/genwancfg \
     sbin/tempinfo \
     lib/netifd/proto/ppp.sh \
@@ -342,6 +345,7 @@ for rel in \
     lib/preinit/80_mount_root \
     etc/init.d/sr7410-nat \
     etc/init.d/sr7410-usb \
+    etc/init.d/sr7410-woe \
     etc/init.d/sr7410-feature-guard \
     etc/init.d/sr7410-openclash-guard \
     etc/init.d/sr7410-irq-balance \

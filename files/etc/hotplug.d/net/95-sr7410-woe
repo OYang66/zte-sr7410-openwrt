@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Rebind ZX279133 WOE AP interfaces after wifi reload / STA+AP interface recreation.
+
+case "${ACTION:-}" in
+	add|move) ;;
+	*) exit 0 ;;
+esac
+
+IFACE="${INTERFACE:-${DEVICENAME:-}}"
+case "$IFACE" in
+	phy*-ap*) ;;
+	*) exit 0 ;;
+esac
+
+[ -f /etc/sr7410-woe-disable ] && exit 0
+[ -x /usr/sbin/sr7410-woe-lab ] || exit 0
+
+CTL="${SR7410_WOE_CTL:-/sys/devices/platform/soc/19000000.ethernet/woe_ctl}"
+if [ ! -r "$CTL" ]; then
+	for cand in /sys/bus/platform/devices/19000000.ethernet/woe_ctl /sys/bus/platform/devices/*ethernet*/woe_ctl /sys/devices/platform/*/woe_ctl /sys/devices/platform/*/*/woe_ctl; do
+		if [ -r "$cand" ]; then
+			CTL="$cand"
+			break
+		fi
+	done
+fi
+
+[ -r "$CTL" ] && grep -q 'active_mode=[123]' "$CTL" 2>/dev/null || exit 0
+
+DIRTY="${SR7410_WOE_HOTPLUG_DIRTY:-/var/run/sr7410-woe-rebind.dirty}"
+LOCK="${SR7410_WOE_HOTPLUG_LOCK:-/var/lock/sr7410-woe-rebind-bg.lock}"
+mkdir -p "$(dirname "$DIRTY")" "$(dirname "$LOCK")" 2>/dev/null || true
+touch "$DIRTY" 2>/dev/null || true
+
+has_unbound_active_band() {
+	awk '/^band[0-9]+[[:space:]]/ && /attached=1/ && /active_mode=[123]/ && /dev=none/ { found=1 } END { exit !found }' "$CTL" 2>/dev/null
+}
+
+(
+	exec 9>"$LOCK"
+	flock -n 9 || exit 0
+
+	# Coalesce rapid multi-radio netdev add/move events (e.g. wifi reload creating phy2-ap0 & phy3-ap0)
+	while [ -f "$DIRTY" ]; do
+		rm -f "$DIRTY" 2>/dev/null || true
+		sleep "${SR7410_WOE_HOTPLUG_SETTLE:-2}"
+		grep -q 'active_mode=[123]' "$CTL" 2>/dev/null || exit 0
+		[ -f /etc/sr7410-woe-disable ] && exit 0
+		/usr/sbin/sr7410-woe-lab rebind >/dev/null 2>&1 9>&- || true
+	done
+
+	# If an active band is still unbound (e.g. 5GHz DFS-CAC waiting for channel),
+	# retry up to ~95s until bound or another hotplug event arrives.
+	tries=0
+	max_tries="${SR7410_WOE_HOTPLUG_RETRIES:-32}"
+	retry_sleep="${SR7410_WOE_HOTPLUG_RETRY_SLEEP:-3}"
+	while [ "$tries" -lt "$max_tries" ]; do
+		[ -f /etc/sr7410-woe-disable ] && exit 0
+		grep -q 'active_mode=[123]' "$CTL" 2>/dev/null || exit 0
+		if [ ! -f "$DIRTY" ] && ! has_unbound_active_band; then
+			break
+		fi
+		rm -f "$DIRTY" 2>/dev/null || true
+		sleep "$retry_sleep"
+		/usr/sbin/sr7410-woe-lab rebind >/dev/null 2>&1 9>&- || true
+		tries=$((tries + 1))
+	done
+) </dev/null >/dev/null 2>&1 &

@@ -36,6 +36,10 @@ rom_sync_fingerprint() {
 		"$SYSROOT/rom/usr/share/ucode/luci/sr7410_conntrack.uc" \
 		"$SYSROOT/rom/www/luci-static/resources/view/status/connections.js" \
 		"$SYSROOT/rom/lib/upgrade/platform.sh" \
+		"$SYSROOT/rom/etc/init.d/sr7410-woe" \
+		"$SYSROOT/rom/usr/sbin/sr7410-woe-lab" \
+		"$SYSROOT/rom/usr/sbin/sr7410-wifi-watchdog" \
+		"$SYSROOT/rom/etc/hotplug.d/net/95-sr7410-woe" \
 		2>/dev/null | sha256sum | awk '{print $1}'
 }
 
@@ -84,7 +88,9 @@ start() {
 		etc/init.d/sr7410-cpufreq \
 		etc/init.d/sr7410-woe \
 		etc/init.d/sr7410-feature-guard \
-		etc/init.d/sr7410-openclash-guard
+		etc/init.d/sr7410-openclash-guard \
+		etc/hotplug.d/net/95-sr7410-woe \
+		etc/hotplug.d/iface/95-sr7410-pppoe-rps
 	do
 		sync_one "$rel" 0755 || return 1
 	done

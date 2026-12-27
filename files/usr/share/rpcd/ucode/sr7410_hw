@@ -257,7 +257,7 @@ function get_offload_info(u, wifi_ifname) {
 	let ft_hw_flag = index(ft_out, 'flags offload') >= 0;
 	let m_devs = match(ft_out, /devices\s*=\s*\{\s*([^}]+)\s*\}/);
 	let ft_devs_str = m_devs ? replace(trim(m_devs[1]), /"/g, '') : '';
-	let wifi_sw_covered = ft_active && (index(ft_devs_str, 'br-lan') >= 0 || index(ft_devs_str, 'phy0-ap0') >= 0);
+	let wifi_sw_covered = ft_active && (index(ft_devs_str, 'br-lan') >= 0 || match(ft_devs_str, /phy\d+-ap\d+/) != null);
 
 	// Parse conntrack [OFFLOAD] count & bytes directly without shell fork
 	let ct_total = 0;
