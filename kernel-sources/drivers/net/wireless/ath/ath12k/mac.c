@@ -4894,27 +4894,89 @@ static int ath12k_start_scan(struct ath12k *ar,
 	return 0;
 }
 
+#define ATH12K_FW_STATS_RETRY_DELAY	(60 * HZ)
+#define ATH12K_FW_STATS_MAX_FAILURES	2
+
+static void ath12k_mac_record_fw_stats_failure(struct ath12k *ar,
+					       u32 stats_id, int err)
+{
+	int type = ath12k_fw_stats_type_from_id(stats_id);
+
+	if (type < 0)
+		return;
+	if (err != -EPROTO && err != -ETIMEDOUT &&
+	    err != -EINVAL && err != -ENODATA)
+		return;
+
+	spin_lock_bh(&ar->data_lock);
+	if (err == -ENODATA) {
+		ar->fw_stats_retry_after[type] =
+			(jiffies + ATH12K_FW_STATS_RETRY_DELAY) ?: 1;
+		ath12k_dbg(ar->ab, ATH12K_DBG_WMI,
+			   "fw stats 0x%x returned no data; backing off 60s\n",
+			   stats_id);
+		spin_unlock_bh(&ar->data_lock);
+		return;
+	}
+
+	ar->fw_stats_failures[type]++;
+	if (ar->fw_stats_failures[type] >= ATH12K_FW_STATS_MAX_FAILURES) {
+		ar->fw_stats_unsupported_mask |= BIT(type);
+		ar->fw_stats_retry_after[type] = 0;
+		ath12k_info(ar->ab,
+			    "fw stats 0x%x unsupported/unresponsive (err %d); disabling until recovery\n",
+			    stats_id, err);
+	} else {
+		ar->fw_stats_retry_after[type] =
+			(jiffies + ATH12K_FW_STATS_RETRY_DELAY) ?: 1;
+		ath12k_dbg(ar->ab, ATH12K_DBG_WMI,
+			   "fw stats 0x%x failed (%d); backing off 60s\n",
+			   stats_id, err);
+	}
+	spin_unlock_bh(&ar->data_lock);
+}
+
 int ath12k_mac_get_fw_stats(struct ath12k *ar,
 			    struct ath12k_fw_stats_req_params *param)
 {
 	struct ath12k_base *ab = ar->ab;
 	struct ath12k_hw *ah = ath12k_ar_to_ah(ar);
+	int type = ath12k_fw_stats_type_from_id(param->stats_id);
 	unsigned long time_left;
-	int ret;
+	int ret, err;
 
 	guard(mutex)(&ah->hw_mutex);
 
 	if (ah->state != ATH12K_HW_STATE_ON)
 		return -ENETDOWN;
 
-	ath12k_fw_stats_reset(ar);
-
+	spin_lock_bh(&ar->data_lock);
+	if (type >= 0) {
+		if (ar->fw_stats_unsupported_mask & BIT(type)) {
+			spin_unlock_bh(&ar->data_lock);
+			return -EOPNOTSUPP;
+		}
+		if (ar->fw_stats_retry_after[type] &&
+		    time_before(jiffies, ar->fw_stats_retry_after[type])) {
+			spin_unlock_bh(&ar->data_lock);
+			return -EAGAIN;
+		}
+	}
+	ath12k_fw_stats_free(&ar->fw_stats);
+	ar->fw_stats.num_vdev_recvd = 0;
 	reinit_completion(&ar->fw_stats_complete);
 	reinit_completion(&ar->fw_stats_done);
+	ar->fw_stats_err = 0;
+	ar->fw_stats_req_id = param->stats_id;
+	ar->fw_stats_pending = true;
+	spin_unlock_bh(&ar->data_lock);
 
 	ret = ath12k_wmi_send_stats_request_cmd(ar, param->stats_id,
 						param->vdev_id, param->pdev_id);
 	if (ret) {
+		spin_lock_bh(&ar->data_lock);
+		ar->fw_stats_pending = false;
+		spin_unlock_bh(&ar->data_lock);
 		ath12k_warn(ab, "failed to request fw stats: %d\n", ret);
 		return ret;
 	}
@@ -4925,8 +4987,24 @@ int ath12k_mac_get_fw_stats(struct ath12k *ar,
 
 	time_left = wait_for_completion_timeout(&ar->fw_stats_complete, 1 * HZ);
 	if (!time_left) {
-		ath12k_warn(ab, "time out while waiting for get fw stats\n");
+		spin_lock_bh(&ar->data_lock);
+		ar->fw_stats_pending = false;
+		spin_unlock_bh(&ar->data_lock);
+		ath12k_warn(ab,
+			    "time out while waiting for get fw stats (stats_id 0x%x)\n",
+			    param->stats_id);
+		ath12k_mac_record_fw_stats_failure(ar, param->stats_id, -ETIMEDOUT);
 		return -ETIMEDOUT;
+	}
+
+	spin_lock_bh(&ar->data_lock);
+	err = ar->fw_stats_err;
+	if (err)
+		ar->fw_stats_pending = false;
+	spin_unlock_bh(&ar->data_lock);
+	if (err) {
+		ath12k_mac_record_fw_stats_failure(ar, param->stats_id, err);
+		return err;
 	}
 
 	/* Firmware sends WMI_UPDATE_STATS_EVENTID back-to-back
@@ -4937,8 +5015,27 @@ int ath12k_mac_get_fw_stats(struct ath12k *ar,
 	 */
 	time_left = wait_for_completion_timeout(&ar->fw_stats_done, 3 * HZ);
 	if (!time_left) {
-		ath12k_warn(ab, "time out while waiting for fw stats done\n");
+		spin_lock_bh(&ar->data_lock);
+		ar->fw_stats_pending = false;
+		spin_unlock_bh(&ar->data_lock);
+		ath12k_warn(ab,
+			    "time out while waiting for fw stats done (stats_id 0x%x)\n",
+			    param->stats_id);
+		ath12k_mac_record_fw_stats_failure(ar, param->stats_id, -ETIMEDOUT);
 		return -ETIMEDOUT;
+	}
+
+	spin_lock_bh(&ar->data_lock);
+	err = ar->fw_stats_err;
+	ar->fw_stats_pending = false;
+	if (!err && type >= 0) {
+		ar->fw_stats_failures[type] = 0;
+		ar->fw_stats_retry_after[type] = 0;
+	}
+	spin_unlock_bh(&ar->data_lock);
+	if (err) {
+		ath12k_mac_record_fw_stats_failure(ar, param->stats_id, err);
+		return err;
 	}
 
 	return 0;
@@ -4985,12 +5082,22 @@ static int ath12k_mac_op_get_txpower(struct ieee80211_hw *hw,
 					 ar->last_tx_power_update))
 		goto send_tx_power;
 
-	params.pdev_id = ar->pdev->pdev_id;
+	params.pdev_id = ath12k_mac_get_target_pdev_id(ar);
 	params.vdev_id = arvif->vdev_id;
 	params.stats_id = WMI_REQUEST_PDEV_STAT;
 	ret = ath12k_mac_get_fw_stats(ar, &params);
 	if (ret) {
-		ath12k_warn(ab, "failed to request fw pdev stats: %d\n", ret);
+		if (ret == -EAGAIN || ret == -EOPNOTSUPP) {
+			ath12k_dbg(ab, ATH12K_DBG_MAC,
+				   "fw pdev stats skipped: %d\n", ret);
+			if (ret == -EAGAIN &&
+			    ar->chan_tx_pwr != ATH12K_PDEV_TX_POWER_INVALID)
+				goto send_tx_power;
+		} else {
+			ath12k_warn(ab,
+				    "failed to request fw pdev stats: %d\n",
+				    ret);
+		}
 		goto err_fallback;
 	}
 
@@ -9216,6 +9323,7 @@ static int ath12k_mac_start(struct ath12k *ar)
 	ar->num_peers = 0;
 	ar->allocated_vdev_map = 0;
 	ar->chan_tx_pwr = ATH12K_PDEV_TX_POWER_INVALID;
+	ath12k_fw_stats_reset_backoff(ar);
 
 	/* Configure monitor status ring with default rx_filter to get rx status
 	 * such as rssi, rx_duration.
@@ -12924,20 +13032,20 @@ static void ath12k_mac_op_sta_statistics(struct ieee80211_hw *hw,
 	/* TODO: Use real NF instead of default one. */
 	signal = arsta->rssi_comb;
 
-	params.pdev_id = ar->pdev->pdev_id;
-	params.vdev_id = 0;
-	params.stats_id = WMI_REQUEST_VDEV_STAT;
+	if (ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
+		params.pdev_id = ath12k_mac_get_target_pdev_id(ar);
+		params.vdev_id = 0;
+		params.stats_id = WMI_REQUEST_VDEV_STAT;
+		if (!signal && !ath12k_mac_get_fw_stats(ar, &params))
+			signal = arsta->rssi_beacon;
 
-	if (!signal &&
-	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-	    !(ath12k_mac_get_fw_stats(ar, &params)))
-		signal = arsta->rssi_beacon;
-
-	params.stats_id = WMI_REQUEST_RSSI_PER_CHAIN_STAT;
-	if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
-	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-	    !(ath12k_mac_get_fw_stats(ar, &params)))
-		ath12k_mac_put_chain_rssi(sinfo, arsta);
+		if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL))) {
+			params.vdev_id = arsta->arvif ? arsta->arvif->vdev_id : 0;
+			params.stats_id = WMI_REQUEST_RSSI_PER_CHAIN_STAT;
+			ath12k_mac_get_fw_stats(ar, &params);
+			ath12k_mac_put_chain_rssi(sinfo, arsta);
+		}
+	}
 
 	spin_lock_bh(&ar->data_lock);
 	noise_floor = ath12k_pdev_get_noise_floor(ar);
@@ -13015,14 +13123,13 @@ static void ath12k_mac_op_link_sta_statistics(struct ieee80211_hw *hw,
 	/* TODO: Use real NF instead of default one. */
 	signal = arsta->rssi_comb;
 
-	params.pdev_id = ar->pdev->pdev_id;
-	params.vdev_id = 0;
-	params.stats_id = WMI_REQUEST_VDEV_STAT;
-
-	if (!signal &&
-	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-	    !(ath12k_mac_get_fw_stats(ar, &params)))
-		signal = arsta->rssi_beacon;
+	if (!signal && ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
+		params.pdev_id = ath12k_mac_get_target_pdev_id(ar);
+		params.vdev_id = 0;
+		params.stats_id = WMI_REQUEST_VDEV_STAT;
+		if (!ath12k_mac_get_fw_stats(ar, &params))
+			signal = arsta->rssi_beacon;
+	}
 
 	if (signal) {
 		link_sinfo->signal =
