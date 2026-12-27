@@ -54,6 +54,34 @@ apply_guard() {
 	for cfg in sqm qos eqos mwan3; do
 		uci -q show "$cfg" | grep -Eq "\.(enable|enabled)='1'$" && disable_all=1
 	done
+	# When the only active default-route uplink is wireless (e.g. wwan / phy*-sta*),
+	# ZX279133 NPU hardware flowtable rejects every FLOW_CLS_REPLACE with -EOPNOTSUPP (-95).
+	# Disable HW offload only (keeping SW flow_offloading active and turboacc.hw_flow intact
+	# so plugging a wired WAN back in restores HW offload automatically).
+	if [ "$disable_all" = 0 ]; then
+		if_dump="$(ubus call network.interface dump 2>/dev/null || true)"
+		if [ -n "$if_dump" ]; then
+			has_wired_wan=0
+			has_wifi_wan=0
+			wan_devs="$(printf '%s' "$if_dump" | jsonfilter -e '@.interface[@.up=true && @.route[@.target="0.0.0.0" && @.mask=0]].l3_device' 2>/dev/null || true)"
+			for wdev in $wan_devs; do
+				case "$wdev" in
+					""|lo|br-*) ;;
+					phy*-sta*|wlan*) has_wifi_wan=1 ;;
+					*)
+						if [ -d "/sys/class/net/$wdev/wireless" ]; then
+							has_wifi_wan=1
+						else
+							has_wired_wan=1
+						fi
+						;;
+				esac
+			done
+			if [ "$has_wifi_wan" = 1 ] && [ "$has_wired_wan" = 0 ]; then
+				disable_hw=1
+			fi
+		fi
+	fi
 	if [ "$(uci -q get openclash.config.enable)" = "1" ]; then
 		oc_enabled=1
 		oc_mode="$(uci -q get openclash.config.en_mode)"
@@ -94,13 +122,17 @@ apply_guard() {
 			changed=1
 		done
 	elif [ "$disable_hw" = 1 ]; then
+		if [ "$(uci -q get turboacc.config.enabled)" = "1" ]; then
+			want_sw="$(uci -q get turboacc.config.sw_flow || echo 0)"
+			[ "$want_sw" = "1" ] || want_sw="0"
+			if [ "$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)" != "$want_sw" ]; then
+				uci set "firewall.@defaults[0].flow_offloading=$want_sw"
+				changed=1
+			fi
+		fi
 		if [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" != "0" ]; then
 			uci set firewall.@defaults[0].flow_offloading_hw='0'
 			changed=1
-		fi
-		if [ "$(uci -q get turboacc.config.hw_flow)" = "1" ]; then
-			uci set turboacc.config.hw_flow='0'
-			uci commit turboacc
 		fi
 	elif [ "$(uci -q get turboacc.config.enabled)" = "1" ]; then
 		want_sw="$(uci -q get turboacc.config.sw_flow || echo 0)"
@@ -144,7 +176,13 @@ apply_guard() {
 		logger -t sr7410-feature-guard "Applied offload policy (disable_all=$disable_all disable_hw=$disable_hw)"
 	fi
 
+	local need_oc_reload=0
 	if [ "$oc_enabled" = 1 ] && [ -x /etc/init.d/openclash ] && pidof clash >/dev/null 2>&1 && { [ "$changed" = 1 ] || [ "$oc_changed" = 1 ]; }; then
+		need_oc_reload=1
+	fi
+	# Close FD 9 before reloading OpenClash so flock releases cleanly and procd triggers cannot deadlock.
+	exec 9>&-
+	if [ "$need_oc_reload" = 1 ]; then
 		/etc/init.d/openclash reload "firewall" >/dev/null 2>&1 || true
 		logger -t sr7410-feature-guard "Reloaded OpenClash (oc_changed=$oc_changed fw_changed=$changed)"
 	fi
@@ -152,7 +190,7 @@ apply_guard() {
 
 start_service() {
 	apply_guard
-	( /bin/ubus call luci getFeatures >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+	( /bin/ubus call luci getFeatures >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 9>&- &
 }
 reload_service() { apply_guard; }
 service_triggers() { procd_add_reload_trigger sqm qos eqos mwan3 openclash network firewall; }

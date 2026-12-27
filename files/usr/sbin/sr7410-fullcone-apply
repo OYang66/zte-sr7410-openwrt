@@ -180,8 +180,43 @@ validate_wan_zone() {
     [ "$zone_count" = 1 ] && [ "$zone_restricted" = 0 ]
 }
 
+resolve_wan_interface() {
+    local data net nets="" found="" count=0
+    data="$(ubus call network.interface.wan status 2>/dev/null)"
+    if [ "$(printf '%s' "$data" | jsonfilter -e '@.up' 2>/dev/null)" = true ] &&
+        [ -n "$(printf '%s' "$data" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" ]; then
+        printf 'wan\n'
+        return 0
+    fi
+    collect_wan_zone_networks() {
+        local name
+        config_get name "$1" name
+        [ "$name" = wan ] || return 0
+        config_get nets "$1" network
+    }
+    config_load firewall >/dev/null 2>&1 || { printf 'wan\n'; return 0; }
+    config_foreach collect_wan_zone_networks zone
+    for net in $nets; do
+        [ "$net" = wan ] && continue
+        data="$(ubus call "network.interface.$net" status 2>/dev/null)"
+        [ "$(printf '%s' "$data" | jsonfilter -e '@.up' 2>/dev/null)" = true ] || continue
+        [ -n "$(printf '%s' "$data" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" ] || continue
+        if [ "$(uci -q get "network.$net.defaultroute")" = 0 ] &&
+            [ -z "$(printf '%s' "$data" | jsonfilter -e '@.route[@.target="0.0.0.0" && @.mask=0]' 2>/dev/null)" ]; then
+            continue
+        fi
+        found="$net"
+        count=$((count + 1))
+    done
+    if [ "$count" -ge 1 ]; then
+        printf '%s\n' "$found"
+    else
+        printf 'wan\n'
+    fi
+}
+
 apply_rules() {
-    local wan dev file="$RUN/candidate.nft"
+    local wan_iface wan dev file="$RUN/candidate.nft"
     if ! requested; then
         remove_rules || { record error '无法清理旧 Fullcone 规则。'; return 1; }
         record standard ''
@@ -191,7 +226,8 @@ apply_rules() {
         fallback pending '标准 WAN NAT 尚未准备好，等待防火墙/WAN 事件重试。'
         return 1
     }
-    wan="$(ubus call network.interface.wan status 2>/dev/null)"
+    wan_iface="$(resolve_wan_interface)"
+    wan="$(ubus call "network.interface.$wan_iface" status 2>/dev/null)"
     dev="$(printf '%s' "$wan" | jsonfilter -e '@.l3_device' 2>/dev/null)"
     [ "$(printf '%s' "$wan" | jsonfilter -e '@.up' 2>/dev/null)" = true ] &&
         [ -n "$(printf '%s' "$wan" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)" ] || {

@@ -70,19 +70,18 @@ repair_dns() {
 					;;
 			esac
 		done
-	fi
-
-	if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ]; then
-		uci -q set dhcp.@dnsmasq[0].noresolv='0'
-		changed=1
-	fi
-	if [ -z "$(uci -q get dhcp.@dnsmasq[0].resolvfile)" ]; then
-		uci -q set "dhcp.@dnsmasq[0].resolvfile=$resolvfile"
-		changed=1
-	fi
-	if [ "$(uci -q get dhcp.@dnsmasq[0].cachesize)" = "0" ]; then
-		uci -q set "dhcp.@dnsmasq[0].cachesize=$cachesize"
-		changed=1
+		if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ]; then
+			uci -q set dhcp.@dnsmasq[0].noresolv='0'
+			changed=1
+		fi
+		if [ -z "$(uci -q get dhcp.@dnsmasq[0].resolvfile)" ]; then
+			uci -q set "dhcp.@dnsmasq[0].resolvfile=$resolvfile"
+			changed=1
+		fi
+		if [ "$(uci -q get dhcp.@dnsmasq[0].cachesize)" = "0" ]; then
+			uci -q set "dhcp.@dnsmasq[0].cachesize=$cachesize"
+			changed=1
+		fi
 	fi
 
 	if [ "$changed" = 1 ]; then

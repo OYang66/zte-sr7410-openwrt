@@ -124,4 +124,4 @@ print(json.dumps(manifest))
 PY
 printf 'ROOT_BUILD_OK\n' >"$WORK/complete"
 chmod 0755 "$WORK"
-chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R29.bin,complete}
+chmod 0644 "$WORK"/{root-build.json,root-files.json,B-root-V5R30.bin,complete}

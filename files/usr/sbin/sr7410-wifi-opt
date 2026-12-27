@@ -71,13 +71,24 @@ find_ap_iface_for_band() {
 			if (want == "5g" && x.freq >= 4900) { print(x.name); exit(0); }
 			if (want == "2g" && x.freq > 0 && x.freq < 3000) { print(x.name); exit(0); }
 		}
-		// Fallback by phy0/phy1 naming
-		for (let x in ifaces) {
-			if (x.type != "AP") continue;
-			if (want == "5g" && index(x.name, "phy0") === 0) { print(x.name); exit(0); }
-			if (want == "2g" && index(x.name, "phy1") === 0) { print(x.name); exit(0); }
-		}
 	' "$target_band" 2>/dev/null || true
+}
+
+phy_has_sta() {
+	local ap_if="$1"
+	[ -n "$ap_if" ] || return 1
+	local phy="${ap_if%%-*}"
+	case "$phy" in
+		phy[0-9]*)
+			iw dev 2>/dev/null | awk -v target="$phy" '
+				$1 == "phy#" { p = "phy" $2; next }
+				$1 ~ /^phy#[0-9]+$/ { p = "phy" substr($1, 5); next }
+				p == target && $1 == "type" && ($2 == "managed" || $2 == "STA") { found = 1 }
+				END { exit !found }
+			'
+			;;
+		*) return 1 ;;
+	esac
 }
 
 collect_and_score() {
@@ -102,8 +113,20 @@ collect_and_score() {
 	if [ "$do_scan" = "1" ]; then
 		if5="$(find_ap_iface_for_band 5g)"
 		if2="$(find_ap_iface_for_band 2g)"
-		[ -n "$if5" ] && { iw dev "$if5" scan ap-force > "$scan5_file" 2>&1 || true; }
-		[ -n "$if2" ] && { iw dev "$if2" scan ap-force > "$scan2_file" 2>&1 || true; }
+		if [ -n "$if5" ]; then
+			if phy_has_sta "$if5"; then
+				printf 'command failed: STA+AP coexistence active (skipped disruptive ap-force scan)\n' > "$scan5_file"
+			else
+				iw dev "$if5" scan ap-force > "$scan5_file" 2>&1 || true
+			fi
+		fi
+		if [ -n "$if2" ]; then
+			if phy_has_sta "$if2"; then
+				printf 'command failed: STA+AP coexistence active (skipped disruptive ap-force scan)\n' > "$scan2_file"
+			else
+				iw dev "$if2" scan ap-force > "$scan2_file" 2>&1 || true
+			fi
+		fi
 	fi
 
 	ucode -e '
@@ -254,8 +277,8 @@ collect_and_score() {
 			if (curi) push(ifs, curi);
 			for (let x in ifs) {
 				if (x.type != "AP") continue;
-				if (!if5 && (x.freq >= 4900 || index(x.name, "phy0") === 0)) if5 = x.name;
-				if (!if2 && ((x.freq > 0 && x.freq < 3000) || index(x.name, "phy1") === 0)) if2 = x.name;
+				if (!if5 && x.freq >= 4900) if5 = x.name;
+				if (!if2 && x.freq > 0 && x.freq < 3000) if2 = x.name;
 			}
 		}
 		let cfg = {
@@ -625,6 +648,8 @@ cmd_config() {
 	if [ -f "$CRON_FILE" ]; then
 		grep -v "$CRON_TAG" "$CRON_FILE" > "$tmpc" 2>/dev/null || true
 	fi
+	auto_hr="${auto_hr#"${auto_hr%%[!0]*}"}"
+	auto_hr="${auto_hr:-0}"
 	if [ "$auto_en" = "1" ]; then
 		printf '15 %d * * * /usr/sbin/sr7410-wifi-opt auto-run >/dev/null 2>&1 %s\n' "$auto_hr" "$CRON_TAG" >> "$tmpc"
 	fi
@@ -632,10 +657,10 @@ cmd_config() {
 		mv -f "$tmpc" "$CRON_FILE"
 		chmod 0600 "$CRON_FILE"
 		/etc/init.d/cron enable >/dev/null 2>&1 || true
-		/etc/init.d/cron restart >/dev/null 2>&1 || true
+		/etc/init.d/cron reload >/dev/null 2>&1 || true
 	else
 		rm -f "$tmpc" "$CRON_FILE"
-		/etc/init.d/cron restart >/dev/null 2>&1 || true
+		/etc/init.d/cron reload >/dev/null 2>&1 || true
 	fi
 
 	collect_and_score 0
@@ -654,10 +679,18 @@ cmd_optimize() {
 		local now prev
 		now="$(date +%s 2>/dev/null || echo 0)"
 		prev="$(cat "$AUTO_STAMP" 2>/dev/null || echo 0)"
-		if [ "$now" -gt 0 ] && [ "$((now - prev))" -lt 14400 ]; then
+		case "$now" in ''|*[!0-9]*) now=0 ;; esac
+		case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+		if [ "$now" -gt 0 ] && [ "$prev" -gt 0 ] && [ "$((now - prev))" -lt 14400 ]; then
 			printf '{"ok":true,"skipped":true,"message":"距离上次自动优化不足 4 小时，已跳过防频繁切换"}\n'
 			return 0
 		fi
+	fi
+
+	# Protect unrelated uncommitted wireless edits before modifying UCI
+	if [ -n "$(uci -q changes wireless 2>/dev/null || true)" ]; then
+		printf '{"ok":false,"error":"检测到未提交的无线配置变更，已取消自动修改以避免覆盖"}\n'
+		return 1
 	fi
 
 	local eff_mode="$mode_5g"
@@ -712,15 +745,23 @@ cmd_optimize() {
 	# --- Apply 2.4 GHz ---
 	if [ "$band" = "all" ] || [ "$band" = "2g" ]; then
 		if [ "$sh2" = "true" ] && [ "$rec2" != "$cur2" ]; then
-			uci -q set "wireless.${sec2}.channel=$rec2"
-			uci -q set "wireless.${sec2}.channels=1 6 11"
-			uci -q set "wireless.${sec2}.htmode=EHT20"
-			uci -q set "wireless.${sec2}.legacy_rates=1"
-			[ "$mesh_en" = "1" ] && [ "$rec2" != "auto" ] && uci -q set "zte_mesh.main.wifi_24g_channel=$rec2"
-			changed=1
 			if [ "$csa_pref" = "1" ] && [ -n "$if2" ] && [ "$rec2" != "auto" ] && try_csa_switch "$if2" "$rec2" "2g" "EHT20"; then
+				uci -q set "wireless.${sec2}.channel=$rec2"
+				uci -q set "wireless.${sec2}.channels=1 6 11"
+				uci -q set "wireless.${sec2}.htmode=EHT20"
+				uci -q set "wireless.${sec2}.legacy_rates=1"
+				[ "$mesh_en" = "1" ] && [ "$rec2" != "auto" ] && uci -q set "zte_mesh.main.wifi_24g_channel=$rec2"
+				changed=1
 				act2="csa:${cur2}->${rec2}"
+			elif [ "$auto_mode" = "1" ] && phy_has_sta "$if2"; then
+				act2="skipped_sta_ap"
 			else
+				uci -q set "wireless.${sec2}.channel=$rec2"
+				uci -q set "wireless.${sec2}.channels=1 6 11"
+				uci -q set "wireless.${sec2}.htmode=EHT20"
+				uci -q set "wireless.${sec2}.legacy_rates=1"
+				[ "$mesh_en" = "1" ] && [ "$rec2" != "auto" ] && uci -q set "zte_mesh.main.wifi_24g_channel=$rec2"
+				changed=1
 				need_reload_2=1
 				act2="reload:${cur2}->${rec2}"
 			fi
@@ -730,21 +771,29 @@ cmd_optimize() {
 	# --- Apply 5 GHz ---
 	if [ "$band" = "all" ] || [ "$band" = "5g" ]; then
 		if [ "$sh5" = "true" ] && { [ "$rec5" != "$cur5" ] || [ "$ht5_rec" != "$ht5_cur" ]; }; then
-			uci -q set "wireless.${sec5}.channel=$rec5"
-			uci -q set "wireless.${sec5}.htmode=$ht5_rec"
-			if [ "$ht5_rec" = "EHT80" ] && [ "$rec5" != "auto" ] && [ "$rec5" -ge 149 ] 2>/dev/null; then
-				uci -q set "wireless.${sec5}.channels=149 153 157 161"
-				uci -q delete "wireless.${sec5}.txpower" 2>/dev/null || true
-			elif [ "$ht5_rec" = "EHT160" ]; then
-				uci -q set "wireless.${sec5}.channels=36 40 44 48"
-				uci -q set "wireless.${sec5}.punct_acs_threshold=75"
-			fi
-			[ "$mesh_en" = "1" ] && [ "$rec5" != "auto" ] && uci -q set "zte_mesh.main.wifi_5g_channel=$rec5"
-			changed=1
 			# Use zero-drop CSA only when staying in the same non-DFS 80MHz high band
 			if [ "$csa_pref" = "1" ] && [ -n "$if5" ] && [ "$ht5_rec" = "$ht5_cur" ] && [ "$ht5_rec" = "EHT80" ] && [ "$cur5" -ge 149 ] 2>/dev/null && [ "$rec5" -ge 149 ] 2>/dev/null && try_csa_switch "$if5" "$rec5" "5g" "$ht5_rec"; then
+				uci -q set "wireless.${sec5}.channel=$rec5"
+				uci -q set "wireless.${sec5}.htmode=$ht5_rec"
+				uci -q set "wireless.${sec5}.channels=149 153 157 161"
+				[ "$mesh_en" = "1" ] && [ "$rec5" != "auto" ] && uci -q set "zte_mesh.main.wifi_5g_channel=$rec5"
+				changed=1
 				act5="csa:${cur5}->${rec5}"
+			elif [ "$auto_mode" = "1" ] && phy_has_sta "$if5"; then
+				act5="skipped_sta_ap"
 			else
+				uci -q set "wireless.${sec5}.channel=$rec5"
+				uci -q set "wireless.${sec5}.htmode=$ht5_rec"
+				if [ "$ht5_rec" = "EHT80" ] && [ "$rec5" != "auto" ] && [ "$rec5" -ge 149 ] 2>/dev/null; then
+					uci -q set "wireless.${sec5}.channels=149 153 157 161"
+				elif [ "$ht5_rec" = "EHT160" ]; then
+					uci -q set "wireless.${sec5}.channels=36 40 44 48"
+					if [ -z "$(uci -q get "wireless.${sec5}.punct_acs_threshold" 2>/dev/null || true)" ]; then
+						uci -q set "wireless.${sec5}.punct_acs_threshold=75"
+					fi
+				fi
+				[ "$mesh_en" = "1" ] && [ "$rec5" != "auto" ] && uci -q set "zte_mesh.main.wifi_5g_channel=$rec5"
+				changed=1
 				need_reload_5=1
 				act5="reload:${cur5}(${ht5_cur})->${rec5}(${ht5_rec})"
 			fi
@@ -783,11 +832,15 @@ cmd_optimize() {
 			timestamp: time()
 		};
 		let msg = [];
-		if (res.action_2g != "unchanged") {
+		if (res.action_2g == "skipped_sta_ap") {
+			push(msg, "2.4G 处于 STA+AP 共存态，已跳过自动重载以防中断上联");
+		} else if (res.action_2g != "unchanged") {
 			let csa = index(res.action_2g, "csa:") === 0;
 			push(msg, "2.4G " + (csa ? "已无感切信道 " : "正在重载切信道 ") + replace(res.action_2g, /^(csa|reload):/, ""));
 		}
-		if (res.action_5g != "unchanged") {
+		if (res.action_5g == "skipped_sta_ap") {
+			push(msg, "5G 处于 STA+AP 共存态，已跳过自动重载以防中断上联");
+		} else if (res.action_5g != "unchanged") {
 			let csa = index(res.action_5g, "csa:") === 0;
 			push(msg, "5G " + (csa ? "已无感切信道 " : "正在重载切信道 ") + replace(res.action_5g, /^(csa|reload):/, ""));
 		}
