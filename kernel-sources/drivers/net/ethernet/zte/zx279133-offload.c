@@ -155,6 +155,8 @@ struct zx279133_flow_offload {
 	u32 ddr_entries;
 	u16 fast_full_zcam_used;
 	atomic64_t tc_replace_calls, tc_replace_ok, tc_replace_reject;
+	atomic64_t tc_reject_eopnotsupp, tc_reject_eagain, tc_reject_enetdown;
+	atomic64_t hw_clear_failures;
 	atomic64_t tc_destroy_calls, tc_stats_calls;
 	int last_replace_errno;
 };
@@ -1348,11 +1350,23 @@ static int zx279133_flow_destroy(struct zx279133_flow_offload *offload,
 	struct zx279133_flow_entry *entry;
 	int ret;
 
+	mutex_lock(&offload->eth->datapath_lock);
 	mutex_lock(&offload->lock);
+	if (!READ_ONCE(offload->eth->hardware_prepared)) {
+		ret = -ENETDOWN;
+		goto out_unlock;
+	}
 	entry = xa_load(&offload->flows, f->cookie);
-	ret = entry ? zx279133_flow_entry_remove(offload, entry, f->cookie) :
-		      -ENOENT;
+	if (entry) {
+		ret = zx279133_flow_entry_remove(offload, entry, f->cookie);
+		if (ret)
+			atomic64_inc(&offload->hw_clear_failures);
+	} else {
+		ret = -ENOENT;
+	}
+out_unlock:
 	mutex_unlock(&offload->lock);
+	mutex_unlock(&offload->eth->datapath_lock);
 	return ret;
 }
 
@@ -1369,13 +1383,20 @@ static void zx279133_flow_entries_clear_block(struct zx279133_flow_offload *offl
 	struct zx279133_flow_entry *entry;
 	unsigned long index;
 
+	mutex_lock(&offload->eth->datapath_lock);
 	mutex_lock(&offload->lock);
+	if (!READ_ONCE(offload->eth->hardware_prepared))
+		goto out_unlock;
 	xa_for_each(&offload->flows, index, entry)
 		if (entry->fblock == fblock &&
-		    zx279133_flow_entry_remove(offload, entry, index))
+		    zx279133_flow_entry_remove(offload, entry, index)) {
+			atomic64_inc(&offload->hw_clear_failures);
 			dev_warn(offload->eth->dev,
 				 "failed to clear hardware flow %lu\n", index);
+		}
+out_unlock:
 	mutex_unlock(&offload->lock);
+	mutex_unlock(&offload->eth->datapath_lock);
 }
 
 /*
@@ -1405,7 +1426,12 @@ static int zx279133_flow_stats(struct zx279133_flow_offload *offload,
 	u64 packets, bytes;
 	int ret;
 
+	mutex_lock(&offload->eth->datapath_lock);
 	mutex_lock(&offload->lock);
+	if (!READ_ONCE(offload->eth->hardware_prepared)) {
+		ret = -ENETDOWN;
+		goto out_unlock;
+	}
 	entry = xa_load(&offload->flows, f->cookie);
 	if (!entry || entry->refused) {
 		ret = -ENOENT;
@@ -1441,6 +1467,7 @@ static int zx279133_flow_stats(struct zx279133_flow_offload *offload,
 
 out_unlock:
 	mutex_unlock(&offload->lock);
+	mutex_unlock(&offload->eth->datapath_lock);
 	return ret;
 }
 
@@ -1455,10 +1482,17 @@ static int zx279133_flow_command(struct zx279133_flow_offload *offload,
 		atomic64_inc(&offload->tc_replace_calls);
 		ret = zx279133_flow_replace(offload, block, f);
 		WRITE_ONCE(offload->last_replace_errno, ret);
-		if (ret)
+		if (ret) {
 			atomic64_inc(&offload->tc_replace_reject);
-		else
+			if (ret == -EOPNOTSUPP)
+				atomic64_inc(&offload->tc_reject_eopnotsupp);
+			else if (ret == -EAGAIN)
+				atomic64_inc(&offload->tc_reject_eagain);
+			else if (ret == -ENETDOWN)
+				atomic64_inc(&offload->tc_reject_enetdown);
+		} else {
 			atomic64_inc(&offload->tc_replace_ok);
+		}
 		return ret;
 	}
 	case FLOW_CLS_DESTROY:
@@ -1498,32 +1532,48 @@ zx279133_flow_entries_clear(struct zx279133_flow_offload *offload,
 
 	mutex_lock(&offload->lock);
 	xa_for_each(&offload->flows, index, entry) {
+		if (clear_hardware) {
+			/* Keep failed HW entries and their slot/WANID/host state
+			 * pinned so new flows cannot collide with live HW rules.
+			 */
+			if (zx279133_flow_entry_remove(offload, entry, index)) {
+				atomic64_inc(&offload->hw_clear_failures);
+				dev_warn(offload->eth->dev,
+					 "failed to clear hardware flow %lu; keeping slot pinned\n",
+					 index);
+			}
+			continue;
+		}
 		if (entry->refused) {
 			zx279133_flow_entry_unindex(offload, entry);
 			kfree(entry);
 			continue;
 		}
-		if (clear_hardware &&
-		    zx279133_flow_entry_hw_clear(offload, entry))
-			dev_warn(offload->eth->dev,
-				 "failed to clear hardware flow %lu\n", index);
 		zx279133_wanid_put(offload->eth, entry->wanid, entry->snat);
 		rhashtable_remove_fast(&offload->key_flows, &entry->key_node,
 				       zx279133_flow_key_ht_params);
 		zx279133_flow_entry_unindex(offload, entry);
 		kfree(entry);
 	}
-	list_for_each_entry_safe(host, next, &offload->hosts, node)
-		zx279133_host_free(offload, host, clear_hardware);
-	xa_destroy(&offload->flows);
-	xa_init(&offload->flows);
-	bitmap_zero(offload->zcam_used, ZX279133_ZCAM_SLOTS);
-	bitmap_zero(offload->ddr_used, ZX279133_DDR_BUCKETS);
-	bitmap_zero(offload->ikey_used, ZX279133_FAST_IKEY_DEPTH);
-	bitmap_zero(offload->age_used, ZX279133_FAST_AGE_DEPTH);
-	bitmap_zero(offload->stat_used, ZX279133_FAST_STAT_DEPTH);
-	offload->fast_full_zcam_used = 0;
-	offload->ddr_entries = 0;
+	if (!clear_hardware) {
+		/*
+		 * Never zero zcam_used during clear_hardware resets: active WOE
+		 * STA entries (SDT 0x6e/0x6b) share zcam_used and are not part
+		 * of offload->flows. clear_hardware already released each
+		 * removed flow's own slots via zx279133_flow_entry_remove().
+		 */
+		list_for_each_entry_safe(host, next, &offload->hosts, node)
+			zx279133_host_free(offload, host, false);
+		xa_destroy(&offload->flows);
+		xa_init(&offload->flows);
+		bitmap_zero(offload->zcam_used, ZX279133_ZCAM_SLOTS);
+		bitmap_zero(offload->ddr_used, ZX279133_DDR_BUCKETS);
+		bitmap_zero(offload->ikey_used, ZX279133_FAST_IKEY_DEPTH);
+		bitmap_zero(offload->age_used, ZX279133_FAST_AGE_DEPTH);
+		bitmap_zero(offload->stat_used, ZX279133_FAST_STAT_DEPTH);
+		offload->fast_full_zcam_used = 0;
+		offload->ddr_entries = 0;
+	}
 	mutex_unlock(&offload->lock);
 }
 
@@ -1879,18 +1929,25 @@ unsigned int zx279133_offload_flush_ppu(struct zx279133_eth *eth, u16 ppu_port)
 	if (!offload)
 		return 0;
 
+	mutex_lock(&offload->eth->datapath_lock);
 	mutex_lock(&offload->lock);
+	if (!READ_ONCE(offload->eth->hardware_prepared))
+		goto out_unlock;
 	xa_for_each(&offload->flows, index, entry) {
 		if (entry->egress_ppu != ppu_port)
 			continue;
-		if (!zx279133_flow_entry_remove(offload, entry, index))
+		if (!zx279133_flow_entry_remove(offload, entry, index)) {
 			flushed++;
-		else
+		} else {
+			atomic64_inc(&offload->hw_clear_failures);
 			dev_warn(offload->eth->dev,
 				 "failed to flush hardware flow %lu (ppu=0x%x)\n",
 				 index, ppu_port);
+		}
 	}
+out_unlock:
 	mutex_unlock(&offload->lock);
+	mutex_unlock(&offload->eth->datapath_lock);
 	return flushed;
 }
 
@@ -1975,13 +2032,18 @@ static int zx279133_flows_show(struct seq_file *s, void *unused)
 	unsigned long index;
 	u64 packets, bytes;
 
-	seq_printf(s, "R2079 tc replace %lld ok %lld reject %lld last_errno %d destroy %lld stats %lld\n",
+	seq_printf(s, "R2079 tc replace %lld ok %lld reject %lld last_errno %d destroy %lld stats %lld reject_eopnotsupp %lld reject_eagain %lld reject_enetdown %lld hw_clear_fail %lld\n",
 		   atomic64_read(&offload->tc_replace_calls),
 		   atomic64_read(&offload->tc_replace_ok),
 		   atomic64_read(&offload->tc_replace_reject),
 		   READ_ONCE(offload->last_replace_errno),
 		   atomic64_read(&offload->tc_destroy_calls),
-		   atomic64_read(&offload->tc_stats_calls));
+		   atomic64_read(&offload->tc_stats_calls),
+		   atomic64_read(&offload->tc_reject_eopnotsupp),
+		   atomic64_read(&offload->tc_reject_eagain),
+		   atomic64_read(&offload->tc_reject_enetdown),
+		   atomic64_read(&offload->hw_clear_failures));
+	mutex_lock(&offload->eth->datapath_lock);
 	mutex_lock(&offload->lock);
 	xa_for_each(&offload->flows, index, entry) {
 		if (entry->refused) {
@@ -1999,6 +2061,7 @@ static int zx279133_flows_show(struct seq_file *s, void *unused)
 			seq_printf(s, " zcam %u/%u/%u", entry->zblock,
 				   entry->zcell, entry->zaddr);
 		if (entry->has_stat &&
+		    READ_ONCE(offload->eth->hardware_prepared) &&
 		    !zx279133_fast_stats_read(offload->eth, entry->stat,
 					      &packets, &bytes))
 			seq_printf(s, " stat %u packets %llu bytes %llu",
@@ -2012,6 +2075,7 @@ static int zx279133_flows_show(struct seq_file *s, void *unused)
 			   host->mac, host->port, host->zblock, host->zcell,
 			   host->zaddr, host->users);
 	mutex_unlock(&offload->lock);
+	mutex_unlock(&offload->eth->datapath_lock);
 
 	return 0;
 }
