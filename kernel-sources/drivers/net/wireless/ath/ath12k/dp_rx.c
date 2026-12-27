@@ -3333,6 +3333,7 @@ u32 ath12k_dp_rx_woe_recycle_paddrs(struct ath12k_base *ab,
 	enum hal_rx_buf_return_buf_manager mgr = ab->hw_params->hal_params->rx_buf_rbm;
 	struct hal_srng *srng;
 	u32 i, recycled = 0;
+	const u32 bkt_mask = HASH_SIZE(dp->woe_rx_paddr_ht) - 1;
 
 	if (unlikely(!paddrs || !count))
 		return 0;
@@ -3357,6 +3358,27 @@ u32 ath12k_dp_rx_woe_recycle_paddrs(struct ath12k_base *ab,
 				found = d;
 				atomic64_inc(&dp->woe_rls_exact);
 				break;
+			}
+		}
+		if (unlikely(!found)) {
+			u32 b;
+
+			/* ZX279133 WOE RLS returns payload DMA addr (base + RX TLV offset),
+			 * not always base; constrain offset match strictly to woe_in_hw buffers.
+			 */
+			for (b = 0; b < 2 && !found; b++) {
+				u32 nb = (bkt - b) & bkt_mask;
+
+				hlist_for_each_entry(d, &dp->woe_rx_paddr_ht[nb], woe_paddr_node) {
+					u32 base = lower_32_bits(d->woe_paddr);
+
+					if (d->skb && d->woe_in_hw &&
+					    p >= base && (p - base) < 512U) {
+						found = d;
+						atomic64_inc(&dp->woe_rls_offset);
+						break;
+					}
+				}
 			}
 		}
 		if (unlikely(!found)) {
