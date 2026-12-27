@@ -674,14 +674,16 @@ const methods = {
 	getBuiltinEthernetPorts: {
 		call: function() {
 			const ubus = connect();
-			const sysboard = ubus.call('system', 'board');
-			let ports = [];
-
-			if (
+			const sysboard = ubus ? ubus.call('system', 'board') : null;
+			const stat = (
 				(type(sysboard) !== 'object') ||
 				match(sysboard.release.target, /^(armsr|bcm27xx|mvebu|rockchip|sifiveu|sunxi|x86)/)
-			) {
-				const stat = ubus.call('network.device', 'status') || {};
+			) ? (ubus ? (ubus.call('network.device', 'status') || {}) : {}) : null;
+			if (ubus)
+				ubus.disconnect();
+			let ports = [];
+
+			if (stat !== null) {
 				map(keys(stat), (ifname) => {
 					if (
 						ifname &&
@@ -693,8 +695,13 @@ const methods = {
 						push(ports, { role: 'unknown', device: ifname });
 				});
 			} else {
-				const fd = open('/etc/board.json', 'r');
-				const board = fd ? json(fd) : {};
+				const raw = readfile('/etc/board.json');
+				let board = {};
+				if (raw) {
+					try {
+						board = json(raw) || {};
+					} catch (e) {}
+				}
 				if (type(board?.sr7410?.physical_ports) == "array" && length(board.sr7410.physical_ports) > 0) return { result: board.sr7410.physical_ports };
 				for (let k in [ 'lan', 'wan' ]) {
 					if (!board?.network?.[k])
