@@ -29,6 +29,12 @@ rom_sync_fingerprint() {
 		"$SYSROOT/rom/etc/sr7410-version" \
 		"$SYSROOT/rom/usr/sbin/sr7410-ota" \
 		"$SYSROOT/rom/usr/sbin/sr7410-webflash" \
+		"$SYSROOT/rom/etc/init.d/rpcd" \
+		"$SYSROOT/rom/etc/init.d/sr7410-rpcd-assets" \
+		"$SYSROOT/rom/usr/libexec/sr7410-rpcd-sync" \
+		"$SYSROOT/rom/usr/share/rpcd/ucode/luci" \
+		"$SYSROOT/rom/usr/share/ucode/luci/sr7410_conntrack.uc" \
+		"$SYSROOT/rom/www/luci-static/resources/view/status/connections.js" \
 		"$SYSROOT/rom/lib/upgrade/platform.sh" \
 		2>/dev/null | sha256sum | awk '{print $1}'
 }
@@ -56,6 +62,9 @@ start() {
 	fi
 
 	for rel in \
+		etc/init.d/rpcd \
+		etc/init.d/sr7410-rpcd-assets \
+		usr/libexec/sr7410-rpcd-sync \
 		usr/sbin/sr7410-ota \
 		usr/sbin/sr7410-webflash \
 		usr/sbin/sr7410-switch-stock \
@@ -81,6 +90,9 @@ start() {
 	done
 
 	for rel in \
+		usr/share/ucode/luci/sr7410_conntrack.uc \
+		usr/share/rpcd/ucode/luci \
+		www/luci-static/resources/view/status/connections.js \
 		etc/sr7410-version \
 		etc/sr7410-feature-kernel.json \
 		etc/sysctl.d/99-sr7410-opt.conf \

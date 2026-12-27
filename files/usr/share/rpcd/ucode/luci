@@ -6,7 +6,8 @@
 import { stdin, access, dirname, basename, open, popen, glob, lsdir, readfile, writefile, stat, readlink, realpath, error } from 'fs';
 import { cursor } from 'uci';
 
-import { init_list, init_index, init_enabled, init_action, conntrack_list, process_list } from 'luci.sys';
+import { init_list, init_index, init_enabled, init_action, process_list } from 'luci.sys';
+import { conntrack_snapshot } from 'luci.sr7410_conntrack';
 import { revision, branch } from 'luci.version';
 import { statvfs, uname } from 'luci.core';
 import { connect } from 'ubus';
@@ -648,6 +649,7 @@ const methods = {
 				catch (err) {
 					result = { error: err };
 				}
+				fd.close();
 
 				return result;
 			}
@@ -659,7 +661,7 @@ const methods = {
 
 	getConntrackList: {
 		call: function() {
-			return { result: conntrack_list() };
+			return conntrack_snapshot();
 		}
 	},
 

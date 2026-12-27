@@ -2,7 +2,7 @@
 
 ## 状态
 
-基于 **V5R32 / Kernel `#2261`**，已完成原厂 `V1.0.0.8B4.8000` 的全套适配与 `UBOOT-B-PREFIX-WEB-8B4.bin` 不死 Web U-Boot 构建，并已并入 `final-release/v5r32-public`（产出 `SR7410-WEB-8B4-V5R32.bin` 与新版 `SR7410-SSH-Flasher.exe`）。
+基于 **V5R33 / Kernel `#2261`**，已完成原厂 `V1.0.0.8B4.8000` 的全套适配与 `UBOOT-B-PREFIX-WEB-8B4.bin` 不死 Web U-Boot 构建，并已并入 `final-release/v5r33-public`（产出 `SR7410-WEB-8B4-V5R33.bin` 与 `SR7410-SSH-Flasher.exe`）。
 当前已完成离线二进制、CRC32/SHA-256、SquashFS 双向解包与全部仿真单元测试；未连接实体设备执行 UART、NAND 写入或重启操作，**`8B4` 真实物理机冷启动与按住 Reset 键进入 `192.168.5.1` Web 恢复页面仍待实机首次验收**。
 
 ## 已核实的原厂差异

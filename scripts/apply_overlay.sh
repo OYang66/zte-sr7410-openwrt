@@ -19,6 +19,9 @@ cp -a "$SRC/." "$ROOT/"
 
 # Enforce executable permissions on scripts/init/hotplug/uci-defaults and compiled binaries
 for rel in \
+    etc/init.d/rpcd \
+    etc/init.d/sr7410-rpcd-assets \
+    usr/libexec/sr7410-rpcd-sync \
     usr/sbin/sr7410-cpu \
     usr/sbin/sr7410-woe-lab \
     usr/sbin/sr7410-openclash-guard \
@@ -104,6 +107,11 @@ for rel in \
 do
     [ -f "$ROOT/$rel" ] && chmod 0755 "$ROOT/$rel"
 done
+
+if [ -f "$ROOT/etc/init.d/sr7410-rpcd-assets" ]; then
+    mkdir -p "$ROOT/etc/rc.d"
+    ln -sf "../init.d/sr7410-rpcd-assets" "$ROOT/etc/rc.d/S11sr7410-rpcd-assets"
+fi
 
 # Both start and stop hooks are required for the crash journal.
 if [ -f "$ROOT/etc/init.d/sr7410-cpufreq" ]; then
@@ -256,6 +264,8 @@ for rel in \
     usr/share/rpcd/ucode/sr7410_wifi_adv \
     usr/share/rpcd/acl.d/luci-app-sr7410-wifi-adv.json \
     www/luci-static/resources/view/network/wifi-advanced.js \
+    usr/share/ucode/luci/sr7410_conntrack.uc \
+    www/luci-static/resources/view/status/connections.js \
     usr/share/rpcd/ucode/luci \
     usr/lib/lua/luci/controller/openclash.lua \
     usr/share/ucode/luci/controller/admin/uci.uc \
@@ -294,6 +304,9 @@ find "$ROOT" -type f -perm -0002 -exec chmod go-w {} +
 
 # Verify shell syntax on core scripts
 for rel in \
+    etc/init.d/rpcd \
+    etc/init.d/sr7410-rpcd-assets \
+    usr/libexec/sr7410-rpcd-sync \
     usr/sbin/sr7410-cpu \
     usr/sbin/sr7410-woe-lab \
     usr/sbin/sr7410-openclash-guard \

@@ -2,6 +2,13 @@
 
 本目录包含面向实际源码（而非仅字符串检查）的自动化回归测试套件，涵盖 LuCI UI、RPC、运行时脚本、C 编解码与固件打包校验。
 
+## 实时连接页 / rpcd 新反馈回归
+
+- `test_conntrack_runtime.py`：需 ucode，执行真实有界模块、真实大表文件、缓存/扫描/时间/回复边界、OFFLOAD/IPv6与完整RPC管道关闭；缺ucode时明确跳过，不作为通过。
+- `test_rpcd_assets.py`：原子同步、权限修复、用户凭据/网络保留、S11顺序和rpcd参数/退避。
+- `test_connections_ui.cjs`：10秒轮询、隐藏暂停、单请求锁、失败/空回复释放及256条显示上限。
+- `connections_preview_server.cjs`：真实页面/SVG与本地模拟RPC；不连接路由器。
+
 ## 1. LuCI 前端 UI 回归测试（Node 内置测试框架）
 
 运行全部前端单元测试：

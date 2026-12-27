@@ -33,7 +33,7 @@
 
 ## 第二步：下载最新固件与免拆机刷机工具（GitHub Releases）
 
-前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R32.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
+前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R33.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
 
 ---
 
@@ -170,10 +170,10 @@
 
 ## 8B4 适配状态（2026-12-26）
 
-原厂 `V1.0.0.8B4.8000` 的 Header 在槽内 `0x04020000`（`7B4` 为 `0x03f20000`），并已生成专属 `UBOOT-B-PREFIX-WEB-8B4.bin` 与 `SR7410-WEB-8B4-V5R32.bin`。
+原厂 `V1.0.0.8B4.8000` 的 Header 在槽内 `0x04020000`（`7B4` 为 `0x03f20000`），并已生成专属 `UBOOT-B-PREFIX-WEB-8B4.bin` 与 `SR7410-WEB-8B4-V5R33.bin`。
 新版 `SR7410-SSH-Flasher.exe` 默认勾选 **Dry-Run**，完成离线/仿真校验并内置 `6B3 / 7B4 / 8B4` 全部三套 Web U-Boot 资源，同时实机冷启动与 Reset 恢复页待首次实体 `8B4` 机器测试验证。
 
-- SSH 三件套 / `80 MiB` 整槽镜像 / `SR7410-WEB-8B4-V5R32.bin` 已完成离线 CRC32、AES-FIT/SHA256、SquashFS 双向解包与分区边界验证。
+- SSH 三件套 / `80 MiB` 整槽镜像 / `SR7410-WEB-8B4-V5R33.bin` 已完成离线 CRC32、AES-FIT/SHA256、SquashFS 双向解包与分区边界验证。
 - `sr7410_flash_b` 与 `sr7410-webflash` 统一校验 `[0x0e0000..0x100000)` Web 恢复标记，严禁借用 `6B3/7B4` 前缀并继续拒绝原厂 `8B4` 前缀。
 - A 槽保持只读；只有地址字段一致、原厂 A 头有效、B 前缀匹配、坏块为零、上传空间充足时才允许继续。
 - 新构建脚本先验证 ARM64 native，编译失败即停止；EXE 通过 `.spec` 打包已匹配的资源。

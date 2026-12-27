@@ -1,6 +1,17 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R32 / Kernel #2261）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R33 / Kernel #2261）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2261`（统一重建 ABI + 开启 `IPV6_MULTIPLE_TABLES` / `IPV6_SUBTREES`）+ RootFS `V5R32`（全适配 `6B3 / 7B4 / 8B4`）**。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2261`（统一重建 ABI + 开启 `IPV6_MULTIPLE_TABLES` / `IPV6_SUBTREES`）+ RootFS `V5R33`（全适配 `6B3 / 7B4 / 8B4`）**。
+
+---
+
+## V5R33 / Kernel #2261 高并发实时连接页 `rpcd` 停服修复与同步加固（2026-12-27）
+
+- **🩹 修复 P2P 万级连接下打开 LuCI「实时连接」页触发 `rpcd` crash loop 停服**：
+  - 针对 [issue #17 新反馈](https://github.com/OYang66/zte-sr7410-openwrt/issues/17#issuecomment-8100307452)，新增有界连接表采样模块 [sr7410_conntrack.uc](../files/usr/share/ucode/luci/sr7410_conntrack.uc)：单次最多返回 `256` 条、扫描上限 `2048` 行、单次处理时间预算 `200 ms`、条目 JSON 预算 `96 KiB`、`10s` 内共享缓存、读取异常清空结果并关闭句柄，且不再回退执行无界 `conntrack -L` 全量 dump（完整说明见 [RPCD-CONNTRACK-FIX.md](RPCD-CONNTRACK-FIX.md)）；
+  - 更新 [connections.js](../files/www/luci-static/resources/view/status/connections.js) 将轮询由 `3s` 放宽至 `10s`，隐藏标签页自动暂停，增加 `try/finally` 单请求互斥锁并显示全表追踪总数与采样提示；
+  - 修复 [luci](../files/usr/share/rpcd/ucode/luci) `getRealtimeStats` 中 `luci-bwc` 管道 `fd.close()` 缺失问题；
+  - [rpcd](../files/etc/init.d/rpcd) 配置 `respawn 3600 10 0` 退避兜底，并新增 [S11sr7410-rpcd-assets](../files/etc/init.d/sr7410-rpcd-assets) / [sr7410-rpcd-sync](../files/usr/libexec/sr7410-rpcd-sync) 与 `S12sr7410-rom-sync` 联动原子刷新受管 RPC/前端文件（保留用户密码、UCI 网络与会话配置）。
+- **📦 升级区分与校验**：内核沿用已统一的 `#2261`（零内核/ABI 变更），版本号升至 **`V5R33`**（`v5r33-2261-full`、`header_serial=38`），已刷 `V5R32` 及更早版本用户可在后台 **系统 → 备份与升级** 直接在线检测到新版。（高并发 P2P 长期实机复测仍待实际设备验收。）
 
 ---
 

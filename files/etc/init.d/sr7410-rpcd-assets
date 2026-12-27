@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Run before S12rpcd even when keep-config / Extroot shadows its old init script.
+START=11
+boot() {
+	if [ -f /rom/usr/libexec/sr7410-rpcd-sync ]; then
+		/bin/sh /rom/usr/libexec/sr7410-rpcd-sync
+	else
+		/usr/libexec/sr7410-rpcd-sync
+	fi
+}
+start() { boot; }

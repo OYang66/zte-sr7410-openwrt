@@ -1,0 +1,26 @@
+#!/bin/sh
+# Refresh only managed RPC/page assets before rpcd loads its ucode plugins.
+# This is essential for keep-config / Extroot upgrades shadowed by old files.
+set -eu
+ROOT="${SR7410_SYSROOT:-}"
+for rel in \
+	usr/libexec/sr7410-rpcd-sync \
+	etc/init.d/rpcd \
+	usr/share/ucode/luci/sr7410_conntrack.uc \
+	usr/share/rpcd/ucode/luci \
+	www/luci-static/resources/view/status/connections.js
+ do
+	[ -f "$ROOT/rom/$rel" ] || continue
+	mode=0644
+	case "$rel" in etc/init.d/*|usr/libexec/*) mode=0755;; esac
+	if cmp -s "$ROOT/rom/$rel" "$ROOT/$rel"; then
+		chmod "$mode" "$ROOT/$rel"
+		continue
+	fi
+	mkdir -p "$(dirname "$ROOT/$rel")"
+	tmp="$(mktemp "$ROOT/$rel.sr7410.XXXXXX")" || exit 1
+	if ! cp "$ROOT/rom/$rel" "$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$ROOT/$rel"; then
+		rm -f "$tmp"
+		exit 1
+	fi
+ done
