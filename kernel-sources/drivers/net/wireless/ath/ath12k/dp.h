@@ -324,6 +324,7 @@ struct ath12k_rx_desc_info {
 	u8 in_use	: 1,
 	   device_id	: 3,
 	   reserved	: 4;
+	u8 woe_in_hw;
 };
 
 struct ath12k_tx_desc_info {

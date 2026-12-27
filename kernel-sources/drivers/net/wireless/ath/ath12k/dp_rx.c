@@ -28,6 +28,7 @@ static inline void ath12k_dp_woe_rx_desc_track(struct ath12k_dp *dp,
 	if (!hlist_unhashed(&desc->woe_paddr_node))
 		hlist_del_init(&desc->woe_paddr_node);
 	desc->woe_paddr = paddr;
+	desc->woe_in_hw = 1;
 	hlist_add_head(&desc->woe_paddr_node,
 		       &dp->woe_rx_paddr_ht[ath12k_dp_woe_paddr_bkt(lower_32_bits(paddr))]);
 	spin_unlock_bh(&dp->woe_rx_paddr_lock);
@@ -40,6 +41,7 @@ static inline void ath12k_dp_woe_rx_desc_untrack(struct ath12k_dp *dp,
 	if (!hlist_unhashed(&desc->woe_paddr_node))
 		hlist_del_init(&desc->woe_paddr_node);
 	desc->woe_paddr = 0;
+	desc->woe_in_hw = 0;
 	spin_unlock_bh(&dp->woe_rx_paddr_lock);
 }
 #include "hal_rx.h"
@@ -3277,9 +3279,9 @@ int ath12k_dp_rx_process_woe_desc(struct ath12k_base *ab,
 			 msdu->len + skb_tailroom(msdu),
 			 DMA_FROM_DEVICE);
 
-	ath12k_dp_rx_bufs_replenish(partner_ab,
-				    &partner_ab->dp.rx_refill_buf_ring,
-				    &rx_desc_used_list, 1);
+	ath12k_dp_rx_bufs_replenish_napi(partner_ab,
+					 &partner_ab->dp.rx_refill_buf_ring,
+					 &rx_desc_used_list, 1, napi);
 
 	ab->device_stats.reo_rx[0][ab->device_id]++;
 
@@ -3331,7 +3333,6 @@ u32 ath12k_dp_rx_woe_recycle_paddrs(struct ath12k_base *ab,
 	enum hal_rx_buf_return_buf_manager mgr = ab->hw_params->hal_params->rx_buf_rbm;
 	struct hal_srng *srng;
 	u32 i, recycled = 0;
-	const u32 bkt_mask = HASH_SIZE(dp->woe_rx_paddr_ht) - 1;
 
 	if (unlikely(!paddrs || !count))
 		return 0;
@@ -3351,24 +3352,11 @@ u32 ath12k_dp_rx_woe_recycle_paddrs(struct ath12k_base *ab,
 		dma_addr_t paddr;
 
 		hlist_for_each_entry(d, &dp->woe_rx_paddr_ht[bkt], woe_paddr_node) {
-			if (lower_32_bits(d->woe_paddr) == p && d->skb) {
+			if (lower_32_bits(d->woe_paddr) == p && d->skb &&
+			    d->woe_in_hw) {
 				found = d;
 				atomic64_inc(&dp->woe_rls_exact);
 				break;
-			}
-		}
-		if (unlikely(!found)) {
-			u32 b;
-			for (b = 0; b < 2 && !found; b++) {
-				u32 nb = (bkt - b) & bkt_mask;
-				hlist_for_each_entry(d, &dp->woe_rx_paddr_ht[nb], woe_paddr_node) {
-					u32 base = lower_32_bits(d->woe_paddr);
-					if (d->skb && p >= base && (p - base) < 512U) {
-						found = d;
-						atomic64_inc(&dp->woe_rls_offset);
-						break;
-					}
-				}
 			}
 		}
 		if (unlikely(!found)) {
@@ -3393,6 +3381,7 @@ u32 ath12k_dp_rx_woe_recycle_paddrs(struct ath12k_base *ab,
 			if (!hlist_unhashed(&found->woe_paddr_node))
 				hlist_del_init(&found->woe_paddr_node);
 			found->woe_paddr = 0;
+			found->woe_in_hw = 0;
 			found->skb = NULL;
 			dma_unmap_single(ab->dev, paddr,
 					 skb->len + skb_tailroom(skb),
