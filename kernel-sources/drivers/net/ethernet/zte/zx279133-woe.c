@@ -28,6 +28,7 @@
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/reboot.h>
+#include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -1446,11 +1447,15 @@ void zx279133_woe_rx_debug_drop(struct zx279133_eth *eth, u16 src_ppu,
 	}
 }
 
-int zx279133_woe_bind_netdev(u8 band_id, struct net_device *ndev,
-			     u16 *out_ppu_port)
+static int zx279133_woe_bind_netdev_internal(u8 band_id,
+					     struct net_device *ndev,
+					     u16 *out_ppu_port, bool force)
 {
 	struct zx279133_woe *woe = READ_ONCE(g_zx279133_woe);
 	struct zx279133_woe_band *b;
+	struct net_device *cur;
+	bool need_flush;
+	u16 flush_ppu;
 
 	if (!woe || !ndev || band_id >= ZX279133_WOE_MAX_BANDS)
 		return -EINVAL;
@@ -1461,6 +1466,19 @@ int zx279133_woe_bind_netdev(u8 band_id, struct net_device *ndev,
 		mutex_unlock(&woe->lock);
 		return -ENODEV;
 	}
+	cur = rcu_access_pointer(b->ndev);
+	if (!force && cur && cur != ndev) {
+		mutex_unlock(&woe->lock);
+		return -EBUSY;
+	}
+	if (!force && cur == ndev) {
+		if (out_ppu_port)
+			*out_ppu_port = b->ppu_port;
+		mutex_unlock(&woe->lock);
+		return 0;
+	}
+	need_flush = force && cur && cur != ndev && b->ppu_port;
+	flush_ppu = b->ppu_port;
 	rcu_assign_pointer(b->ndev, ndev);
 	if (b->active_mode >= ZX279133_WOE_MODE_TX_ONLY)
 		zx279133_woe_se_program_band_locked(woe, b, true);
@@ -1470,13 +1488,33 @@ int zx279133_woe_bind_netdev(u8 band_id, struct net_device *ndev,
 		 band_id, ndev->name, ndev->dev_addr, b->ppu_port,
 		 b->bank_id, b->vdev_id);
 	mutex_unlock(&woe->lock);
+	if (need_flush) {
+		unsigned int flushed;
+
+		if (system_state == SYSTEM_RUNNING)
+			synchronize_rcu();
+		flushed = zx279133_offload_flush_ppu(woe->eth, flush_ppu);
+		if (flushed)
+			dev_info(woe->eth->dev,
+				 "woe band%u force-rebind %s flushed %u hardware flows (ppu=0x%02x)\n",
+				 band_id, ndev->name, flushed, flush_ppu);
+	}
 	return 0;
+}
+
+int zx279133_woe_bind_netdev(u8 band_id, struct net_device *ndev,
+			     u16 *out_ppu_port)
+{
+	return zx279133_woe_bind_netdev_internal(band_id, ndev, out_ppu_port,
+						 false);
 }
 EXPORT_SYMBOL_GPL(zx279133_woe_bind_netdev);
 
 void zx279133_woe_unbind_netdev(struct net_device *ndev)
 {
 	struct zx279133_woe *woe = READ_ONCE(g_zx279133_woe);
+	u16 flush_ppu[ZX279133_WOE_MAX_BANDS] = {};
+	int flush_cnt = 0;
 	bool unbound = false;
 	int i;
 
@@ -1487,6 +1525,8 @@ void zx279133_woe_unbind_netdev(struct net_device *ndev)
 	for (i = 0; i < ZX279133_WOE_MAX_BANDS; i++) {
 		if (rcu_access_pointer(woe->bands[i].ndev) == ndev) {
 			RCU_INIT_POINTER(woe->bands[i].ndev, NULL);
+			if (woe->bands[i].ppu_port)
+				flush_ppu[flush_cnt++] = woe->bands[i].ppu_port;
 			unbound = true;
 			dev_info(woe->eth->dev, "woe band%d unbound netdev %s\n",
 				 i, ndev->name);
@@ -1495,6 +1535,15 @@ void zx279133_woe_unbind_netdev(struct net_device *ndev)
 	mutex_unlock(&woe->lock);
 	if (unbound && system_state == SYSTEM_RUNNING)
 		synchronize_rcu();
+	for (i = 0; i < flush_cnt; i++) {
+		unsigned int flushed = zx279133_offload_flush_ppu(woe->eth,
+								  flush_ppu[i]);
+
+		if (flushed)
+			dev_info(woe->eth->dev,
+				 "woe unbind %s flushed %u hardware flows (ppu=0x%02x)\n",
+				 ndev->name, flushed, flush_ppu[i]);
+	}
 }
 EXPORT_SYMBOL_GPL(zx279133_woe_unbind_netdev);
 
@@ -1859,10 +1908,20 @@ static ssize_t woe_ctl_store(struct device *dev,
 		u16 ppu_port = 0;
 		int ret;
 
+		if (val >= ZX279133_WOE_MAX_BANDS)
+			return -EINVAL;
 		ndev = dev_get_by_name(&init_net, arg1);
 		if (!ndev)
 			return -ENODEV;
-		ret = zx279133_woe_bind_netdev((u8)val, ndev, &ppu_port);
+		rtnl_lock();
+		if (ndev->reg_state != NETREG_REGISTERED) {
+			rtnl_unlock();
+			dev_put(ndev);
+			return -ENODEV;
+		}
+		ret = zx279133_woe_bind_netdev_internal((u8)val, ndev,
+							&ppu_port, true);
+		rtnl_unlock();
 		dev_put(ndev);
 		return ret ? ret : count;
 	}
