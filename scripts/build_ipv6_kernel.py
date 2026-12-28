@@ -56,7 +56,7 @@ def core_symbols(text):
     return '\n'.join(lines) + '\n'
 
 
-def build(kernel, output, jobs=4, cross='aarch64-linux-gnu-'):
+def build(kernel, output, jobs=4, cross='aarch64-linux-gnu-', build_version='2262'):
     kernel, output = Path(kernel).resolve(), Path(output).resolve()
     if output == kernel or kernel in output.parents or output in kernel.parents:
         raise ValueError('Output must be outside the kernel tree')
@@ -69,7 +69,7 @@ def build(kernel, output, jobs=4, cross='aarch64-linux-gnu-'):
     env = os.environ.copy()
     env.update(KBUILD_BUILD_USER='builder', KBUILD_BUILD_HOST='sr7410-builder',
                KBUILD_BUILD_TIMESTAMP='2026-12-26 00:00:00 UTC',
-               KBUILD_BUILD_VERSION='2261')
+               KBUILD_BUILD_VERSION=str(build_version))
     # Full-tree modpost must resolve every symbol. Never KBUILD_MODPOST_WARN=1.
     env.pop('KBUILD_MODPOST_WARN', None)
     env.pop('KBUILD_EXTRA_SYMBOLS', None)
@@ -130,7 +130,7 @@ def build(kernel, output, jobs=4, cross='aarch64-linux-gnu-'):
     modules = sorted(installed.rglob('*.ko'))
     if not modules:
         raise ValueError('No installed modules')
-    manifest = {'kernel_build': 2261, 'kernel_release': release,
+    manifest = {'kernel_build': int(build_version), 'kernel_release': release,
                 'config_sha256': sha(output / 'kernel.config'),
                 'image_sha256': sha(output / 'Image'),
                 'image_lzma_sha256': sha(output / 'Image.lzma'),
@@ -149,7 +149,8 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--cross', default='aarch64-linux-gnu-')
+    parser.add_argument('--build-version', default='2262')
     args = parser.parse_args()
     if args.jobs < 1 or args.jobs > 64:
         parser.error('jobs must be 1..64')
-    print(json.dumps(build(args.kernel, args.output, args.jobs, args.cross), indent=2))
+    print(json.dumps(build(args.kernel, args.output, args.jobs, args.cross, args.build_version), indent=2))

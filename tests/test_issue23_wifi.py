@@ -91,6 +91,8 @@ static void woe_test(void) {
  struct zx279133_woe w={.eth=&eth,.bands={ {.attached=true,.band_id=0,.active_mode=3,.ppu_port=0x10,.wifi={.wifi_dev=&radio[0]}}, {.attached=true,.band_id=1,.active_mode=3,.ppu_port=0x11,.wifi={.wifi_dev=&radio[1]}} }};
  g_zx279133_woe=&w;
  for (int i=0;i<2;i++) assert(zx279133_woe_bind_netdev(i,&old[i],NULL)==0);
+ assert(zx279133_woe_bind_netdev(0,&fresh[0],NULL)==-EBUSY);
+ assert(zx279133_woe_bind_netdev(0,&old[0],NULL)==0);
  for (int cycle=0;cycle<20;cycle++) {
   for (int i=0;i<2;i++) {
    struct net_device *current=w.bands[i].ndev;
@@ -140,8 +142,9 @@ class KernelControlFlow(unittest.TestCase):
         source += function(ZTE / 'zx279133-offload.c', 'zx279133_woe_setup_tc')
         source += function(ATH, 'ath12k_mac_op_net_setup_tc')
         for name in ['zx279133_woe_netdev_matches', 'zx279133_woe_bind_netdev_locked',
-                     'zx279133_woe_bind_netdev', 'zx279133_woe_unbind_netdev_locked',
-                     'zx279133_woe_unbind_netdev', 'zx279133_woe_netdev_notify']:
+                     'zx279133_woe_bind_netdev_internal', 'zx279133_woe_bind_netdev',
+                     'zx279133_woe_unbind_netdev_locked', 'zx279133_woe_unbind_netdev',
+                     'zx279133_woe_netdev_notify']:
             source += function(ZTE / 'zx279133-woe.c', name)
         src = folder / 'harness.c'
         src.write_text(source + MAIN)
@@ -197,7 +200,8 @@ class RadioAssets(unittest.TestCase):
     def test_woe_script_retains_bind_mask_and_checks_parameters(self):
         text = (REPO / 'files/etc/init.d/sr7410-woe').read_text()
         self.assertNotIn('$(bind_now)', text)
-        self.assertIn('b="$bound"', text)
+        self.assertIn('/usr/sbin/sr7410-woe-lab rebind', text)
+        self.assertIn('b="$(current_bind_mask "$CTL")"', text)
         self.assertIn('params_ready', text)
         self.assertIn('sr7410_woe_enable sr7410_single_mlo_sync sr7410_ap_bss_ready', text)
 
@@ -260,8 +264,8 @@ class RadioAssets(unittest.TestCase):
 
 class SourcePreparation(unittest.TestCase):
     def load(self):
-        path = REPO / 'scripts/prepare_wifi_issue23_kernel.py'
-        spec = importlib.util.spec_from_file_location('prepare_wifi_issue23_kernel', path)
+        path = REPO / 'scripts/prepare_v5r34_kernel.py'
+        spec = importlib.util.spec_from_file_location('prepare_v5r34_kernel', path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -270,7 +274,7 @@ class SourcePreparation(unittest.TestCase):
         manifest = self.load().verify_sources()
         self.assertFalse(manifest['hardware_qualified'])
         self.assertFalse(manifest['flashable_firmware_created'])
-        self.assertEqual(len(manifest['modified_sources']), 3)
+        self.assertEqual(len(manifest['modified_sources']), 13)
 
     def test_modified_source_checksum_mismatch_is_rejected(self):
         module = self.load()

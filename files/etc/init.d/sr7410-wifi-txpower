@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# Bind-mount the 33 dBm regulatory-ceiling #2261 ath12k.ko before S10boot.
+# Bind-mount the 33 dBm regulatory-ceiling #2262 ath12k.ko before S10boot.
 # This does NOT promise 33 dBm actual RF output; board/CTL/FW limits still apply.
 # Rollback: /etc/init.d/sr7410-wifi-txpower disable && reboot
 
@@ -7,7 +7,7 @@ START=08
 
 MOD_SRC="/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
 MOD_DST="/lib/modules/6.18.38+/ath12k.ko"
-MOD_SHA="dfa59085123cdcb5654297ba2799f9662c5fdc7c52febc3c4120f75bc90d2d55"
+MOD_SHA="ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02"
 
 boot() {
 	# This also repairs the kmodloader option path after a keep-config upgrade.
@@ -17,7 +17,7 @@ boot() {
 		/bin/sh /usr/libexec/sr7410-radio-sync || logger -t sr7410-wifi-txpower 'Radio parameter sync failed'
 	fi
 	[ "$(uname -r)" = "6.18.38+" ] || return 0
-	case "$(uname -v)" in "#2261 "*) ;; *) return 0 ;; esac
+	case "$(uname -v)" in "#2262 "*) ;; *) return 0 ;; esac
 	if [ -f "$MOD_SRC" ]; then
 		got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
 		if [ "$got" != "$MOD_SHA" ] && [ -f "/rom$MOD_SRC" ]; then

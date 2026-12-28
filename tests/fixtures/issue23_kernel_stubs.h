@@ -68,7 +68,7 @@ static void rtnl_unlock(void) { assert(rtnl_depth == 1); rtnl_depth--; }
 static void mutex_lock(int *m) { assert(!*m); *m = 1; }
 static void mutex_unlock(int *m) { assert(*m == 1); *m = 0; }
 static void synchronize_rcu(void) { assert(rtnl_depth == 1); rcu_syncs++; }
-static void zx279133_offload_flush_ppu(struct zx279133_eth *eth, u16 port) { (void)eth; assert(port); assert(!g_zx279133_woe->lock); assert(rtnl_depth == 1); flushes++; }
+static unsigned int zx279133_offload_flush_ppu(struct zx279133_eth *eth, u16 port) { (void)eth; assert(port); assert(!g_zx279133_woe->lock); assert(rtnl_depth == 1); flushes++; return 1; }
 static void zx279133_woe_se_program_band_locked(struct zx279133_woe *w, struct zx279133_woe_band *b, bool valid) { assert(w->lock); assert(valid ? b->ndev != NULL : b->ndev == NULL); programs++; }
 #define netdev_notifier_info_to_dev(p) ((struct net_device *)(p))
 struct ath12k_base { int unused; };

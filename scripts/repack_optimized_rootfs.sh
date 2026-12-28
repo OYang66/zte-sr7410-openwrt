@@ -17,6 +17,9 @@ if [ -f "$ROOT/lib/modules/6.18.38+/ath12k.ko" ]; then
     cur_sha=$(sha256sum "$ROOT/lib/modules/6.18.38+/ath12k.ko" | awk '{print $1}')
     if [ "$cur_sha" = "8d132d9d9b26b4b421359d82908f0b9f92cf08d5e30e21d5367ea7d0c0e9ad84" ]; then
         python3 -I "$REPO/scripts/build_ath12k_33dbm.py" "$ROOT/lib/modules/6.18.38+/ath12k.ko" "$ROOT/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
+    elif [ "$cur_sha" = "ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02" ]; then
+        install -d -m 0755 "$ROOT/etc/sr7410-wifi"
+        install -m 0644 "$ROOT/lib/modules/6.18.38+/ath12k.ko" "$ROOT/etc/sr7410-wifi/ath12k-2258-33dbm.ko"
     fi
 fi
 
@@ -25,10 +28,10 @@ import crypt, hashlib, json, os, stat, sys
 from pathlib import Path
 root, work = map(Path, sys.argv[1:])
 module = root/'lib/modules/6.18.38+/ath12k.ko'
-assert hashlib.sha256(module.read_bytes()).hexdigest() == '0123429e8618c8f1be89d4b937e39cf6f03ca4e7661ccf02f895472a3ae3a0ec'
+assert hashlib.sha256(module.read_bytes()).hexdigest() == 'ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02'
 txp_mod = root/'etc/sr7410-wifi/ath12k-2258-33dbm.ko'
 assert txp_mod.is_file() and (txp_mod.stat().st_mode & 0o777) == 0o644, 'Missing or bad mode on ath12k-2258-33dbm.ko'
-assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == 'dfa59085123cdcb5654297ba2799f9662c5fdc7c52febc3c4120f75bc90d2d55'
+assert hashlib.sha256(txp_mod.read_bytes()).hexdigest() == 'ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02'
 assert (root/'etc/rc.d/S08sr7410-wifi-txpower').readlink() == Path('../init.d/sr7410-wifi-txpower')
 assert (root/'etc/init.d/sr7410-wifi-txpower').stat().st_mode & 0o111
 assert (root/'etc/rc.d/S12sr7410-rom-sync').readlink() == Path('../init.d/sr7410-rom-sync')
