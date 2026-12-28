@@ -1363,6 +1363,18 @@ static void ath12k_fw_stats_vdevs_free(struct list_head *head)
 	}
 }
 
+void ath12k_fw_stats_reset_backoff(struct ath12k *ar)
+{
+	spin_lock_bh(&ar->data_lock);
+	ar->fw_stats_pending = false;
+	ar->fw_stats_err = 0;
+	ar->fw_stats_req_id = 0;
+	ar->fw_stats_unsupported_mask = 0;
+	memset(ar->fw_stats_failures, 0, sizeof(ar->fw_stats_failures));
+	memset(ar->fw_stats_retry_after, 0, sizeof(ar->fw_stats_retry_after));
+	spin_unlock_bh(&ar->data_lock);
+}
+
 void ath12k_fw_stats_init(struct ath12k *ar)
 {
 	INIT_LIST_HEAD(&ar->fw_stats.vdevs);
@@ -1370,6 +1382,7 @@ void ath12k_fw_stats_init(struct ath12k *ar)
 	INIT_LIST_HEAD(&ar->fw_stats.bcn);
 	init_completion(&ar->fw_stats_complete);
 	init_completion(&ar->fw_stats_done);
+	ath12k_fw_stats_reset_backoff(ar);
 }
 
 void ath12k_fw_stats_free(struct ath12k_fw_stats *stats)

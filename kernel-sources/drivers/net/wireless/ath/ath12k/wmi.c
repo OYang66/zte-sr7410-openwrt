@@ -33,6 +33,7 @@ struct wmi_tlv_fw_stats_parse {
 	const struct wmi_per_chain_rssi_stat_params *rssi;
 	int rssi_num;
 	bool chain_rssi_done;
+	bool ev_pdev_valid;
 };
 
 struct ath12k_wmi_dma_ring_caps_parse {
@@ -8338,6 +8339,15 @@ ath12k_wmi_pull_pdev_stats_rx(const struct ath12k_wmi_pdev_rx_stats_params *src,
 	dst->mpdu_errs = a_sle32_to_cpu(src->mpdu_errs);
 }
 
+static struct ath12k *ath12k_wmi_fw_stats_get_ar(struct ath12k_base *ab,
+						 u32 pdev_id)
+{
+	if (!ab->hw_params->single_pdev_only && pdev_id > ab->num_radios)
+		return NULL;
+
+	return ath12k_mac_get_ar_by_pdev_id(ab, pdev_id);
+}
+
 static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 					      struct wmi_tlv_fw_stats_parse *parse,
 					      const void *ptr,
@@ -8351,10 +8361,11 @@ static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 	struct ath12k_sta *ahsta;
 	struct ath12k_link_sta *arsta;
 	int i, ret = 0;
+	u32 num_vdev_stats, num_bcn_stats, num_pdev_stats;
 	const void *data = ptr;
 
 	if (!ev) {
-		ath12k_warn(ab, "failed to fetch update stats ev");
+		ath12k_warn(ab, "failed to fetch update stats ev\n");
 		return -EPROTO;
 	}
 
@@ -8364,20 +8375,25 @@ static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 	rcu_read_lock();
 
 	stats->pdev_id = le32_to_cpu(ev->pdev_id);
-	ar = ath12k_mac_get_ar_by_pdev_id(ab, stats->pdev_id);
+	ar = ath12k_wmi_fw_stats_get_ar(ab, stats->pdev_id);
 	if (!ar) {
-		ath12k_warn(ab, "invalid pdev id %d in update stats event\n",
-			    le32_to_cpu(ev->pdev_id));
+		ath12k_warn(ab, "invalid pdev id %u in update stats event\n",
+			    stats->pdev_id);
 		ret = -EPROTO;
 		goto exit;
 	}
 
-	for (i = 0; i < le32_to_cpu(ev->num_vdev_stats); i++) {
+	num_vdev_stats = le32_to_cpu(ev->num_vdev_stats);
+	for (i = 0; i < num_vdev_stats; i++) {
 		const struct wmi_vdev_stats_params *src;
 		struct ath12k_fw_stats_vdev *dst;
 
 		src = data;
 		if (len < sizeof(*src)) {
+			ath12k_warn(ab,
+				    "fw vdev stats truncated (stats_id 0x%x idx %d/%u len %u expected %zu)\n",
+				    le32_to_cpu(ev->stats_id), i,
+				    num_vdev_stats, len, sizeof(*src));
 			ret = -EPROTO;
 			goto exit;
 		}
@@ -8403,19 +8419,25 @@ static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 
 		data += sizeof(*src);
 		len -= sizeof(*src);
+		stats->num_vdev_recvd++;
+		stats->stats_id = WMI_REQUEST_VDEV_STAT;
 		dst = kzalloc(sizeof(*dst), GFP_ATOMIC);
 		if (!dst)
 			continue;
 		ath12k_wmi_pull_vdev_stats(src, dst);
-		stats->stats_id = WMI_REQUEST_VDEV_STAT;
 		list_add_tail(&dst->list, &stats->vdevs);
 	}
-	for (i = 0; i < le32_to_cpu(ev->num_bcn_stats); i++) {
+	num_bcn_stats = le32_to_cpu(ev->num_bcn_stats);
+	for (i = 0; i < num_bcn_stats; i++) {
 		const struct ath12k_wmi_bcn_stats_params *src;
 		struct ath12k_fw_stats_bcn *dst;
 
 		src = data;
 		if (len < sizeof(*src)) {
+			ath12k_warn(ab,
+				    "fw bcn stats truncated (stats_id 0x%x idx %d/%u len %u expected %zu)\n",
+				    le32_to_cpu(ev->stats_id), i,
+				    num_bcn_stats, len, sizeof(*src));
 			ret = -EPROTO;
 			goto exit;
 		}
@@ -8429,12 +8451,17 @@ static int ath12k_wmi_tlv_fw_stats_data_parse(struct ath12k_base *ab,
 		stats->stats_id = WMI_REQUEST_BCN_STAT;
 		list_add_tail(&dst->list, &stats->bcn);
 	}
-	for (i = 0; i < le32_to_cpu(ev->num_pdev_stats); i++) {
+	num_pdev_stats = le32_to_cpu(ev->num_pdev_stats);
+	for (i = 0; i < num_pdev_stats; i++) {
 		const struct ath12k_wmi_pdev_stats_params *src;
 		struct ath12k_fw_stats_pdev *dst;
 
 		src = data;
 		if (len < sizeof(*src)) {
+			ath12k_warn(ab,
+				    "fw pdev stats truncated (stats_id 0x%x idx %d/%u len %u expected %zu)\n",
+				    le32_to_cpu(ev->stats_id), i,
+				    num_pdev_stats, len, sizeof(*src));
 			ret = -EPROTO;
 			goto exit;
 		}
@@ -8476,12 +8503,23 @@ static int ath12k_wmi_tlv_rssi_chain_parse(struct ath12k_base *ab,
 	int j;
 
 	if (!ev) {
-		ath12k_warn(ab, "failed to fetch update stats ev");
+		ath12k_warn(ab, "failed to fetch update stats ev\n");
 		return -EPROTO;
 	}
 
-	if (tag != WMI_TAG_RSSI_STATS)
+	if (tag != WMI_TAG_RSSI_STATS) {
+		ath12k_warn(ab,
+			    "fw stats unexpected rssi tag %u len %u\n",
+			    tag, len);
 		return -EPROTO;
+	}
+
+	if (len < sizeof(*stats_rssi)) {
+		ath12k_warn(ab,
+			    "fw stats rssi entry truncated: len %u expected %zu\n",
+			    len, sizeof(*stats_rssi));
+		return -EPROTO;
+	}
 
 	if (!stats)
 		return -EINVAL;
@@ -8489,17 +8527,20 @@ static int ath12k_wmi_tlv_rssi_chain_parse(struct ath12k_base *ab,
 	stats->pdev_id = le32_to_cpu(ev->pdev_id);
 	vdev_id = le32_to_cpu(stats_rssi->vdev_id);
 	guard(rcu)();
-	ar = ath12k_mac_get_ar_by_pdev_id(ab, stats->pdev_id);
+	ar = ath12k_wmi_fw_stats_get_ar(ab, stats->pdev_id);
 	if (!ar) {
-		ath12k_warn(ab, "invalid pdev id %d in rssi chain parse\n",
+		ath12k_warn(ab,
+			    "invalid pdev id %u in rssi chain parse\n",
 			    stats->pdev_id);
 		return -EPROTO;
 	}
 
 	arvif = ath12k_mac_get_arvif(ar, vdev_id);
 	if (!arvif) {
-		ath12k_warn(ab, "not found vif for vdev id %d\n", vdev_id);
-		return -EPROTO;
+		ath12k_dbg(ab, ATH12K_DBG_WMI,
+			   "skip rssi chain stats for missing vdev id %d\n",
+			   vdev_id);
+		return 0;
 	}
 
 	ath12k_dbg(ab, ATH12K_DBG_WMI,
@@ -8513,7 +8554,7 @@ static int ath12k_wmi_tlv_rssi_chain_parse(struct ath12k_base *ab,
 		ath12k_dbg(ab, ATH12K_DBG_WMI,
 			   "not found station of bssid %pM for rssi chain\n",
 			   arvif->bssid);
-		return -EPROTO;
+		return 0;
 	}
 
 	ahsta = ath12k_sta_to_ahsta(sta);
@@ -8539,24 +8580,48 @@ static int ath12k_wmi_tlv_fw_stats_parse(struct ath12k_base *ab,
 
 	switch (tag) {
 	case WMI_TAG_STATS_EVENT:
+		if (len < sizeof(*parse->ev)) {
+			ath12k_warn(ab,
+				    "fw stats event header truncated: len %u expected %zu\n",
+				    len, sizeof(*parse->ev));
+			return -EPROTO;
+		}
 		parse->ev = ptr;
+		parse->ev_pdev_valid = true;
+		parse->stats->pdev_id = le32_to_cpu(parse->ev->pdev_id);
+		parse->stats->stats_id = le32_to_cpu(parse->ev->stats_id);
 		break;
 	case WMI_TAG_ARRAY_BYTE:
 		ret = ath12k_wmi_tlv_fw_stats_data_parse(ab, parse, ptr, len);
 		break;
 	case WMI_TAG_PER_CHAIN_RSSI_STATS:
+		if (!parse->ev) {
+			ath12k_warn(ab,
+				    "fw stats per-chain rssi missing event header\n");
+			return -EPROTO;
+		}
+		if (len < sizeof(*parse->rssi)) {
+			ath12k_warn(ab,
+				    "fw stats per-chain rssi truncated: len %u expected %zu\n",
+				    len, sizeof(*parse->rssi));
+			return -EPROTO;
+		}
 		parse->rssi = ptr;
 		if (le32_to_cpu(parse->ev->stats_id) & WMI_REQUEST_RSSI_PER_CHAIN_STAT)
 			parse->rssi_num = le32_to_cpu(parse->rssi->num_per_chain_rssi);
 		break;
 	case WMI_TAG_ARRAY_STRUCT:
-		if (parse->rssi_num && !parse->chain_rssi_done) {
+		if (parse->ev && parse->rssi_num && !parse->chain_rssi_done) {
 			ret = ath12k_wmi_tlv_iter(ab, ptr, len,
 						  ath12k_wmi_tlv_rssi_chain_parse,
 						  parse);
 			if (ret)
 				return ret;
 
+			if (le32_to_cpu(parse->ev->stats_id) &
+			    WMI_REQUEST_RSSI_PER_CHAIN_STAT)
+				parse->stats->stats_id =
+					WMI_REQUEST_RSSI_PER_CHAIN_STAT;
 			parse->chain_rssi_done = true;
 		}
 		break;
@@ -8567,16 +8632,86 @@ static int ath12k_wmi_tlv_fw_stats_parse(struct ath12k_base *ab,
 }
 
 static int ath12k_wmi_pull_fw_stats(struct ath12k_base *ab, struct sk_buff *skb,
-				    struct ath12k_fw_stats *stats)
+				    struct ath12k_fw_stats *stats,
+				    bool *pdev_valid)
 {
 	struct wmi_tlv_fw_stats_parse parse = {};
+	int ret;
 
 	stats->stats_id = 0;
 	parse.stats = stats;
 
-	return ath12k_wmi_tlv_iter(ab, skb->data, skb->len,
-				   ath12k_wmi_tlv_fw_stats_parse,
-				   &parse);
+	ret = ath12k_wmi_tlv_iter(ab, skb->data, skb->len,
+				  ath12k_wmi_tlv_fw_stats_parse,
+				  &parse);
+	if (pdev_valid)
+		*pdev_valid = parse.ev_pdev_valid;
+
+	return ret;
+}
+
+static void ath12k_wmi_fw_stats_abort_ar(struct ath12k *ar, u32 stats_id,
+					 int err)
+{
+	spin_lock_bh(&ar->data_lock);
+	if (ar->fw_stats_pending &&
+	    (!stats_id || !ar->fw_stats_req_id ||
+	     (stats_id & ar->fw_stats_req_id))) {
+		ar->fw_stats_err = err;
+		ar->fw_stats_pending = false;
+		complete(&ar->fw_stats_complete);
+		complete(&ar->fw_stats_done);
+	}
+	spin_unlock_bh(&ar->data_lock);
+}
+
+static void ath12k_wmi_fw_stats_abort_pending(struct ath12k_base *ab,
+					      u32 pdev_id, bool pdev_valid,
+					      u32 stats_id, int err)
+{
+	struct ath12k_pdev *pdev;
+	struct ath12k *pending_ar = NULL;
+	int pending_cnt = 0;
+	struct ath12k *ar;
+	int i;
+
+	rcu_read_lock();
+	if (pdev_valid) {
+		ar = ath12k_wmi_fw_stats_get_ar(ab, pdev_id);
+		if (ar)
+			ath12k_wmi_fw_stats_abort_ar(ar, stats_id, err);
+		if (ar || ab->hw_params->single_pdev_only ||
+		    (pdev_id >= 1 && pdev_id <= ab->num_radios)) {
+			rcu_read_unlock();
+			return;
+		}
+	}
+
+	if (stats_id) {
+		for (i = 0; i < ab->num_radios; i++) {
+			pdev = rcu_dereference(ab->pdevs_active[i]);
+			if (pdev && pdev->ar)
+				ath12k_wmi_fw_stats_abort_ar(pdev->ar,
+							     stats_id, err);
+		}
+		rcu_read_unlock();
+		return;
+	}
+
+	for (i = 0; i < ab->num_radios; i++) {
+		pdev = rcu_dereference(ab->pdevs_active[i]);
+		if (!pdev || !pdev->ar)
+			continue;
+		spin_lock_bh(&pdev->ar->data_lock);
+		if (pdev->ar->fw_stats_pending) {
+			pending_ar = pdev->ar;
+			pending_cnt++;
+		}
+		spin_unlock_bh(&pdev->ar->data_lock);
+	}
+	if (pending_cnt == 1 && pending_ar)
+		ath12k_wmi_fw_stats_abort_ar(pending_ar, stats_id, err);
+	rcu_read_unlock();
 }
 
 static void ath12k_wmi_fw_stats_process(struct ath12k *ar,
@@ -8590,7 +8725,10 @@ static void ath12k_wmi_fw_stats_process(struct ath12k *ar,
 
 	if (stats->stats_id == WMI_REQUEST_VDEV_STAT) {
 		if (list_empty(&stats->vdevs)) {
-			ath12k_warn(ab, "empty vdev stats");
+			ath12k_warn(ab, "empty vdev stats\n");
+			ar->fw_stats_err = -ENODATA;
+			ar->fw_stats_pending = false;
+			complete(&ar->fw_stats_done);
 			return;
 		}
 		/* FW sends all the active VDEV stats irrespective of PDEV,
@@ -8604,34 +8742,49 @@ static void ath12k_wmi_fw_stats_process(struct ath12k *ar,
 		}
 		rcu_read_unlock();
 
+		ar->fw_stats.num_vdev_recvd += stats->num_vdev_recvd;
 		if (total_vdevs_started)
-			is_end = ((++ar->fw_stats.num_vdev_recvd) ==
+			is_end = (ar->fw_stats.num_vdev_recvd >=
 				  total_vdevs_started);
 
 		list_splice_tail_init(&stats->vdevs,
 				      &ar->fw_stats.vdevs);
 
-		if (is_end)
+		if (is_end) {
+			ar->fw_stats_pending = false;
 			complete(&ar->fw_stats_done);
+		}
 
 		return;
 	}
 
 	if (stats->stats_id == WMI_REQUEST_BCN_STAT) {
 		if (list_empty(&stats->bcn)) {
-			ath12k_warn(ab, "empty beacon stats");
+			ath12k_warn(ab, "empty beacon stats\n");
+			ar->fw_stats_err = -ENODATA;
+			ar->fw_stats_pending = false;
+			complete(&ar->fw_stats_done);
 			return;
 		}
 
 		list_splice_tail_init(&stats->bcn,
 				      &ar->fw_stats.bcn);
+		ar->fw_stats_pending = false;
 		complete(&ar->fw_stats_done);
+		return;
 	}
+
+	ath12k_dbg(ab, ATH12K_DBG_WMI,
+		   "unhandled fw stats id 0x%x\n", stats->stats_id);
+	ar->fw_stats_err = -ENODATA;
+	ar->fw_stats_pending = false;
+	complete(&ar->fw_stats_done);
 }
 
 static void ath12k_update_stats_event(struct ath12k_base *ab, struct sk_buff *skb)
 {
 	struct ath12k_fw_stats stats = {};
+	bool pdev_valid = false;
 	struct ath12k *ar;
 	int ret;
 
@@ -8639,34 +8792,60 @@ static void ath12k_update_stats_event(struct ath12k_base *ab, struct sk_buff *sk
 	INIT_LIST_HEAD(&stats.vdevs);
 	INIT_LIST_HEAD(&stats.bcn);
 
-	ret = ath12k_wmi_pull_fw_stats(ab, skb, &stats);
+	ret = ath12k_wmi_pull_fw_stats(ab, skb, &stats, &pdev_valid);
 	if (ret) {
-		ath12k_warn(ab, "failed to pull fw stats: %d\n", ret);
+		ath12k_warn(ab,
+			    "failed to pull fw stats (stats_id 0x%x pdev %u): %d\n",
+			    stats.stats_id, stats.pdev_id, ret);
+		ath12k_wmi_fw_stats_abort_pending(ab, stats.pdev_id, pdev_valid,
+						  stats.stats_id, ret);
 		goto free;
 	}
 
 	ath12k_dbg(ab, ATH12K_DBG_WMI, "event update stats");
 
 	rcu_read_lock();
-	ar = ath12k_mac_get_ar_by_pdev_id(ab, stats.pdev_id);
+	ar = ath12k_wmi_fw_stats_get_ar(ab, stats.pdev_id);
 	if (!ar) {
 		rcu_read_unlock();
-		ath12k_warn(ab, "failed to get ar for pdev_id %d: %d\n",
-			    stats.pdev_id, ret);
+		ath12k_warn(ab, "failed to get ar for pdev_id %u\n",
+			    stats.pdev_id);
+		ath12k_wmi_fw_stats_abort_pending(ab, stats.pdev_id, pdev_valid,
+						  stats.stats_id, -EPROTO);
 		goto free;
 	}
 
 	spin_lock_bh(&ar->data_lock);
 
+	if (!ar->fw_stats_pending ||
+	    (ar->fw_stats_req_id && !(stats.stats_id & ar->fw_stats_req_id))) {
+		spin_unlock_bh(&ar->data_lock);
+		rcu_read_unlock();
+		ath12k_dbg(ab, ATH12K_DBG_WMI,
+			   "dropping stale/mismatched fw stats event (stats_id 0x%x req_id 0x%x pending %d)\n",
+			   stats.stats_id, ar->fw_stats_req_id,
+			   ar->fw_stats_pending);
+		goto free;
+	}
+
 	/* Handle WMI_REQUEST_PDEV_STAT status update */
 	if (stats.stats_id == WMI_REQUEST_PDEV_STAT) {
+		if (list_empty(&stats.pdevs)) {
+			ath12k_warn(ab, "empty pdev stats\n");
+			ar->fw_stats_err = -ENODATA;
+			ar->fw_stats_pending = false;
+			complete(&ar->fw_stats_done);
+			goto complete;
+		}
 		list_splice_tail_init(&stats.pdevs, &ar->fw_stats.pdevs);
+		ar->fw_stats_pending = false;
 		complete(&ar->fw_stats_done);
 		goto complete;
 	}
 
 	/* Handle WMI_REQUEST_RSSI_PER_CHAIN_STAT status update */
 	if (stats.stats_id == WMI_REQUEST_RSSI_PER_CHAIN_STAT) {
+		ar->fw_stats_pending = false;
 		complete(&ar->fw_stats_done);
 		goto complete;
 	}
@@ -8678,11 +8857,6 @@ complete:
 	complete(&ar->fw_stats_complete);
 	spin_unlock_bh(&ar->data_lock);
 	rcu_read_unlock();
-
-	/* Since the stats's pdev, vdev and beacon list are spliced and reinitialised
-	 * at this point, no need to free the individual list.
-	 */
-	return;
 
 free:
 	ath12k_fw_stats_free(&stats);

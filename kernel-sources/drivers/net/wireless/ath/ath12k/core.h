@@ -638,6 +638,30 @@ struct ath12k_ftm_event_obj {
 	u8 *eventdata;
 };
 
+enum ath12k_fw_stats_type {
+	ATH12K_FW_STATS_PDEV,
+	ATH12K_FW_STATS_VDEV,
+	ATH12K_FW_STATS_RSSI_PER_CHAIN,
+	ATH12K_FW_STATS_BCN,
+	ATH12K_FW_STATS_MAX,
+};
+
+static inline int ath12k_fw_stats_type_from_id(u32 stats_id)
+{
+	switch (stats_id) {
+	case WMI_REQUEST_PDEV_STAT:
+		return ATH12K_FW_STATS_PDEV;
+	case WMI_REQUEST_VDEV_STAT:
+		return ATH12K_FW_STATS_VDEV;
+	case WMI_REQUEST_RSSI_PER_CHAIN_STAT:
+		return ATH12K_FW_STATS_RSSI_PER_CHAIN;
+	case WMI_REQUEST_BCN_STAT:
+		return ATH12K_FW_STATS_BCN;
+	default:
+		return -1;
+	}
+}
+
 struct ath12k_fw_stats {
 	u32 pdev_id;
 	u32 stats_id;
@@ -841,6 +865,13 @@ struct ath12k {
 
 	struct completion fw_stats_complete;
 	struct completion fw_stats_done;
+	/* Protected by data_lock. */
+	bool fw_stats_pending;
+	int fw_stats_err;
+	u32 fw_stats_req_id;
+	u32 fw_stats_unsupported_mask;
+	u8 fw_stats_failures[ATH12K_FW_STATS_MAX];
+	unsigned long fw_stats_retry_after[ATH12K_FW_STATS_MAX];
 
 	struct completion mlo_setup_done;
 	u32 mlo_setup_status;
@@ -1375,6 +1406,7 @@ void ath12k_fw_stats_init(struct ath12k *ar);
 void ath12k_fw_stats_bcn_free(struct list_head *head);
 void ath12k_fw_stats_free(struct ath12k_fw_stats *stats);
 void ath12k_fw_stats_reset(struct ath12k *ar);
+void ath12k_fw_stats_reset_backoff(struct ath12k *ar);
 struct reserved_mem *ath12k_core_get_reserved_mem(struct ath12k_base *ab,
 						  int index);
 enum ath12k_qmi_mem_mode ath12k_core_get_memory_mode(struct ath12k_base *ab);
