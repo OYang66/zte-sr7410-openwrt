@@ -22,6 +22,7 @@ for rel in \
     etc/init.d/rpcd \
     etc/init.d/sr7410-rpcd-assets \
     usr/libexec/sr7410-rpcd-sync \
+    usr/libexec/sr7410-radio-sync \
     usr/sbin/sr7410-cpu \
     usr/sbin/sr7410-woe-lab \
     usr/sbin/sr7410-openclash-guard \
@@ -257,6 +258,8 @@ for rel in \
     etc/e2fsck.conf \
     lib/functions/fsck/e2fsck.sh \
     lib/preinit/80_mount_root \
+    lib/preinit/89-sr7410-radio-params \
+    etc/modprobe.d/sr7410-radio.conf \
     etc/board.json \
     etc/sr7410-feature-kernel.json \
     usr/share/rpcd/ucode/sr7410_hw \
@@ -307,6 +310,7 @@ for rel in \
     etc/init.d/rpcd \
     etc/init.d/sr7410-rpcd-assets \
     usr/libexec/sr7410-rpcd-sync \
+    usr/libexec/sr7410-radio-sync \
     usr/sbin/sr7410-cpu \
     usr/sbin/sr7410-woe-lab \
     usr/sbin/sr7410-openclash-guard \

@@ -1,0 +1,17 @@
+{
+  "baseline_commit": "1515260475652e7476f40edd6a1cd091631166e3",
+  "baseline_sources": {
+    "drivers/net/wireless/ath/ath12k/mac.c": "570024eff5b8a58bca6abe7bad2af9348bb10a3fcc17e4664836d856c0a59dab",
+    "drivers/net/ethernet/zte/zx279133-offload.c": "ca310a4f2e169ade33c9e55a08a3d4f3d695f67b8862e3d56b7b0d7f8cb98e84",
+    "drivers/net/ethernet/zte/zx279133-woe.c": "f7364de367d96dfc34a494b129515aa7156c55367815e62f7e4d34815d5c1779"
+  },
+  "modified_sources": {
+    "drivers/net/wireless/ath/ath12k/mac.c": "e80e8f4849be5dde7ee44823a4521c1e06439438f863ecdcf94eaf2cb63367a1",
+    "drivers/net/ethernet/zte/zx279133-offload.c": "2791eca7c69780fe9439d5be0a2f73d0ed76d68d5b6d75bb86248795a094513d",
+    "drivers/net/ethernet/zte/zx279133-woe.c": "2af9b683b0dfa672e39ed31144b656132a0c852b93d6afe1699ce7929fbc8023"
+  },
+  "hardware_qualified": false,
+  "source_description": "Issue 23 AP flow-block registration, same-radio rebinding and txpower restoration",
+  "original_issue17_bundle_unchanged": true,
+  "flashable_firmware_created": false
+}

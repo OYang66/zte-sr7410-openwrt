@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# kmodloader/modprobe reads /etc/modules.conf, NOT /etc/modprobe.d.
+# Keep unrelated options/blacklists; refresh only our marked OEM parameter block.
+set -eu
+ROOT="${SR7410_SYSROOT:-}"
+CONF="$ROOT/etc/modules.conf"
+REL=etc/modprobe.d/sr7410-radio.conf
+SOURCE="$ROOT/$REL"
+if [ -f "$ROOT/rom/$REL" ]; then
+	SOURCE="$ROOT/rom/$REL"
+fi
+[ -f "$SOURCE" ] || exit 0
+mkdir -p "$ROOT/etc"
+# Refuse unexpected targets rather than replace a user symlink/device.
+[ ! -L "$CONF" ] && { [ ! -e "$CONF" ] || [ -f "$CONF" ]; } || exit 1
+tmp="$(mktemp "$CONF.sr7410.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT HUP INT TERM
+if [ -f "$CONF" ]; then
+	awk '
+		$0 == "# BEGIN SR7410 OEM RADIO" { managed=1; next }
+		$0 == "# END SR7410 OEM RADIO" { managed=0; next }
+		!managed { print }
+		END { if (managed) exit 1 }
+	' "$CONF" > "$tmp"
+fi
+printf '%s\n' '# BEGIN SR7410 OEM RADIO' >> "$tmp"
+cat "$SOURCE" >> "$tmp"
+printf '%s\n' '# END SR7410 OEM RADIO' >> "$tmp"
+chmod 0644 "$tmp"
+if ! cmp -s "$tmp" "$CONF"; then
+	mv -f "$tmp" "$CONF"
+fi
+# Refresh our numbered boot-loader arguments too, before S10boot loads modules.
+for rel in etc/modules.d/50-sr7410-radio etc/modprobe.d/sr7410-radio.conf; do
+	[ -f "$ROOT/rom/$rel" ] || continue
+	[ ! -L "$ROOT/$rel" ] || exit 1
+	mkdir -p "$(dirname "$ROOT/$rel")"
+	tmp_asset="$(mktemp "$ROOT/$rel.sr7410.XXXXXX")"
+	if ! cp "$ROOT/rom/$rel" "$tmp_asset" || ! chmod 0644 "$tmp_asset" || ! mv -f "$tmp_asset" "$ROOT/$rel"; then
+		rm -f "$tmp_asset"
+		exit 1
+	fi
+done

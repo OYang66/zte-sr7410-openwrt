@@ -33,6 +33,7 @@
 #include <linux/spinlock.h>
 #include <linux/unaligned.h>
 #include <net/net_namespace.h>
+#include <net/cfg80211.h>
 
 #include "zx279133.h"
 #include "zx279133-woe.h"
@@ -95,6 +96,8 @@ struct zx279133_woe_band {
 	u16 ast_idx;
 	u16 bssid_tid_addr;
 	struct net_device __rcu *ndev;
+	/* Remember only the explicitly selected AP across netdev recreation. */
+	char netdev_name[IFNAMSIZ];
 
 	void *tx_pool_vaddr;
 	dma_addr_t tx_pool_paddr;
@@ -970,6 +973,7 @@ void zx279133_woe_detach_band(struct zx279133_woe_band_handle *handle)
 	if (b->attached) {
 		/* Block new flow offload binds for this band immediately. */
 		RCU_INIT_POINTER(b->ndev, NULL);
+		b->netdev_name[0] = '\0';
 		ppu_port = b->ppu_port;
 		need_flush = true;
 	}
@@ -1446,55 +1450,104 @@ void zx279133_woe_rx_debug_drop(struct zx279133_eth *eth, u16 src_ppu,
 	}
 }
 
+/* Match the attached physical radio, never a phy number or an interface name
+ * alone. cfg80211 stores this parent before register_netdevice().
+ */
+static bool zx279133_woe_netdev_matches(struct zx279133_woe_band *b,
+				      struct net_device *ndev)
+{
+	struct wireless_dev *wdev = ndev->ieee80211_ptr;
+
+	return b->attached && dev_net(ndev) == &init_net && wdev &&
+	       wdev->iftype == NL80211_IFTYPE_AP && wdev->wiphy &&
+	       wiphy_dev(wdev->wiphy)->parent == b->wifi.wifi_dev;
+}
+
+static void zx279133_woe_bind_netdev_locked(struct zx279133_woe *woe,
+					  struct zx279133_woe_band *b,
+					  struct net_device *ndev)
+{
+	rcu_assign_pointer(b->ndev, ndev);
+	strscpy(b->netdev_name, ndev->name, sizeof(b->netdev_name));
+	if (b->active_mode >= ZX279133_WOE_MODE_TX_ONLY)
+		zx279133_woe_se_program_band_locked(woe, b, true);
+	dev_info(woe->eth->dev, "woe band%u bound netdev %s (%pM) -> PPU port 0x%02x (bank=%u vdev=%u)\n",
+		 b->band_id, ndev->name, ndev->dev_addr, b->ppu_port,
+		 b->bank_id, b->vdev_id);
+}
+
 int zx279133_woe_bind_netdev(u8 band_id, struct net_device *ndev,
 			     u16 *out_ppu_port)
 {
 	struct zx279133_woe *woe = READ_ONCE(g_zx279133_woe);
 	struct zx279133_woe_band *b;
+	int ret = 0;
 
 	if (!woe || !ndev || band_id >= ZX279133_WOE_MAX_BANDS)
 		return -EINVAL;
 
+	/* Sysfs bind must not race NETDEV_UNREGISTER and its hardware flush. */
+	rtnl_lock();
 	mutex_lock(&woe->lock);
 	b = &woe->bands[band_id];
-	if (!b->attached) {
-		mutex_unlock(&woe->lock);
-		return -ENODEV;
+	if (ndev->reg_state != NETREG_REGISTERED ||
+	    !zx279133_woe_netdev_matches(b, ndev)) {
+		ret = -ENODEV;
+		goto out;
 	}
-	rcu_assign_pointer(b->ndev, ndev);
-	if (b->active_mode >= ZX279133_WOE_MODE_TX_ONLY)
-		zx279133_woe_se_program_band_locked(woe, b, true);
+	zx279133_woe_bind_netdev_locked(woe, b, ndev);
 	if (out_ppu_port)
 		*out_ppu_port = b->ppu_port;
-	dev_info(woe->eth->dev, "woe band%u bound netdev %s (%pM) -> PPU port 0x%02x (bank=%u vdev=%u)\n",
-		 band_id, ndev->name, ndev->dev_addr, b->ppu_port,
-		 b->bank_id, b->vdev_id);
+out:
 	mutex_unlock(&woe->lock);
-	return 0;
+	rtnl_unlock();
+	return ret;
 }
 EXPORT_SYMBOL_GPL(zx279133_woe_bind_netdev);
 
-void zx279133_woe_unbind_netdev(struct net_device *ndev)
+static void zx279133_woe_unbind_netdev_locked(struct zx279133_woe *woe,
+					    struct net_device *ndev,
+					    bool remember)
 {
-	struct zx279133_woe *woe = READ_ONCE(g_zx279133_woe);
+	u16 ppu_port = 0;
 	bool unbound = false;
 	int i;
 
-	if (!woe || !ndev)
-		return;
-
 	mutex_lock(&woe->lock);
 	for (i = 0; i < ZX279133_WOE_MAX_BANDS; i++) {
-		if (rcu_access_pointer(woe->bands[i].ndev) == ndev) {
-			RCU_INIT_POINTER(woe->bands[i].ndev, NULL);
+		struct zx279133_woe_band *b = &woe->bands[i];
+
+		if (rcu_access_pointer(b->ndev) == ndev) {
+			RCU_INIT_POINTER(b->ndev, NULL);
+			if (!remember)
+				b->netdev_name[0] = '\0';
+			ppu_port = b->ppu_port;
+			if (b->active_mode >= ZX279133_WOE_MODE_TX_ONLY)
+				zx279133_woe_se_program_band_locked(woe, b, false);
 			unbound = true;
 			dev_info(woe->eth->dev, "woe band%d unbound netdev %s\n",
 				 i, ndev->name);
 		}
 	}
 	mutex_unlock(&woe->lock);
-	if (unbound && system_state == SYSTEM_RUNNING)
+	/* Do not nest offload->lock under woe->lock. RTNL keeps a recreated AP
+	 * from being rebound until the old PPU rules and RCU readers are gone.
+	 */
+	if (unbound && system_state == SYSTEM_RUNNING) {
 		synchronize_rcu();
+		zx279133_offload_flush_ppu(woe->eth, ppu_port);
+	}
+}
+
+void zx279133_woe_unbind_netdev(struct net_device *ndev)
+{
+	struct zx279133_woe *woe = READ_ONCE(g_zx279133_woe);
+
+	if (!woe || !ndev)
+		return;
+	rtnl_lock();
+	zx279133_woe_unbind_netdev_locked(woe, ndev, false);
+	rtnl_unlock();
 }
 EXPORT_SYMBOL_GPL(zx279133_woe_unbind_netdev);
 
@@ -2445,10 +2498,28 @@ DEFINE_SHOW_ATTRIBUTE(zx279133_woe_debugfs);
 static int zx279133_woe_netdev_notify(struct notifier_block *nb,
 				      unsigned long event, void *ptr)
 {
+	struct zx279133_woe *woe = container_of(nb, struct zx279133_woe, netdev_nb);
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	int i;
 
-	if (event == NETDEV_UNREGISTER)
-		zx279133_woe_unbind_netdev(dev);
+	/* The notifier already holds RTNL. Explicit sysfs unbind forgets the
+	 * AP; unregister remembers its name for a same-radio recreation only.
+	 */
+	if (event == NETDEV_UNREGISTER) {
+		zx279133_woe_unbind_netdev_locked(woe, dev, true);
+	} else if (event == NETDEV_UP) {
+		mutex_lock(&woe->lock);
+		for (i = 0; i < ZX279133_WOE_MAX_BANDS; i++) {
+			struct zx279133_woe_band *b = &woe->bands[i];
+
+			if (!rcu_access_pointer(b->ndev) && b->netdev_name[0] &&
+			    !strcmp(b->netdev_name, dev->name) &&
+			    zx279133_woe_netdev_matches(b, dev))
+				zx279133_woe_bind_netdev_locked(woe, b, dev);
+		}
+		mutex_unlock(&woe->lock);
+	}
+	/* Never veto netdev registration/open on an optional offload engine. */
 	return NOTIFY_DONE;
 }
 

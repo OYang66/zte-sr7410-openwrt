@@ -52,7 +52,12 @@ boot() {
 		done
 
 		# Already active in mode 3? Skip reload and just bind
-		if ! grep -q 'active_mode=3' "$CTL" 2>/dev/null; then
+		# Active engine mode alone is insufficient after a bare module reload.
+		params_ready=1
+		for param in sr7410_woe_enable sr7410_single_mlo_sync sr7410_ap_bss_ready sr7410_dp_fastpath; do
+			[ "$(cat "/sys/module/ath12k/parameters/$param" 2>/dev/null)" = "Y" ] || params_ready=0
+		done
+		if ! grep -q 'active_mode=3' "$CTL" 2>/dev/null || [ "$params_ready" != "1" ]; then
 			logger -t sr7410-woe "Switching ZX279133 WOE to mode 3 and reloading ath12k cleanly"
 			echo "mode 3" > "$CTL" 2>/dev/null || exit 0
 			wifi down 2>/dev/null || true
@@ -170,10 +175,10 @@ EOW
 					done
 				done
 			fi
-			printf '%s' "$bound"
+			b="$bound"
 		}
 
-		b=$(bind_now)
+		bind_now
 		logger -t sr7410-woe "Initial dual-band bind mask=$b"
 		[ "$b" = "3" ] && exit 0
 
@@ -186,7 +191,7 @@ EOW
 					*tun*) exit 0 ;;
 				esac
 			fi
-			b=$(bind_now)
+			bind_now
 			if [ "$b" = "3" ]; then
 				logger -t sr7410-woe "Dual-band WOE mode 3 active & bound (mask=3)"
 				exit 0

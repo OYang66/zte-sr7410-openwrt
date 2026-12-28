@@ -1,0 +1,10 @@
+# SR7410 OEM module parameters must be refreshed after overlay pivot and before
+# S10boot/kmodloader; S12rom-sync is too late for preserved Extroot files.
+sr7410_sync_radio_params() {
+	if [ -f /rom/usr/libexec/sr7410-radio-sync ]; then
+		/bin/sh /rom/usr/libexec/sr7410-radio-sync || echo 'SR7410 radio parameter sync failed' >&2
+	else
+		/bin/sh /usr/libexec/sr7410-radio-sync || echo 'SR7410 radio parameter sync failed' >&2
+	fi
+}
+boot_hook_add preinit_main sr7410_sync_radio_params

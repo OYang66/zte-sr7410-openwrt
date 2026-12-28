@@ -1080,12 +1080,23 @@ static int ath12k_mac_txpower_recalc(struct ath12k *ar)
 			txpower = min(txpower, arvif->txpower);
 	}
 
-	if (txpower == -1)
-		return 0;
+	/* The cached limits and service-ready maximum use FW half-dBm units
+	 * (also used by the RRM link measurement response). Restore that default
+	 * when the last explicit vif limit disappears; returning here leaves the
+	 * previous fixed limit in firmware indefinitely.
+	 */
+	if (txpower == -1) {
+		txpower = ar->max_tx_power;
+	} else {
+		u32 requested = txpower * 2;
 
-	/* txpwr is set as 2 units per dBm in FW*/
-	txpower = min_t(u32, max_t(u32, ar->min_tx_power, txpower),
-			ar->max_tx_power) * 2;
+		txpower = clamp_t(u32, requested, ar->min_tx_power,
+				  ar->max_tx_power);
+		if (txpower != requested)
+			ath12k_warn(ar->ab,
+				    "txpower request %u half-dBm limited to %d by service-ready capability\n",
+				    requested, txpower);
+	}
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "txpower to set in hw %d\n",
 		   txpower / 2);
@@ -13247,6 +13258,13 @@ static int ath12k_mac_op_net_setup_tc(struct ieee80211_hw *hw,
 				      enum tc_setup_type type,
 				      void *type_data)
 {
+	/* NETDEV_REGISTER can reach this before the AP has a WOE netdev bind.
+	 * Register the flow block now; actual flow installation still requires
+	 * a live WOE band/PPU mapping. Do not admit station/monitor interfaces.
+	 */
+	if (vif->type != NL80211_IFTYPE_AP)
+		return -EOPNOTSUPP;
+
 	return zx279133_woe_setup_tc(dev, type, type_data);
 }
 

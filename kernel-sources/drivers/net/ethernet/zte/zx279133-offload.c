@@ -1910,8 +1910,10 @@ int zx279133_woe_setup_tc(struct net_device *dev, enum tc_setup_type type,
 	f->driver_block_list = &offload->block_cb_list;
 	switch (f->command) {
 	case FLOW_BLOCK_BIND:
-		if (!zx279133_woe_is_wifi_dev(offload->eth, dev))
-			return -EOPNOTSUPP;
+		/* ath12k admits only AP interfaces here. NETDEV_REGISTER precedes
+		 * the WOE netdev bind; register the block without requiring it.
+		 * Actual rules still require a live WOE mapping before HW setup.
+		 */
 		block_cb = flow_block_cb_lookup(f->block, zx279133_flow_block_cb, dev);
 		if (block_cb) {
 			flow_block_cb_incref(block_cb);

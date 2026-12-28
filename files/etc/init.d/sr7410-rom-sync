@@ -36,6 +36,9 @@ rom_sync_fingerprint() {
 		"$SYSROOT/rom/usr/share/ucode/luci/sr7410_conntrack.uc" \
 		"$SYSROOT/rom/www/luci-static/resources/view/status/connections.js" \
 		"$SYSROOT/rom/lib/upgrade/platform.sh" \
+		"$SYSROOT/rom/usr/libexec/sr7410-radio-sync" \
+		"$SYSROOT/rom/etc/modprobe.d/sr7410-radio.conf" \
+		"$SYSROOT/rom/etc/modules.d/50-sr7410-radio" \
 		2>/dev/null | sha256sum | awk '{print $1}'
 }
 
@@ -65,6 +68,7 @@ start() {
 		etc/init.d/rpcd \
 		etc/init.d/sr7410-rpcd-assets \
 		usr/libexec/sr7410-rpcd-sync \
+		usr/libexec/sr7410-radio-sync \
 		usr/sbin/sr7410-ota \
 		usr/sbin/sr7410-webflash \
 		usr/sbin/sr7410-switch-stock \
@@ -99,6 +103,8 @@ start() {
 		etc/sr7410-wifi/ath12k-2258-33dbm.ko \
 		etc/modules.d/05-sr7410-usb-ext4 \
 		etc/modules.d/50-sr7410-radio \
+		etc/modprobe.d/sr7410-radio.conf \
+		lib/preinit/89-sr7410-radio-params \
 		lib/upgrade/platform.sh \
 		lib/upgrade/sr7410-cpu.sh \
 		lib/upgrade/keep.d/sr7410-extra \

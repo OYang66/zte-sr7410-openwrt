@@ -9,6 +9,13 @@
 - `fixtures/issue25_web_network_harness.c`：实际协议源码及收发观察，native callback由桩替代；不模拟PHY、交换机或冷启动。
 - 见 [调查与验收边界](../docs/ISSUE24-25-8B4-RECOVERY.md)。
 
+## Issue 23 无线接口与参数回归
+
+- `test_issue23_wifi.py`：编译并执行实际源码提取的功率、flowblock 和 WOE 绑定 C 函数；Linux 上可设置 `SR7410_TEST_SANITIZE=1` 启用 ASan/UBSan。覆盖 20 轮双频接口重建、物理设备/命名空间/AP 门禁、显式解绑、引用清理、功率单位与失败重试，并执行真实参数同步脚本。
+- `fixtures/issue23_kernel_stubs.h`：最小主机控制流桩，不是内核锁或 QCN9274 固件仿真；不代替完整 ARM64 Image/modules 构建和实机验证。
+- `scripts/prepare_wifi_issue23_kernel.py` 与源摘要一致性门禁保证新源码实际进入独立构建，历史 Issue 17 重现入口不变。
+- 参见 [修复和发布边界](../docs/WIFI-ISSUE23-FIX.md)。
+
 ## 实时连接页 / rpcd 新反馈回归
 
 - `test_conntrack_runtime.py`：需 ucode，执行真实有界模块、真实大表文件、缓存/扫描/时间/回复边界、OFFLOAD/IPv6与完整RPC管道关闭；缺ucode时明确跳过，不作为通过。

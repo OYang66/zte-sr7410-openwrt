@@ -12,6 +12,8 @@
 
 > **8B4 实机验收失败反馈（Issue 24 / 25）**：新采集包的原厂前缀与旧样本一致，但测试者报告恢复模式 DHCP/ARP/HTTP 均不可达。**暂停 8B4 Web U-Boot 安装，不应再以它作为可靠兜底继续刷机**；旧版 EXE 尚未获得本轮源码围栏，勿继续点击其 8B4 安装按钮。仅保留识别、采集和只读干跑。详见 [调查与边界](docs/ISSUE24-25-8B4-RECOVERY.md)。
 
+> **Issue 23 无线新反馈**：已提供 [AP 重建 / 功率状态 / modprobe 参数源码修复与验证边界](docs/WIFI-ISSUE23-FIX.md)。已发布 V5R33 下载包尚不含此修复；诊断构建不能单独替换现有 Image 或模块。33 dBm 是监管上限，不代表实际 RF 输出保证。
+
 > **Issue #17 IPv6 与 `rpcd / 实时连接页` 修复状态（`V5R33 · #2261`）**：针对 [issue 17](https://github.com/OYang66/zte-sr7410-openwrt/issues/17) 报告的 IPv6 分片超时崩溃、`ip -6 rule` / `llGNework` / `sing-box` IPv6 TUN 报错，以及后续在高并发 P2P 时打开「实时连接」页导致的 `rpcd` crash loop 停服问题：**`V5R32` 已通过 `#2261` 统一重编 204 模块 ABI 并开启 `IPV6_MULTIPLE_TABLES` + `IPV6_SUBTREES`；`V5R33` 进一步合入 [实时连接页有界采样 / 10s 轮询 / rpcd 退避自愈修复](docs/RPCD-CONNTRACK-FIX.md)**（实机高并发 P2P 长期压测与 `8B4` 硬件验收待实机反馈复测）。详见 [IPv6 修复记录](docs/IPV6-ISSUE17-FIX.md)。
 
 ---
