@@ -39,6 +39,10 @@ rom_sync_fingerprint() {
 		"$SYSROOT/rom/usr/libexec/sr7410-radio-sync" \
 		"$SYSROOT/rom/etc/modprobe.d/sr7410-radio.conf" \
 		"$SYSROOT/rom/etc/modules.d/50-sr7410-radio" \
+		"$SYSROOT/rom/etc/init.d/sr7410-woe" \
+		"$SYSROOT/rom/usr/sbin/sr7410-woe-lab" \
+		"$SYSROOT/rom/usr/sbin/sr7410-wifi-watchdog" \
+		"$SYSROOT/rom/etc/hotplug.d/net/95-sr7410-woe" \
 		2>/dev/null | sha256sum | awk '{print $1}'
 }
 
@@ -88,7 +92,9 @@ start() {
 		etc/init.d/sr7410-cpufreq \
 		etc/init.d/sr7410-woe \
 		etc/init.d/sr7410-feature-guard \
-		etc/init.d/sr7410-openclash-guard
+		etc/init.d/sr7410-openclash-guard \
+		etc/hotplug.d/net/95-sr7410-woe \
+		etc/hotplug.d/iface/95-sr7410-pppoe-rps
 	do
 		sync_one "$rel" 0755 || return 1
 	done

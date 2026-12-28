@@ -2,9 +2,9 @@
 # SR7410 Track 2 ZX279133 WOE <-> ath12k bring-up & runtime control helper
 set -eu
 
-CTL="/sys/bus/platform/devices/19000000.ethernet/woe_ctl"
+CTL="${SR7410_WOE_CTL:-/sys/bus/platform/devices/19000000.ethernet/woe_ctl}"
 if [ ! -e "$CTL" ]; then
-	for cand in /sys/bus/platform/devices/*ethernet*/woe_ctl /sys/devices/platform/*/woe_ctl /sys/devices/platform/*/*/woe_ctl; do
+	for cand in /sys/devices/platform/soc/19000000.ethernet/woe_ctl /sys/bus/platform/devices/*ethernet*/woe_ctl /sys/devices/platform/*/woe_ctl /sys/devices/platform/*/*/woe_ctl; do
 		if [ -e "$cand" ]; then
 			CTL="$cand"
 			break
@@ -13,13 +13,176 @@ if [ ! -e "$CTL" ]; then
 fi
 DBG="/sys/kernel/debug/zx279133-woe"
 MOD="/lib/modules/6.18.38+/ath12k.ko"
+DEV5=""
+DEV2=""
 
 need_ctl() {
 	[ -w "$CTL" ] || { echo "ERROR: $CTL not found (not booted on Track 2 WOE kernel?)" >&2; exit 1; }
 }
 
+woe_policy_blocked() {
+	[ -f /etc/sr7410-woe-disable ] && return 0
+	if [ "$(uci -q get openclash.config.enable 2>/dev/null || true)" = "1" ]; then
+		case "$(uci -q get openclash.config.en_mode 2>/dev/null || true)" in
+			*tun*) return 0 ;;
+		esac
+	fi
+	for cfg in sqm qos eqos mwan3; do
+		if uci -q show "$cfg" 2>/dev/null | grep -Eq "\.(enable|enabled)='1'$"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+woe_active() {
+	[ -r "$CTL" ] && grep -q 'active_mode=[123]' "$CTL" 2>/dev/null
+}
+
+woe_band_active() {
+	local band="$1"
+	[ -r "$CTL" ] && grep -Eq "^band${band}[[:space:]].*attached=1[[:space:]].*active_mode=[123]" "$CTL" 2>/dev/null
+}
+
+woe_band_dev() {
+	local band="$1"
+	[ -r "$CTL" ] || return 0
+	awk -v b="band${band}" '$1 == b { for (i = 2; i <= NF; i++) if (substr($i, 1, 4) == "dev=") { print substr($i, 5); exit } }' "$CTL" 2>/dev/null || true
+}
+
+_select_ap_dev() {
+	local iface="$1" itype="$2" ifreq="$3"
+	[ -n "$iface" ] && [ "$itype" = "AP" ] && [ -n "$ifreq" ] || return 0
+	if [ "$ifreq" -ge 5000 ] 2>/dev/null; then
+		if [ -z "$DEV5" ]; then
+			DEV5="$iface"
+		else
+			case "$iface" in
+				*-ap0) DEV5="$iface" ;;
+			esac
+		fi
+	elif [ "$ifreq" -gt 2000 ] && [ "$ifreq" -lt 3000 ] 2>/dev/null; then
+		if [ -z "$DEV2" ]; then
+			DEV2="$iface"
+		else
+			case "$iface" in
+				*-ap0) DEV2="$iface" ;;
+			esac
+		fi
+	fi
+}
+
+discover_ap_devs() {
+	DEV5=""
+	DEV2=""
+	local cur="" cur_type="" cur_freq="" key="" rest=""
+	while read -r key rest; do
+		case "$key" in
+			phy\#*)
+				_select_ap_dev "$cur" "$cur_type" "$cur_freq"
+				cur=""
+				cur_type=""
+				cur_freq=""
+				;;
+			Interface)
+				_select_ap_dev "$cur" "$cur_type" "$cur_freq"
+				cur="${rest%%[[:space:]]*}"
+				cur_type=""
+				cur_freq=""
+				;;
+			type)
+				cur_type="${rest%%[[:space:]]*}"
+				;;
+			channel)
+				case "$rest" in
+					*"("*" MHz)"*)
+						cur_freq="${rest#*(}"
+						cur_freq="${cur_freq%% MHz*}"
+						;;
+				esac
+				;;
+		esac
+	done <<EOW
+$(iw dev 2>/dev/null || true)
+EOW
+	_select_ap_dev "$cur" "$cur_type" "$cur_freq"
+}
+
+flowtable_needs_reload() {
+	[ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)" = "1" ] || return 1
+	[ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)" = "1" ] || return 1
+	local ft="" dev=""
+	ft="$(nft list flowtable inet fw4 ft 2>/dev/null || true)"
+	[ -n "$ft" ] || return 0
+	for dev in "$@"; do
+		[ -n "$dev" ] || continue
+		case "$ft" in
+			*"\"$dev\""*|*" $dev "*|*" $dev,"*|*" $dev}"*) ;;
+			*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+apply_rps_rfs() {
+	local dev="" p="" q=""
+	for dev in eth0 pppoe-wan "$@"; do
+		[ -n "$dev" ] || continue
+		for q in /sys/class/net/"$dev"/queues/rx-*; do
+			[ -d "$q" ] || continue
+			[ "$(cat "$q/rps_cpus" 2>/dev/null || true)" = "3" ] || echo 3 > "$q/rps_cpus" 2>/dev/null || true
+			[ "$(cat "$q/rps_flow_cnt" 2>/dev/null || true)" = "2048" ] || echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
+		done
+	done
+	for p in /sys/class/net/phy*-ap*; do
+		[ -d "$p" ] || continue
+		for q in "$p"/queues/rx-*; do
+			[ -d "$q" ] || continue
+			[ "$(cat "$q/rps_cpus" 2>/dev/null || true)" = "3" ] || echo 3 > "$q/rps_cpus" 2>/dev/null || true
+			[ "$(cat "$q/rps_flow_cnt" 2>/dev/null || true)" = "2048" ] || echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
+		done
+	done
+}
+
+post_bind_sync() {
+	local force_fw4="${1:-0}" did_bind="${2:-0}" d5="${3:-}" d2="${4:-}"
+	local need_fw4=0
+	if [ "$force_fw4" = "1" ] || [ "$did_bind" = "1" ]; then
+		need_fw4=1
+	elif flowtable_needs_reload "$d5" "$d2"; then
+		need_fw4=1
+	fi
+
+	if [ "$need_fw4" = "1" ]; then
+		(
+			mkdir -p /var/lock
+			exec 9>/var/lock/sr7410-feature-guard.lock
+			_ft=0
+			while ! flock -n 9; do
+				_ft=$((_ft + 1))
+				[ "$_ft" -ge 20 ] && exit 1
+				sleep 1
+			done
+			if [ "$force_fw4" != "1" ]; then
+				if ! woe_active || woe_policy_blocked; then
+					exit 0
+				fi
+			fi
+			fw4 reload >/dev/null 2>&1 8>&- 9>&- || true
+			if [ "$(uci -q get openclash.config.enable 2>/dev/null || true)" = "1" ] && pidof clash >/dev/null 2>&1 && [ -x /etc/init.d/openclash ]; then
+				/etc/init.d/openclash reload "firewall" >/dev/null 2>&1 8>&- 9>&- || true
+			fi
+		) || return 1
+	fi
+
+	if [ "$force_fw4" = "1" ] || [ "$did_bind" = "1" ]; then
+		/etc/init.d/sr7410-irq-balance start >/dev/null 2>&1 8>&- 9>&- || true
+	fi
+	apply_rps_rfs "$d5" "$d2"
+}
+
 kick_2g_cal() {
-	if [ "$(uci -q get wireless.radio1.rxantenna)" = "6" ] && [ -z "$(uci -q changes wireless)" ]; then
+	if [ "$(uci -q get wireless.radio1.rxantenna 2>/dev/null || true)" = "6" ] && [ -z "$(uci -q changes wireless 2>/dev/null || true)" ]; then
 		if uci set wireless.radio1.rxantenna='2'; then
 			wifi reload radio1 2>/dev/null || true
 			sleep 6
@@ -31,52 +194,63 @@ kick_2g_cal() {
 }
 
 bind_active() {
-	dev5=""
-	dev2=""
-	cur=""
-	while IFS= read -r ln; do
-		case "$ln" in
-			*"Interface "*) cur="${ln##*Interface }" ;;
-			*"channel "*" MHz"*)
-				freq="${ln#*(}"
-				freq="${freq%% MHz*}"
-				if [ -n "$cur" ] && [ -n "$freq" ]; then
-					if [ "$freq" -ge 5000 ] 2>/dev/null; then
-						dev5="$cur"
-					elif [ "$freq" -gt 2000 ] 2>/dev/null; then
-						dev2="$cur"
-					fi
-				fi
-				;;
-		esac
-	done <<EOW
-$(iw dev 2>/dev/null)
-EOW
-	[ -n "$dev5" ] && echo "bind 0 $dev5" > "$CTL"
-	[ -n "$dev2" ] && echo "bind 1 $dev2" > "$CTL"
+	discover_ap_devs
+	if [ -n "$DEV5" ]; then
+		echo "bind 0 $DEV5" > "$CTL" || true
+	fi
+	if [ -n "$DEV2" ]; then
+		echo "bind 1 $DEV2" > "$CTL" || true
+	fi
+	post_bind_sync 1 1 "$DEV5" "$DEV2" || true
+	echo "Bound: 5G=${DEV5:-none} 2.4G=${DEV2:-none}"
+}
+
+rebind_active() {
+	[ -w "$CTL" ] || return 0
+	woe_active || return 0
+	woe_policy_blocked && return 0
+
 	(
 		mkdir -p /var/lock
-		exec 9>/var/lock/sr7410-feature-guard.lock
-		_ft=0
-		while ! flock -n 9; do
-			_ft=$((_ft + 1))
-			[ "$_ft" -ge 20 ] && break
+		exec 8>/var/lock/sr7410-woe-rebind.lock
+		_rt=0
+		while ! flock -n 8; do
+			_rt=$((_rt + 1))
+			[ "$_rt" -ge 15 ] && exit 0
 			sleep 1
 		done
-		fw4 reload >/dev/null 2>&1 || true
-		if [ "$(uci -q get openclash.config.enable)" = "1" ] && pidof clash >/dev/null 2>&1 && [ -x /etc/init.d/openclash ]; then
-			/etc/init.d/openclash reload "firewall" >/dev/null 2>&1 || true
+
+		woe_active || exit 0
+		woe_policy_blocked && exit 0
+
+		discover_ap_devs
+		did_bind=0
+		cur5="$(woe_band_dev 0)"
+		cur2="$(woe_band_dev 1)"
+
+		if [ -n "$DEV5" ] && woe_band_active 0 && [ "$cur5" != "$DEV5" ]; then
+			if echo "bind 0 $DEV5" > "$CTL" 2>/dev/null; then
+				did_bind=1
+				cur5="$DEV5"
+			fi
+		fi
+		if [ -n "$DEV2" ] && woe_band_active 1 && [ "$cur2" != "$DEV2" ]; then
+			if echo "bind 1 $DEV2" > "$CTL" 2>/dev/null; then
+				did_bind=1
+				cur2="$DEV2"
+			fi
+		fi
+
+		[ "$cur5" = "none" ] && cur5=""
+		[ "$cur2" = "none" ] && cur2=""
+
+		if [ -n "$cur5" ] || [ -n "$cur2" ]; then
+			post_bind_sync 0 "$did_bind" "$cur5" "$cur2" || exit 1
+			if [ "$did_bind" = "1" ]; then
+				logger -t sr7410-woe "Rebound active AP(s): 5G=${cur5:-none} 2.4G=${cur2:-none}" 2>/dev/null || true
+			fi
 		fi
 	)
-	/etc/init.d/sr7410-irq-balance start >/dev/null 2>&1 || true
-	for i in eth0 pppoe-wan $dev5 $dev2; do
-		for q in /sys/class/net/$i/queues/rx-*; do
-			[ -d "$q" ] || continue
-			echo 3 > "$q/rps_cpus" 2>/dev/null || true
-			echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
-		done
-	done
-	echo "Bound: 5G=${dev5:-none} 2.4G=${dev2:-none}"
 }
 
 reload_ath12k() {
@@ -84,7 +258,7 @@ reload_ath12k() {
 	wifi down 2>/dev/null || true
 	_d=0
 	while [ "$_d" -lt 15 ]; do
-		[ -z "$(ls /sys/class/net/phy*-ap* 2>/dev/null)" ] && break
+		[ -z "$(ls -d /sys/class/net/phy*-ap* /sys/class/net/phy*-sta* 2>/dev/null || true)" ] && break
 		sleep 1
 		_d=$((_d + 1))
 	done
@@ -185,19 +359,44 @@ case "${1:-status}" in
 		bind_active
 		cat "$CTL"
 		;;
+	rebind)
+		rebind_active
+		;;
 	bind5g)
 		need_ctl
-		echo "bind 0 ${2:-phy0-ap0}" > "$CTL"
+		target="${2:-}"
+		if [ -z "$target" ]; then
+			discover_ap_devs
+			target="${DEV5:-phy2-ap0}"
+		fi
+		echo "bind 0 $target" > "$CTL"
+		other="$(woe_band_dev 1)"
+		[ "$other" = "none" ] && other=""
+		post_bind_sync 1 1 "$target" "$other" || true
 		cat "$CTL"
 		;;
 	bind2g)
 		need_ctl
-		echo "bind 1 ${2:-phy1-ap0}" > "$CTL"
+		target="${2:-}"
+		if [ -z "$target" ]; then
+			discover_ap_devs
+			target="${DEV2:-phy3-ap0}"
+		fi
+		echo "bind 1 $target" > "$CTL"
+		other="$(woe_band_dev 0)"
+		[ "$other" = "none" ] && other=""
+		post_bind_sync 1 1 "$other" "$target" || true
 		cat "$CTL"
 		;;
 	unbind)
 		need_ctl
-		echo "unbind ${2:-phy0-ap0}" > "$CTL"
+		target="${2:-}"
+		if [ -z "$target" ]; then
+			target="$(woe_band_dev 0)"
+			[ "$target" = "none" ] && target=""
+			[ -z "$target" ] && target="phy2-ap0"
+		fi
+		echo "unbind $target" > "$CTL"
 		cat "$CTL"
 		;;
 	dump)
@@ -206,7 +405,7 @@ case "${1:-status}" in
 		dmesg | grep -iE 'WOE\[' | tail -n 12
 		;;
 	*)
-		echo "Usage: $0 {status|enable|disable|off|probe|tx|full|bind|bind5g [dev]|bind2g [dev]|unbind [dev]|dump}"
+		echo "Usage: $0 {status|enable|disable|off|probe|tx|full|bind|rebind|bind5g [dev]|bind2g [dev]|unbind [dev]|dump}"
 		exit 2
 		;;
 esac

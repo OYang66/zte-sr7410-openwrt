@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 #include <linux/dma-mapping.h>
 #include <linux/pci.h>
+#include <net/mac80211.h>
 #include "core.h"
 #include "debug.h"
 #include "dp.h"
@@ -195,6 +196,9 @@ void ath12k_dp_woe_detach(struct ath12k_base *ab)
 void ath12k_dp_woe_sync_vif(struct ath12k *ar, struct ath12k_link_vif *arvif)
 {
 	struct ath12k_base *ab = ar ? ar->ab : NULL;
+	struct wireless_dev *wdev;
+	struct net_device *ndev;
+	int ret;
 
 	if (!ab || !ab->dp.woe_band.active || !arvif || !arvif->ahvif)
 		return;
@@ -202,6 +206,33 @@ void ath12k_dp_woe_sync_vif(struct ath12k *ar, struct ath12k_link_vif *arvif)
 		return;
 	if (arvif->bank_id == DP_INVALID_BANK_ID)
 		return;
+
+	/*
+	 * Do NOT acquire rtnl_lock() here: callers hold wiphy_lock, and
+	 * global lock order is rtnl_lock -> wiphy_lock -> woe->lock.
+	 * For an AP vif in ath12k_mac_vdev_create(), wiphy_lock +
+	 * SDATA_STATE_RUNNING => IFF_UP already serializes against
+	 * unregister_netdevice() -> dev_close() -> ndo_stop() ->
+	 * NETDEV_UNREGISTER.
+	 */
+	wdev = ieee80211_vif_to_wdev(ath12k_ahvif_to_vif(arvif->ahvif));
+	ndev = wdev ? wdev->netdev : NULL;
+	if (!ndev || READ_ONCE(ndev->reg_state) != NETREG_REGISTERED)
+		return;
+
+	ret = zx279133_woe_bind_netdev(ab->dp.woe_band.band_id, ndev, NULL);
+	if (ret) {
+		if (ret == -EBUSY)
+			ath12k_info(ab,
+				    "SR7410 WOE band%u already bound; skipping %s (vdev=%u)\n",
+				    ab->dp.woe_band.band_id, ndev->name,
+				    arvif->vdev_id);
+		else
+			ath12k_warn(ab,
+				    "SR7410 WOE band%u auto-bind %s failed: %d\n",
+				    ab->dp.woe_band.band_id, ndev->name, ret);
+		return;
+	}
 
 	ath12k_info(ab,
 		    "SR7410 WOE sync_vif band%u: vdev=%u bank=%u encap=%u search=0x%x meta=0x%x ast=%u/%u lmac=%u pdev=%u\n",
@@ -226,17 +257,8 @@ void ath12k_dp_woe_peer_create(struct ath12k *ar, struct ath12k_link_vif *arvif,
 		return;
 	if (arvif->ahvif->vdev_type != WMI_VDEV_TYPE_AP)
 		return;
-
-	if (!sta) {
-		if (arvif->bank_id != DP_INVALID_BANK_ID)
-			zx279133_woe_sync_vif(ab->dp.woe_band.band_id,
-					      (u8)vdev_id, (u8)arvif->bank_id,
-					      arvif->ast_idx,
-					      (u8)arvif->ast_hash,
-					      ar->lmac_id,
-					      ar->pdev ? (u8)ar->pdev->pdev_id : 1);
+	if (!sta)
 		return;
-	}
 
 	zx279133_woe_add_sta(ab->dp.woe_band.band_id, (u8)vdev_id,
 			     addr, peer_id);

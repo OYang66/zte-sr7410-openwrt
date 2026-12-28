@@ -2,6 +2,49 @@
 # Activate ZX279133 WOE dual-band mode 3 AFTER eth0/PPU/IDM are initialized.
 # Opt-out: touch /etc/sr7410-woe-disable (or run: sr7410-woe-lab disable)
 START=96
+EXTRA_COMMANDS="rebind"
+EXTRA_HELP="	rebind	Rebind active AP interfaces to WOE and sync flowtable/RPS"
+
+woe_policy_blocked() {
+	[ -f /etc/sr7410-woe-disable ] && return 0
+	if [ "$(uci -q get openclash.config.enable)" = "1" ]; then
+		case "$(uci -q get openclash.config.en_mode)" in
+			*tun*) return 0 ;;
+		esac
+	fi
+	for cfg in sqm qos eqos mwan3; do
+		if uci -q show "$cfg" | grep -Eq "\.(enable|enabled)='1'$"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+find_woe_ctl() {
+	local cand=""
+	for cand in \
+		/sys/devices/platform/soc/19000000.ethernet/woe_ctl \
+		/sys/bus/platform/devices/19000000.ethernet/woe_ctl \
+		/sys/bus/platform/devices/*ethernet*/woe_ctl \
+		/sys/devices/platform/*/woe_ctl \
+		/sys/devices/platform/*/*/woe_ctl
+	do
+		if [ -w "$cand" ]; then
+			printf '%s' "$cand"
+			return 0
+		fi
+	done
+	return 1
+}
+
+current_bind_mask() {
+	local ctl="$1" m=0 d0="" d1=""
+	d0="$(awk '$1 == "band0" { for (i = 2; i <= NF; i++) if (substr($i, 1, 4) == "dev=") { print substr($i, 5); exit } }' "$ctl" 2>/dev/null)"
+	d1="$(awk '$1 == "band1" { for (i = 2; i <= NF; i++) if (substr($i, 1, 4) == "dev=") { print substr($i, 5); exit } }' "$ctl" 2>/dev/null)"
+	[ -n "$d0" ] && [ "$d0" != "none" ] && m=$((m + 1))
+	[ -n "$d1" ] && [ "$d1" != "none" ] && m=$((m + 2))
+	printf '%s' "$m"
+}
 
 boot() {
 	[ -f /etc/sr7410-woe-disable ] && return 0
@@ -14,9 +57,9 @@ boot() {
 		esac
 	fi
 	(
-		CTL="/sys/devices/platform/soc/19000000.ethernet/woe_ctl"
+		CTL="$(find_woe_ctl || true)"
 		MOD="/lib/modules/6.18.38+/ath12k.ko"
-		[ -w "$CTL" ] && [ -f "$MOD" ] || exit 0
+		[ -n "$CTL" ] && [ -w "$CTL" ] && [ -f "$MOD" ] || exit 0
 
 		# Wait for eth0 UP and PPU/NPU/IDM init (up to 60s)
 		i=0
@@ -63,7 +106,7 @@ boot() {
 			wifi down 2>/dev/null || true
 			d=0
 			while [ "$d" -lt 15 ]; do
-				if [ -z "$(ls /sys/class/net/phy*-ap* 2>/dev/null)" ]; then
+				if [ -z "$(ls -d /sys/class/net/phy*-ap* /sys/class/net/phy*-sta* 2>/dev/null)" ]; then
 					break
 				fi
 				sleep 1
@@ -111,7 +154,7 @@ boot() {
 			# Wait for 2.4G AP up (up to 30s) then run SR7410 2.4GHz RX calibration kick (RAM delta)
 			j=0
 			while [ "$j" -lt 15 ]; do
-				iw dev 2>/dev/null | grep -q 'channel .* (24[0-9][0-9] MHz)' && break
+				iw dev 2>/dev/null | awk '/^[[:space:]]*Interface[[:space:]]/{ap=0} /^[[:space:]]*type[[:space:]]+AP$/{ap=1} ap && /^[[:space:]]*channel[[:space:]].*\(24[0-9][0-9] MHz\)/{found=1} END{exit !found}' && break
 				sleep 2
 				j=$((j + 1))
 			done
@@ -126,59 +169,10 @@ boot() {
 			fi
 		fi
 
-		prev_mask=0
-		bind_now() {
-			local dev5="" dev2="" cur="" freq=""
-			while IFS= read -r ln; do
-				case "$ln" in
-					*"Interface "*) cur="${ln##*Interface }" ;;
-					*"channel "*" MHz"*)
-						freq="${ln#*(}"
-						freq="${freq%% MHz*}"
-						if [ -n "$cur" ] && [ -n "$freq" ]; then
-							if [ "$freq" -ge 5000 ] 2>/dev/null; then
-								dev5="$cur"
-							elif [ "$freq" -gt 2000 ] 2>/dev/null; then
-								dev2="$cur"
-							fi
-						fi
-						;;
-				esac
-			done <<EOW
-$(iw dev 2>/dev/null)
-EOW
-			local bound=0
-			[ -n "$dev5" ] && echo "bind 0 $dev5" > "$CTL" 2>/dev/null && bound=$((bound + 1))
-			[ -n "$dev2" ] && echo "bind 1 $dev2" > "$CTL" 2>/dev/null && bound=$((bound + 2))
-			if [ "$bound" -gt 0 ] && [ "$bound" != "$prev_mask" ]; then
-				prev_mask="$bound"
-				(
-					mkdir -p /var/lock
-					exec 9>/var/lock/sr7410-feature-guard.lock
-					_ft=0
-					while ! flock -n 9; do
-						_ft=$((_ft + 1))
-						[ "$_ft" -ge 20 ] && break
-						sleep 1
-					done
-					fw4 reload >/dev/null 2>&1 || true
-					if [ "$(uci -q get openclash.config.enable)" = "1" ] && pidof clash >/dev/null 2>&1 && [ -x /etc/init.d/openclash ]; then
-						/etc/init.d/openclash reload "firewall" >/dev/null 2>&1 || true
-					fi
-				)
-				/etc/init.d/sr7410-irq-balance start >/dev/null 2>&1 || true
-				for n in eth0 pppoe-wan $dev5 $dev2; do
-					for q in /sys/class/net/$n/queues/rx-*; do
-						[ -d "$q" ] || continue
-						echo 3 > "$q/rps_cpus" 2>/dev/null || true
-						echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
-					done
-				done
-			fi
-			b="$bound"
-		}
-
-		bind_now
+		if [ -x /usr/sbin/sr7410-woe-lab ]; then
+			/usr/sbin/sr7410-woe-lab rebind >/dev/null 2>&1 || true
+		fi
+		b="$(current_bind_mask "$CTL")"
 		logger -t sr7410-woe "Initial dual-band bind mask=$b"
 		[ "$b" = "3" ] && exit 0
 
@@ -186,12 +180,13 @@ EOW
 		k=0
 		while [ "$k" -lt 32 ]; do
 			sleep 3
-			if [ "$(uci -q get openclash.config.enable)" = "1" ]; then
-				case "$(uci -q get openclash.config.en_mode)" in
-					*tun*) exit 0 ;;
-				esac
+			if woe_policy_blocked; then
+				exit 0
 			fi
-			bind_now
+			if [ -x /usr/sbin/sr7410-woe-lab ]; then
+				/usr/sbin/sr7410-woe-lab rebind >/dev/null 2>&1 || true
+			fi
+			b="$(current_bind_mask "$CTL")"
 			if [ "$b" = "3" ]; then
 				logger -t sr7410-woe "Dual-band WOE mode 3 active & bound (mask=3)"
 				exit 0
@@ -204,4 +199,8 @@ EOW
 
 start() {
 	boot
+}
+
+rebind() {
+	[ -x /usr/sbin/sr7410-woe-lab ] && /usr/sbin/sr7410-woe-lab rebind
 }

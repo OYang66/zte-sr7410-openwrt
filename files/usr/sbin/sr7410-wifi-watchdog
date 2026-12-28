@@ -17,14 +17,17 @@ set_fail_count() {
 }
 
 has_enabled_iface() {
- local section device disabled
- for section in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
-  device="$(uci -q get "wireless.${section}.device")"
-  [ "$device" = "$1" ] || continue
-  disabled="$(uci -q get "wireless.${section}.disabled" || echo 0)"
-  [ "$disabled" = 1 ] || return 0
- done
- return 1
+	local section device disabled mode
+	for section in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+		device="$(uci -q get "wireless.${section}.device")"
+		[ "$device" = "$1" ] || continue
+		disabled="$(uci -q get "wireless.${section}.disabled" || echo 0)"
+		[ "$disabled" = 1 ] && continue
+		mode="$(uci -q get "wireless.${section}.mode" || echo ap)"
+		[ "$mode" = "sta" ] && continue
+		return 0
+	done
+	return 1
 }
 
 check_radio() {
@@ -52,7 +55,37 @@ check_radio() {
 		return 0
 	fi
 
-	ifname="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.interfaces[0].ifname" 2>/dev/null || true)"
+	# Select primary AP interface (skip STA/managed interfaces when STA+AP coexist)
+	ifname=""
+	ap_ifnames=""
+	idx=0
+	while :; do
+		cand="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.interfaces[${idx}].ifname" 2>/dev/null || true)"
+		if [ -z "$cand" ]; then
+			entry="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.interfaces[${idx}]" 2>/dev/null || true)"
+			[ -n "$entry" ] || break
+			idx=$((idx + 1))
+			continue
+		fi
+		imode="$(printf '%s' "$status_json" | jsonfilter -e "@.${radio}.interfaces[${idx}].config.mode" 2>/dev/null || true)"
+		if [ "$imode" != "sta" ]; then
+			case "$cand" in
+				*-sta*) ;;
+				*)
+					ap_ifnames="${ap_ifnames}${ap_ifnames:+ }${cand}"
+					if [ -z "$ifname" ]; then
+						ifname="$cand"
+					else
+						case "$cand" in
+							*-ap0) ifname="$cand" ;;
+						esac
+					fi
+					;;
+			esac
+		fi
+		idx=$((idx + 1))
+	done
+
 	if [ -n "$ifname" ]; then
 		hostapd_json="$(ubus -S call "hostapd.${ifname}" get_status 2>/dev/null || true)"
 		cac_active="$(printf '%s' "$hostapd_json" | jsonfilter -e '@.dfs.cac_active' 2>/dev/null || true)"
@@ -93,12 +126,32 @@ check_radio() {
 
 	if [ "$stale" -eq 0 ]; then
 		set_fail_count "$radio" 0
-		# Keep wireless RPS/RFS active even if iface was created after packet_steering
-		for q in /sys/class/net/"$ifname"/queues/rx-*; do
-			[ -d "$q" ] || continue
-			[ "$(cat "$q/rps_cpus" 2>/dev/null)" = "3" ] || echo 3 > "$q/rps_cpus" 2>/dev/null || true
-			[ "$(cat "$q/rps_flow_cnt" 2>/dev/null)" = "2048" ] || echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
+		# Keep wireless RPS/RFS active on all AP interfaces even if created after packet_steering
+		for ap_dev in $ap_ifnames; do
+			for q in /sys/class/net/"$ap_dev"/queues/rx-*; do
+				[ -d "$q" ] || continue
+				[ "$(cat "$q/rps_cpus" 2>/dev/null)" = "3" ] || echo 3 > "$q/rps_cpus" 2>/dev/null || true
+				[ "$(cat "$q/rps_flow_cnt" 2>/dev/null)" = "2048" ] || echo 2048 > "$q/rps_flow_cnt" 2>/dev/null || true
+			done
 		done
+		# Backstop: if WOE mode 3 is active while this AP is unbound, trigger idempotent rebind
+		if [ -n "$ifname" ] && [ ! -f /etc/sr7410-woe-disable ] && [ -x /usr/sbin/sr7410-woe-lab ]; then
+			woe_ctl=""
+			for cand_ctl in \
+				/sys/devices/platform/soc/19000000.ethernet/woe_ctl \
+				/sys/bus/platform/devices/*ethernet*/woe_ctl \
+				/sys/devices/platform/*/woe_ctl \
+				/sys/devices/platform/*/*/woe_ctl
+			do
+				if [ -r "$cand_ctl" ]; then
+					woe_ctl="$cand_ctl"
+					break
+				fi
+			done
+			if [ -n "$woe_ctl" ] && grep -q 'active_mode=[123]' "$woe_ctl" 2>/dev/null && ! grep -q "dev=${ifname}[[:space:]]" "$woe_ctl" 2>/dev/null && grep -q 'dev=none' "$woe_ctl" 2>/dev/null; then
+				/usr/sbin/sr7410-woe-lab rebind >/dev/null 2>&1 || true
+			fi
+		fi
 		return 0
 	fi
 
