@@ -11,11 +11,29 @@ function run_opt(args) {
 	let parts = ['/usr/sbin/sr7410-wifi-opt'];
 	for (let a in args)
 		push(parts, shell_quote(a));
-	let fd = popen(join(' ', parts) + ' 2>/tmp/sr7410-wifi-opt-rpc.err', 'r');
+	let marker = '__SR7410_WIFI_OPT_ERR__';
+	let cmd = 'err=$(mktemp /tmp/sr7410-wifi-opt-rpc.XXXXXX) || exit 1; ' +
+		'trap \'rm -f "$err"\' EXIT; ' +
+		join(' ', parts) + ' 2>"$err"; rc=$?; ' +
+		'if [ "$rc" -ne 0 ] && [ -s "$err" ]; then printf "\\n' + marker + '\\n"; cat "$err"; fi; ' +
+		'exit "$rc"';
+	let fd = popen(cmd, 'r');
 	if (!fd)
 		return { ok: false, error: '无法启动 sr7410-wifi-opt' };
-	let out = trim(fd.read('all') || '');
+	let raw = fd.read('all') || '';
 	let rc = fd.close() || 0;
+	let out = raw;
+	let err = '';
+	let mpos = index(out, '\n' + marker + '\n');
+	if (mpos >= 0) {
+		err = trim(substr(out, mpos + length(marker) + 2));
+		out = trim(substr(out, 0, mpos));
+	} else if (index(out, marker + '\n') === 0) {
+		err = trim(substr(out, length(marker) + 1));
+		out = '';
+	} else {
+		out = trim(out);
+	}
 	try {
 		let obj = json(out);
 		if (type(obj) == 'object') {
@@ -24,7 +42,6 @@ function run_opt(args) {
 			return obj;
 		}
 	} catch (e) {}
-	let err = trim(readfile('/tmp/sr7410-wifi-opt-rpc.err') || '');
 	return { ok: false, error: out || err || 'Wi-Fi 信道优化后端未返回有效 JSON' };
 }
 

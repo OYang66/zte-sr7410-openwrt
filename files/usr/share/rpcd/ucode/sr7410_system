@@ -11,30 +11,53 @@ function shell_quote(value) {
 	return "'" + replace('' + (value ?? ''), /'/g, "'\\''") + "'";
 }
 
-function run_cmd(cmd) {
+function run_cmd_raw(cmd) {
 	let fd = popen(cmd, 'r');
 	if (!fd)
 		return { code: 1, output: '' };
 	let out = fd.read('all') || '';
 	let rc = fd.close();
-	return { code: rc || 0, output: trim(out) };
+	return { code: rc || 0, output: out };
+}
+
+function run_cmd(cmd) {
+	let res = run_cmd_raw(cmd);
+	res.output = trim(res.output);
+	return res;
 }
 
 function run_ota(args) {
 	let parts = ['/usr/sbin/sr7410-ota'];
 	for (let a in args)
 		push(parts, shell_quote(a));
-	let res = run_cmd(join(' ', parts) + ' 2>/tmp/sr7410-ota-rpc.err');
+	let marker = '__SR7410_OTA_ERR__';
+	let cmd = 'err=$(mktemp /tmp/sr7410-ota-rpc.XXXXXX) || exit 1; ' +
+		'trap \'rm -f "$err"\' EXIT; ' +
+		join(' ', parts) + ' 2>"$err"; rc=$?; ' +
+		'if [ "$rc" -ne 0 ] && [ -s "$err" ]; then printf "\\n' + marker + '\\n"; cat "$err"; fi; ' +
+		'exit "$rc"';
+	let res = run_cmd_raw(cmd);
+	let stdout = res.output;
+	let err = '';
+	let mpos = index(stdout, '\n' + marker + '\n');
+	if (mpos >= 0) {
+		err = trim(substr(stdout, mpos + length(marker) + 2));
+		stdout = trim(substr(stdout, 0, mpos));
+	} else if (index(stdout, marker + '\n') === 0) {
+		err = trim(substr(stdout, length(marker) + 1));
+		stdout = '';
+	} else {
+		stdout = trim(stdout);
+	}
 	try {
-		let obj = json(res.output);
+		let obj = json(stdout);
 		if (type(obj) == 'object') {
 			if (res.code !== 0 && obj.ok !== false)
 				obj.ok = false;
 			return obj;
 		}
 	} catch (e) {}
-	let err = rtxt('/tmp/sr7410-ota-rpc.err');
-	return { ok: false, error: res.output || err || 'OTA 后端未返回有效 JSON' };
+	return { ok: false, error: stdout || err || 'OTA 后端未返回有效 JSON' };
 }
 
 const methods = {

@@ -6,7 +6,7 @@
 [ "$(uci -q get openclash.config.enable)" = "1" ] || exit 0
 
 case "$INTERFACE" in
-	wan|wan2|wan_*|vwan*) ;;
+	wan|wan2|wan_*|vwan*|wwan|wwan*) ;;
 	*) exit 0 ;;
 esac
 
@@ -44,4 +44,4 @@ mkdir "$LOCK" 2>/dev/null || exit 0
 	fi
 	touch "$MARKER" || exit 1
 	logger -t sr7410-openclash "OpenClash $operation synchronized after $INTERFACE ifup"
-) &
+) </dev/null >/dev/null 2>&1 &

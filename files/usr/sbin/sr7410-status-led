@@ -90,6 +90,12 @@ while kill -0 "$OWNER" 2>/dev/null; do
     if json_load "$status"; then
         json_get_vars up l3_device || true
     fi
+    if [ "$uplink" = wan ] && { [ "$up" != 1 ] || [ -z "$l3_device" ]; }; then
+        wwan_status="$(ubus call network.interface.wwan status 2>/dev/null || echo '{}')"
+        if json_load "$wwan_status"; then
+            json_get_vars up l3_device || true
+        fi
+    fi
     ok=0
     if [ "$up" = 1 ] && [ -n "$l3_device" ]; then
         gw="$(ip -4 route show default dev "$l3_device" 2>/dev/null | awk '/via/ {print $3; exit}')"

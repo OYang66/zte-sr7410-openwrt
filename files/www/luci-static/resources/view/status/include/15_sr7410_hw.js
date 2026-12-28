@@ -138,6 +138,8 @@ return baseclass.extend({
 			npuBadge = badge('NPU 硬加速运行中', '#fff', '#2e9e5b');
 		else if (npu.state === 'standby')
 			npuBadge = badge('NPU 已开启待命', '#fff', '#3b82f6');
+		else if (npu.state === 'degraded')
+			npuBadge = badge('NPU 卸载降级', '#fff', '#f0ad4e');
 		else if (npu.state === 'bypassed')
 			npuBadge = badge('NPU 硬件就绪 · 当前改走软加速', '#fff', '#0ea5e9');
 		else if (npu.state === 'error')

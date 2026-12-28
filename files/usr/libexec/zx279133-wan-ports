@@ -95,6 +95,21 @@ add_zone() {
 config_load firewall
 config_foreach add_zone zone
 
+CUR_WAN_PORTS=""
+HAVE_CUR_WAN_PORTS=0
+if [ -r "$ATTR" ]; then
+	CUR_WAN_PORTS=" $(cat "$ATTR" 2>/dev/null | tr '\n' ' ') "
+	HAVE_CUR_WAN_PORTS=1
+fi
+
+is_currently_wan() {
+	[ "$HAVE_CUR_WAN_PORTS" = 1 ] || return 2
+	case "$CUR_WAN_PORTS" in
+		*" $1 "*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 # First clear any port that is no longer in a WAN zone so we never temporarily
 # exceed the hardware 3-WAN limit when swapping WAN ports.
 for dev in /sys/class/net/*; do
@@ -108,11 +123,20 @@ for dev in /sys/class/net/*; do
 	fi
 	case "$WAN_PORTS" in
 		*" $dev "*) ;;
-		*) echo "$dev 0" > "$ATTR" 2>/dev/null || true ;;
+		*)
+			if is_currently_wan "$dev"; then
+				echo "$dev 0" > "$ATTR" 2>/dev/null || true
+			elif [ "$?" = 2 ]; then
+				echo "$dev 0" > "$ATTR" 2>/dev/null || true
+			fi
+			;;
 	esac
 done
 
 for dev in $WAN_PORTS; do
 	[ -n "$dev" ] || continue
+	if is_currently_wan "$dev"; then
+		continue
+	fi
 	echo "$dev 1" > "$ATTR" 2>/dev/null || true
 done

@@ -80,6 +80,16 @@ function wait_service_state(proc, expected) {
 	return sh_out(settle) == want;
 }
 
+function find_br_lan_section(u) {
+	let found = null;
+	u.load('network');
+	u.foreach('network', 'device', (s) => {
+		if (!found && s.name == 'br-lan' && s['.name'])
+			found = s['.name'];
+	});
+	return found;
+}
+
 const methods = {
 	nat_iptv_status: {
 		call: function() {
@@ -113,19 +123,36 @@ const methods = {
 	set_multicast: {
 		args: { igmp_snooping: true, igmp_proxy: true, mld_proxy: true },
 		call: function(req) {
+			let uci = cursor();
+			let br_sec = find_br_lan_section(uci);
+			if (!br_sec)
+				return { ok: false, error: '未找到 br-lan 网桥配置节点' };
 			let sn = req.args.igmp_snooping ? '1' : '0';
-			system(`uci set network.@device[0].igmp_snooping='${sn}' 2>/dev/null; uci commit network; echo ${sn} > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true`);
+			let res = service_command(`uci set ${shell_quote('network.' + br_sec + '.igmp_snooping=' + sn)} && uci commit network`);
+			if (!res.ok)
+				return res;
+			if (!writefile('/sys/class/net/br-lan/bridge/multicast_snooping', sn + '\n')) {
+				// Live bridge sysfs may be absent if br-lan is down; only fail if bridge exists.
+				if (sh_out('test -e /sys/class/net/br-lan/bridge/multicast_snooping && echo 1 || echo 0') == '1')
+					return { ok: false, error: '无法写入 br-lan 组播侦听状态' };
+			}
 			if (req.args.igmp_proxy) {
-				system(`uci set igmpproxy.@igmpproxy[0].quickleave='1' 2>/dev/null; uci commit igmpproxy 2>/dev/null; /etc/init.d/igmpproxy enable 2>/dev/null; /etc/init.d/igmpproxy restart 2>/dev/null || true`);
+				if (sh_out('test -x /etc/init.d/igmpproxy && echo 1 || echo 0') != '1')
+					return { ok: false, error: '未安装 igmpproxy 服务' };
+				res = service_command(`uci set igmpproxy.@igmpproxy[0].quickleave='1' && uci commit igmpproxy && /etc/init.d/igmpproxy enable && /etc/init.d/igmpproxy restart`);
 			} else {
-				system(`/etc/init.d/igmpproxy stop 2>/dev/null; /etc/init.d/igmpproxy disable 2>/dev/null || true`);
+				res = service_command(`if [ -x /etc/init.d/igmpproxy ]; then /etc/init.d/igmpproxy stop && /etc/init.d/igmpproxy disable; fi`);
 			}
+			if (!res.ok)
+				return res;
 			if (req.args.mld_proxy) {
-				system(`/etc/init.d/omcproxy enable 2>/dev/null; /etc/init.d/omcproxy restart 2>/dev/null || true`);
+				if (sh_out('test -x /etc/init.d/omcproxy && echo 1 || echo 0') != '1')
+					return { ok: false, error: '未安装 omcproxy 服务' };
+				res = service_command(`/etc/init.d/omcproxy enable && /etc/init.d/omcproxy restart`);
 			} else {
-				system(`/etc/init.d/omcproxy stop 2>/dev/null; /etc/init.d/omcproxy disable 2>/dev/null || true`);
+				res = service_command(`if [ -x /etc/init.d/omcproxy ]; then /etc/init.d/omcproxy stop && /etc/init.d/omcproxy disable; fi`);
 			}
-			return { ok: true };
+			return res;
 		}
 	},
 
@@ -135,19 +162,43 @@ const methods = {
 			let port = req.args.port || 'lan-cpu1';
 			if (!(port in ['lan1', 'lan-cpu0', 'lan-cpu2', 'lan-cpu1']))
 				return { ok: false, error: '无效网口' };
+			let uci = cursor();
+			let br_sec = find_br_lan_section(uci);
+			if (!br_sec)
+				return { ok: false, error: '未找到 br-lan 网桥配置节点' };
 			let vlan = replace(req.args.vlan || '', /[^0-9]/g, '');
-			// First restore all 4 LAN ports to br-lan cleanly
-			system(`uci delete network.iptv 2>/dev/null; uci delete network.br_iptv 2>/dev/null`);
+			if (vlan != '' && (+vlan <= 0 || +vlan >= 4095))
+				return { ok: false, error: 'IPTV VLAN ID 必须为 1 ~ 4094 的整数' };
+			let br_ref = 'network.' + br_sec;
+			let cmds = [
+				'uci -q delete network.iptv || true',
+				'uci -q delete network.br_iptv || true'
+			];
 			for (let p in ['lan1', 'lan-cpu0', 'lan-cpu2', 'lan-cpu1']) {
-				system(`uci del_list network.@device[0].ports='${p}' 2>/dev/null; uci add_list network.@device[0].ports='${p}'`);
+				push(cmds, `uci -q del_list ${shell_quote(br_ref + '.ports=' + p)} || true`);
+				push(cmds, `uci add_list ${shell_quote(br_ref + '.ports=' + p)}`);
 			}
 			if (req.args.enabled) {
-				let wan_dev = (vlan != '' && +vlan > 0 && +vlan < 4095) ? `eth0.${vlan}` : 'eth0';
-				system(`uci del_list network.@device[0].ports='${port}'`);
-				system(`uci set network.br_iptv=device; uci set network.br_iptv.name='br-iptv'; uci set network.br_iptv.type='bridge'; uci add_list network.br_iptv.ports='${wan_dev}'; uci add_list network.br_iptv.ports='${port}'`);
-				system(`uci set network.iptv=interface; uci set network.iptv.proto='none'; uci set network.iptv.device='br-iptv'; uci set network.iptv.sr7410_port='${port}'; uci set network.iptv.sr7410_vlan='${vlan}'`);
+				let wan_dev = vlan != '' ? `eth0.${vlan}` : 'eth0';
+				push(cmds, `uci -q del_list ${shell_quote(br_ref + '.ports=' + port)}`);
+				push(cmds, `uci set network.br_iptv=device`);
+				push(cmds, `uci set network.br_iptv.name='br-iptv'`);
+				push(cmds, `uci set network.br_iptv.type='bridge'`);
+				push(cmds, `uci add_list ${shell_quote('network.br_iptv.ports=' + wan_dev)}`);
+				push(cmds, `uci add_list ${shell_quote('network.br_iptv.ports=' + port)}`);
+				push(cmds, `uci set network.iptv=interface`);
+				push(cmds, `uci set network.iptv.proto='none'`);
+				push(cmds, `uci set network.iptv.device='br-iptv'`);
+				push(cmds, `uci set ${shell_quote('network.iptv.sr7410_port=' + port)}`);
+				push(cmds, `uci set ${shell_quote('network.iptv.sr7410_vlan=' + vlan)}`);
 			}
-			system(`uci commit network && /etc/init.d/network reload >/dev/null 2>&1 &`);
+			push(cmds, 'uci commit network');
+			let res = service_command(join(' && ', cmds));
+			if (!res.ok) {
+				system('uci -q revert network >/dev/null 2>&1 || true');
+				return res;
+			}
+			system('/etc/init.d/network reload </dev/null >/dev/null 2>&1 &');
 			return { ok: true };
 		}
 	},
