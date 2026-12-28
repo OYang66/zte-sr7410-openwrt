@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "web_qualification.h"
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -1042,8 +1043,9 @@ static int cmd_install_web_uboot(const char *prefix_path, int dry_run) {
         return 1;
     }
 
+    /* Identify the profile read-only before any writable device open. */
     int fd6 = open("/dev/mtd6", O_RDONLY);
-    int fd7 = open("/dev/mtd7", dry_run ? O_RDONLY : O_RDWR);
+    int fd7 = open("/dev/mtd7", O_RDONLY);
     if (fd6 < 0 || fd7 < 0) {
         fprintf(stderr, "ERROR: failed to open /dev/mtd6 or /dev/mtd7: %s\n", strerror(errno));
         if (fd6 >= 0) close(fd6);
@@ -1084,6 +1086,11 @@ static int cmd_install_web_uboot(const char *prefix_path, int dry_run) {
     const SlotProfile *prof = find_profile_by_prefix_crc(cur_crc);
     if (!prof) {
         fprintf(stderr, "ERROR: unsupported B-slot prefix CRC32=%08x\n", cur_crc);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    if (!dry_run && !sr7410_web_install_qualified(prof->id)) {
+        fprintf(stderr, "ERROR: %s Web Recovery networking is not device-qualified (issue 25); dry-run only\n", prof->id);
         free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
         return 1;
     }
@@ -1144,6 +1151,27 @@ static int cmd_install_web_uboot(const char *prefix_path, int dry_run) {
         free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
         return 0;
     }
+
+    /* Only qualified targets reach a writable open. Recheck the contents
+     * after reopening so the read-only gate cannot authorize changed data.
+     */
+    int fd_write = open("/dev/mtd7", O_RDWR);
+    struct mtd_info_user mi_write;
+    uint32_t gate_prefix_crc = 0, gate_header_crc = 0;
+    memset(&mi_write, 0, sizeof(mi_write));
+    if (fd_write < 0 || ioctl(fd_write, MEMGETINFO, &mi_write) != 0 ||
+        mi_write.size != MTD_SLOT_SIZE || mi_write.erasesize != EB_SIZE ||
+        read_mtd_crc(fd_write, 0, LEN_PREFIX, &gate_prefix_crc, NULL) < 0 ||
+        gate_prefix_crc != cur_crc ||
+        read_mtd_crc(fd_write, prof->off_header, LEN_HEADER, &gate_header_crc, NULL) < 0 ||
+        gate_header_crc != crc32_update(0, b_hdr, LEN_HEADER)) {
+        fprintf(stderr, "ERROR: writable reopen failed or B-slot changed after the read-only gate\n");
+        if (fd_write >= 0) close(fd_write);
+        free(old_pfx); free(new_pfx); free(b_hdr); close(fd6); close(fd7);
+        return 1;
+    }
+    close(fd7);
+    fd7 = fd_write;
 
     /* 1. Header-Last: invalidate B-slot header FIRST */
     emit_progress("invalidate_header", 0, 1, "erasing");

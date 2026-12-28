@@ -10,6 +10,8 @@
 > **适配版本**：已适配原厂 **`V1.0.0.6B3.8000`**、**`V1.0.0.7B4.8000`** 与 **`V1.0.0.8B4.8000`**（内置 **华邦 Winbond** 与混用 **江波龙 Foresee `F35SQB002G`** SPI-NAND 驱动），**严格防跨版本错刷**；所有个人密码、MAC、射频校准及宽带信息已完全脱敏。
 > 其中 **`8B4` 专属不死 Web U-Boot（`UBOOT-B-PREFIX-WEB-8B4.bin`）、`SR7410-WEB-8B4-V5R33.bin` 与 80 MiB 整槽镜像已完成逆向偏移校验、CRC32/SHA-256 校验、SquashFS 双向解包及全套仿真单元测试，尚未完成真实 `8B4` 物理机冷启动与 Reset 恢复页验收**，见 [8B4 适配与验收记录](docs/STOCK-8B4-ADAPTATION.md)。
 
+> **8B4 实机验收失败反馈（Issue 24 / 25）**：新采集包的原厂前缀与旧样本一致，但测试者报告恢复模式 DHCP/ARP/HTTP 均不可达。**暂停 8B4 Web U-Boot 安装，不应再以它作为可靠兜底继续刷机**；旧版 EXE 尚未获得本轮源码围栏，勿继续点击其 8B4 安装按钮。仅保留识别、采集和只读干跑。详见 [调查与边界](docs/ISSUE24-25-8B4-RECOVERY.md)。
+
 > **Issue #17 IPv6 与 `rpcd / 实时连接页` 修复状态（`V5R33 · #2261`）**：针对 [issue 17](https://github.com/OYang66/zte-sr7410-openwrt/issues/17) 报告的 IPv6 分片超时崩溃、`ip -6 rule` / `llGNework` / `sing-box` IPv6 TUN 报错，以及后续在高并发 P2P 时打开「实时连接」页导致的 `rpcd` crash loop 停服问题：**`V5R32` 已通过 `#2261` 统一重编 204 模块 ABI 并开启 `IPV6_MULTIPLE_TABLES` + `IPV6_SUBTREES`；`V5R33` 进一步合入 [实时连接页有界采样 / 10s 轮询 / rpcd 退避自愈修复](docs/RPCD-CONNTRACK-FIX.md)**（实机高并发 P2P 长期压测与 `8B4` 硬件验收待实机反馈复测）。详见 [IPv6 修复记录](docs/IPV6-ISSUE17-FIX.md)。
 
 ---
@@ -97,13 +99,13 @@
 | :--- | :--- | :--- | :--- |
 | **`V1.0.0.7B4.8000`** | `SR7410-WEB-7B4-V5R33.bin` | `SR7410-SSH-Flasher.exe` | 7B4 专用，严禁跨刷 6B3 / 8B4 |
 | **`V1.0.0.6B3.8000`** | `SR7410-WEB-6B3-V5R33.bin` | `SR7410-SSH-Flasher.exe` | 6B3 专用，严禁跨刷 7B4 / 8B4 |
-| **`V1.0.0.8B4.8000`** | `SR7410-WEB-8B4-V5R33.bin` | `SR7410-SSH-Flasher.exe` | 8B4 专用（已通过离线+仿真校验，待真实 `8B4` 硬件首次上电验证） |
+| **`V1.0.0.8B4.8000`** | `SR7410-WEB-8B4-V5R33.bin` | `SR7410-SSH-Flasher.exe` | 历史8B4离线产物；恢复网络验收失败，暂停Web安装，勿作可靠兜底 |
 
 > 已刷旧版（V5R17+）的用户可直接在路由器后台 **「系统 → 备份与升级」** 检测并一键在线升级（或本地上传对应 `.bin`）。
 
 ### 免拆机 2 步刷入（强烈推荐先装不死 Web U-Boot）
 
-> 🛡️ **安全架构**：刷写仅操作 B 槽并采用 Header-Last 提交，原厂 A 槽保持只读兜底；`6B3 / 7B4 / 8B4` 均提供各自独立的不死 Web U-Boot（严禁混用或借用前缀），可通过按住 Reset 键进入恢复后台切回原厂。该设计不能保证任意闪存批次、掉电或错误操作下“绝不变砖”（`8B4` 尚未在实体机完成首次冷启动与 Reset 恢复页验收）。
+> 🛡️ **安全架构**：刷写设计仅操作 B 槽并采用 Header-Last 提交，保留原厂 A 槽回退条件；各版本前缀严禁混用。**8B4 已报告 Reset 恢复网络失败，暂停安装，不能当作可靠救援兜底**；该设计不能保证任意闪存批次、掉电或错误操作下“绝不变砖”。
 
 1. **原厂 SSH 刷入不死 Web U-Boot（5~10 秒）**
    先开启原厂 SSH（方法参考 [OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410)），电脑网线接路由器 **`LAN2` 口**，运行 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 不死 Web U-Boot）点击 **「一键刷入不死 Web U-Boot」**。

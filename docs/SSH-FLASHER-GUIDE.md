@@ -1,6 +1,8 @@
-# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（6B3 / 7B4 / 8B4 通用）
+# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（6B3 / 7B4；8B4 恢复入口暂停安装）
 
-> ⭐ **强烈建议优先刷入不死 Web U-Boot！** `SR7410-SSH-Flasher.exe` 顶部已内置 **「一键刷入不死 Web U-Boot（`6B3 / 7B4 / 8B4` 自动适配）」** 卡片（5~10 秒完成、只写 B 槽、失败自动回退原厂 A 槽）。装好不死 Web U-Boot 后，后续只需按住 Reset 键上电访问 `http://192.168.5.1/` 即可在浏览器上传 `.bin` 刷机或无损切换原厂系统，**详见 [docs/WEB-UBOOT-GUIDE.md](WEB-UBOOT-GUIDE.md)**。
+> **8B4 新反馈**：恢复模式 DHCP/ARP/HTTP 已被 [Issue 25](https://github.com/OYang66/zte-sr7410-openwrt/issues/25) 报告不可达。暂停安装 8B4 Web 前缀，不要用旧版工具继续写入或把它当作可靠兜底；本轮只修改源码、未重打包发布。保留原厂 A 槽和现有备份，先核对安装记录。[调查与边界](ISSUE24-25-8B4-RECOVERY.md)。
+
+> `SR7410-SSH-Flasher.exe` 提供 Web 前缀安装入口，6B3/7B4 按各自设备资格使用。**8B4 已有恢复网络失败反馈，暂停安装**；新源码保留只读干跑，但旧版 EXE 还没有本轮围栏。Header-Last 保留原厂 A 槽回退条件，不是任意故障下自动恢复的保证。详见 [Web 恢复教程](WEB-UBOOT-GUIDE.md)。
 >
 > 本教程同时介绍 `SR7410-SSH-Flasher.exe` 通过原厂 SSH 直接刷写 B 槽固件（支持原厂 `V1.0.0.6B3.8000`、`V1.0.0.7B4.8000` 与 `V1.0.0.8B4.8000`）的完整操作方法。
 

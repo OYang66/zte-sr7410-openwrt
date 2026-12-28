@@ -63,6 +63,21 @@ def write_readiness_reason(probe: DeviceProbeResult) -> str:
     return ""
 
 
+# Geometry/CRC acceptance is not a cold-boot networking qualification.
+# Issue 25 reports no DHCP/ARP/HTTP on real 8B4 hardware. Keep it read-only
+# until a new recovery implementation has independent device acceptance.
+WEB_INSTALL_QUALIFIED_PROFILES = frozenset({"6B3", "7B4"})
+
+
+def web_install_readiness_reason(probe: DeviceProbeResult, dry_run: bool = False) -> str:
+    reason = write_readiness_reason(probe)
+    if reason:
+        return reason
+    if not dry_run and probe.profile_id not in WEB_INSTALL_QUALIFIED_PROFILES:
+        return f"{probe.profile_id} Web 恢复网络未通过实机验收（issue 25）；仅允许只读干跑，禁止安装"
+    return ""
+
+
 REMOTE_WORK_DIR = "/tmp/sr7410_flash"
 REMOTE_BIN_PATH = f"{REMOTE_WORK_DIR}/sr7410_flash_b"
 
@@ -1064,7 +1079,7 @@ class SR7410SSHClient:
         Header-Last preserves the A-slot fallback; device acceptance is separate.
         """
         t_start = time.monotonic()
-        reason = write_readiness_reason(probe)
+        reason = web_install_readiness_reason(probe, dry_run=dry_run)
         if not self.is_connected or not probe.can_flash_b or reason or not probe.b_header_valid:
             return FlashResult(False, dry_run, f"安全门禁拦截: {reason or probe.block_reason or 'SSH/B Header 未就绪'}")
 

@@ -1,4 +1,5 @@
 #include "web_recovery.h"
+#include "web_diagnostics.h"
 
 static struct web_runtime g_rt;
 static uint8_t g_tx_frame[1536] __attribute__((aligned(64)));
@@ -40,7 +41,14 @@ int web_eth_tx(const uint8_t *frame, uint32_t len) {
     if (len > sizeof(g_tx_frame)) return -1;
     for (uint32_t i = 0; i < len; i++) g_tx_frame[i] = frame[i];
     dcache_clean((uint64_t)(uintptr_t)g_tx_frame, len);
-    return ((send_fn)(uintptr_t)nat(UB6B3_ETH_SEND))(g_tx_frame, (int)len);
+    int rc = ((send_fn)(uintptr_t)nat(UB6B3_ETH_SEND))(g_tx_frame, (int)len);
+    if (rc < 0) {
+        g_rt.diag_tx_failed++;
+        if (g_rt.diag_tx_failed == 1) web_puts("[WEB] native eth_send returned an error\n");
+    } else {
+        g_rt.diag_tx_queued++;
+    }
+    return rc;
 }
 
 int web_nand_cmd(int argc, char *const argv[]) {
@@ -79,6 +87,7 @@ void web_led_set(int red_on, int white_on) {
 }
 
 static void web_packet_hook(uint8_t *pkt, uint32_t len) {
+    g_rt.diag_rx_frames++;
     web_net_rx(&g_rt, pkt, len, web_now_ms());
 }
 
@@ -109,6 +118,7 @@ int __attribute__((section(".text.web_recovery_entry"))) web_recovery_entry(void
     (void)cmd; (void)flag;
     for (uint8_t *p = __bss_start; p < __bss_end; p++) *p = 0;
     uint64_t g = get_gd();
+    if (g < 0xa0000000ull || g >= 0xc0000000ull - 0x78u) return -1;
     uint64_t base = *(volatile uint64_t *)(uintptr_t)(g + 0x70);
     if (base < 0xa0000000ull || base >= 0xc0000000ull) return -1;
 
@@ -128,7 +138,9 @@ int __attribute__((section(".text.web_recovery_entry"))) web_recovery_entry(void
     web_puts(" Press Ctrl-C on serial to exit.\n");
     web_puts("========================================\n");
 
+    web_puts("[WEB] stage: native net_init\n");
     ((void_int_fn)(uintptr_t)nat(UB6B3_NET_INIT))();
+    web_puts("[WEB] stage: native eth_init\n");
     int rc = ((void_int_fn)(uintptr_t)nat(UB6B3_ETH_INIT))();
     if (rc < 0) {
         web_puts("[WEB] eth_init failed!\n");
@@ -136,24 +148,41 @@ int __attribute__((section(".text.web_recovery_entry"))) web_recovery_entry(void
     }
 
     uint64_t dev = *(volatile uint64_t *)(uintptr_t)nat(UB6B3_DEVICE_SLOT);
-    if (dev >= 0x80000000ull && dev < 0xc0000000ull) {
+    if (dev >= 0x80000000ull && dev < 0xc0000000ull - 0x60u) {
         for (int i = 0; i < 6; i++) g_rt.server_mac[i] = *(volatile uint8_t *)(uintptr_t)(dev + 0x14 + i);
     } else {
-        g_rt.server_mac[0] = 0x02; g_rt.server_mac[1] = 0x74; g_rt.server_mac[2] = 0x10;
-        g_rt.server_mac[3] = 0x00; g_rt.server_mac[4] = 0x05; g_rt.server_mac[5] = 0x01;
+        web_puts("[WEB] invalid native device pointer; protocol loop not started\n");
+        ((void_int_fn)(uintptr_t)nat(UB6B3_ETH_HALT))();
+        return -1;
+    }
+    if (!web_mac_valid(g_rt.server_mac)) {
+        web_puts("[WEB] invalid native MAC; protocol loop not started\n");
+        ((void_int_fn)(uintptr_t)nat(UB6B3_ETH_HALT))();
+        return -1;
     }
 
     web_net_init(&g_rt);
     hook_packet_rx();
-    web_puts("[WEB] HTTP/DHCP/ARP ready at http://192.168.5.1/\n");
+    web_puts("[WEB] protocol loop initialized; physical RX/TX and HTTP reachability unverified\n");
 
     uint32_t last_blink = web_now_ms();
+    uint32_t last_diag = last_blink;
     int blink = 0;
 
     while (1) {
         ((void_int_fn)(uintptr_t)nat(UB6B3_ETH_RX))();
         uint32_t t = web_now_ms();
         web_net_tick(&g_rt, t);
+
+        if (t - last_diag >= 5000u) {
+            last_diag = t;
+            switch (web_io_observed(g_rt.diag_rx_frames, g_rt.diag_tx_queued, g_rt.diag_tx_failed)) {
+            case WEB_IO_NO_RX: web_puts("[WEB] diag: no frame reached RX hook\n"); break;
+            case WEB_IO_TX_FAILED: web_puts("[WEB] diag: native TX callback failed\n"); break;
+            case WEB_IO_RX_ONLY: web_puts("[WEB] diag: RX frames seen, no TX queued\n"); break;
+            default: web_puts("[WEB] diag: RX/TX callbacks seen; protocol reachability still unverified\n"); break;
+            }
+        }
 
         if (t - last_blink >= 350u) {
             last_blink = t;

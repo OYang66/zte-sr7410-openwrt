@@ -153,6 +153,9 @@ struct web_runtime {
     enum web_pending_action pending_action;
     char     status_msg[256];
     int      last_result;    /* 0=idle, 1=ok, -1=err */
+    uint32_t diag_rx_frames;
+    uint32_t diag_tx_queued;
+    uint32_t diag_tx_failed;
 };
 
 /* Helpers in web_main.c */

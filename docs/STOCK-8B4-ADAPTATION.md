@@ -2,6 +2,10 @@
 
 ## 状态
 
+**2026-12-28 更新：实机恢复网络验收未通过。** [Issue 24](https://github.com/OYang66/zte-sr7410-openwrt/issues/24) 提供新采集包，[Issue 25](https://github.com/OYang66/zte-sr7410-openwrt/issues/25) 报告恢复模式 DHCP 不分配、静态 IP 下 ARP Incomplete、HTTP 超时。当前不能视为“只待首次测试”；应暂停 8B4 Web 安装，保留识别/采集/只读干跑。新源码增加写入围栏和诊断，尚未重打包或发布，故障根因与修复实机验收仍未完成。详见 [本轮调查](ISSUE24-25-8B4-RECOVERY.md)。
+
+以下为原离线发布记录，不代表已通过实机验收：
+
 基于 **V5R33 / Kernel `#2261`**，已完成原厂 `V1.0.0.8B4.8000` 的全套适配与 `UBOOT-B-PREFIX-WEB-8B4.bin` 不死 Web U-Boot 构建，并已并入 `final-release/v5r33-public`（产出 `SR7410-WEB-8B4-V5R33.bin` 与 `SR7410-SSH-Flasher.exe`）。
 当前已完成离线二进制、CRC32/SHA-256、SquashFS 双向解包与全部仿真单元测试；未连接实体设备执行 UART、NAND 写入或重启操作，**`8B4` 真实物理机冷启动与按住 Reset 键进入 `192.168.5.1` Web 恢复页面仍待实机首次验收**。
 
@@ -47,8 +51,8 @@ python -m unittest discover -s tests -p test_webflash_8b4.py -v
 
 ## 尚未完成的实机资格
 
-- 真实 `8B4` 物理机上的不死 Web U-Boot 冷启动及按住 Reset 键恢复页验收（已通过离线 `UBOOT-B-PREFIX-WEB-8B4.bin` 反汇编、CRC32/SHA-256 及仿真单测校验）。
+- 真实 `8B4` 设备已反馈 Reset 恢复模式网络不可达（Issue 25）；须先定位并修复，再进行冷启动与恢复页验收，不能以离线反汇编/CRC/仿真替代。
 - 新镜像真实 `8B4` 启动、overlay 挂载、双频连接/DHCP/双向载荷、热/冷启动和故障回退。
 - 新硬件批次的 SPI-NAND/ECC 和供电时序验收。
 
-上述实机项尚未在真实 `8B4` 设备运行，暂不标记硬件通过。
+项目作者本轮未连接实机；已收到测试者的恢复网络失败反馈。上述资格不能标记通过，也不能再表述为“尚无实机反馈”。

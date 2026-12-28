@@ -32,6 +32,7 @@ from ssh_flasher import (
     SR7410SSHClient,
     get_embedded_web_uboot_path,
     write_readiness_reason,
+    web_install_readiness_reason,
 )
 from stock_collector import (
     COLLECTOR_PROFILES,
@@ -69,8 +70,8 @@ def matching_validation(probe: DeviceProbeResult, bundle: FirmwareBundle, report
                 and (not bundle.profile_id or bundle.profile_id == probe.profile_id))
 
 
-def web_uboot_ready(probe: Optional[DeviceProbeResult]) -> bool:
-    if not probe or not probe.can_flash_b or not probe.b_header_valid or write_readiness_reason(probe):
+def web_uboot_ready(probe: Optional[DeviceProbeResult], dry_run: bool = False) -> bool:
+    if not probe or not probe.can_flash_b or not probe.b_header_valid or web_install_readiness_reason(probe, dry_run=dry_run):
         return False
     try:
         get_embedded_web_uboot_path(probe.profile_id)
@@ -1820,8 +1821,14 @@ class SR7410FlasherApp(ctk.CTk):
             and self.probe_res.can_flash_b
             and web_uboot_ready(self.probe_res)
         )
+        can_dryrun_web_uboot = bool(
+            not self.busy and self.ssh.is_connected
+            and web_uboot_ready(self.probe_res, dry_run=True)
+        )
         if can_web_uboot and self.probe_res:
             ub_txt = f"⭐ 一键刷入不死 Web U-Boot [{self.probe_res.profile_id}]（Header-Last 原子写入）"
+        elif self.probe_res and web_install_readiness_reason(self.probe_res):
+            ub_txt = web_install_readiness_reason(self.probe_res)
         else:
             ub_txt = f"Web U-Boot 阻止：{self.probe_res.profile_id or '未知'} 门禁/同版内置资源未就绪" if self.probe_res else "Web U-Boot（需连接原厂 A 槽并通过体检）"
         self.btn_install_web_uboot.configure(
@@ -1830,7 +1837,7 @@ class SR7410FlasherApp(ctk.CTk):
             fg_color="#0284C7" if can_web_uboot else "#334155",
             hover_color="#0369A1" if can_web_uboot else "#334155",
         )
-        self.btn_dryrun_web_uboot.configure(state="normal" if can_web_uboot else "disabled")
+        self.btn_dryrun_web_uboot.configure(state="normal" if can_dryrun_web_uboot else "disabled")
 
         can_collect = (not self.busy) and self.ssh.is_connected
         self.btn_start_collect.configure(
@@ -1840,7 +1847,7 @@ class SR7410FlasherApp(ctk.CTk):
         )
 
     def _on_install_web_uboot_click(self, dry_run: bool = False) -> None:
-        if self.busy or not self.ssh.is_connected or not web_uboot_ready(self.probe_res):
+        if self.busy or not self.ssh.is_connected or not web_uboot_ready(self.probe_res, dry_run=dry_run):
             return
         prof_id = self.probe_res.profile_id
         if not dry_run:

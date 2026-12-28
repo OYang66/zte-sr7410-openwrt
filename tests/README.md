@@ -2,6 +2,13 @@
 
 本目录包含面向实际源码（而非仅字符串检查）的自动化回归测试套件，涵盖 LuCI UI、RPC、运行时脚本、C 编解码与固件打包校验。
 
+## Issue 24 / 25：8B4 恢复网络与安装围栏
+
+- `test_issue24_25_recovery.py`：Python 源码门禁（AST执行，不运行Tk窗口）、完整native C假MTD路径、真实ARP/DHCP/HTTP协议帧与收发glue、只读新原厂ZIP的Header/前缀核验。
+- `fixtures/issue25_native_harness.c`：重定向所有设备/内核路径，验证8B4正式安装在可写打开之前被拒绝、干跑无擦写。
+- `fixtures/issue25_web_network_harness.c`：实际协议源码及收发观察，native callback由桩替代；不模拟PHY、交换机或冷启动。
+- 见 [调查与验收边界](../docs/ISSUE24-25-8B4-RECOVERY.md)。
+
 ## 实时连接页 / rpcd 新反馈回归
 
 - `test_conntrack_runtime.py`：需 ucode，执行真实有界模块、真实大表文件、缓存/扫描/时间/回复边界、OFFLOAD/IPv6与完整RPC管道关闭；缺ucode时明确跳过，不作为通过。
