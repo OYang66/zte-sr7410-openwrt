@@ -162,9 +162,20 @@ void ath12k_dp_woe_detach(struct ath12k_base *ab)
 		spin_lock_bh(&dp->woe_np1_lock);
 		__skb_queue_purge(&dp->woe_np1_msdu_list);
 		spin_unlock_bh(&dp->woe_np1_lock);
-		spin_lock_bh(&dp->woe_rx_paddr_lock);
-		hash_init(dp->woe_rx_paddr_ht);
-		spin_unlock_bh(&dp->woe_rx_paddr_lock);
+		{
+			struct ath12k_rx_desc_info *d;
+			struct hlist_node *tmp;
+			int bkt;
+
+			spin_lock_bh(&dp->woe_rx_paddr_lock);
+			hash_for_each_safe(dp->woe_rx_paddr_ht, bkt, tmp, d,
+					   woe_paddr_node) {
+				hlist_del_init(&d->woe_paddr_node);
+				d->woe_paddr = 0;
+				d->woe_in_hw = 0;
+			}
+			spin_unlock_bh(&dp->woe_rx_paddr_lock);
+		}
 	}
 	if (dp->woe_band.tx_hw_enabled && hw_alive) {
 		u32 cc_cfg;

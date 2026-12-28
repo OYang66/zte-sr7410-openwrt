@@ -1374,6 +1374,8 @@ enum zx279133_ethtool_stat {
 	ZX279133_STAT_RX_PAGE_LOOKUP_MISSES,
 	ZX279133_STAT_RX_JUMBO_DROPS,
 	ZX279133_STAT_RX_DESCRIPTOR_FLAG_DROPS,
+	ZX279133_STAT_RX_DROP_UNMAPPED_PPU,
+	ZX279133_STAT_RX_DROP_WOE_UNBOUND,
 	ZX279133_STAT_RX_PAGE_ALLOC_FAILURES,
 	ZX279133_STAT_RX_COPY_FALLBACKS,
 	ZX279133_STAT_RX_SKB_ALLOC_FAILURES,
@@ -1445,6 +1447,8 @@ static const char zx279133_gstrings_stats[ZX279133_STAT_COUNT][ETH_GSTRING_LEN] 
 	"rx_page_lookup_misses",
 	"rx_jumbo_drops",
 	"rx_descriptor_flag_drops",
+	"rx_drop_unmapped_ppu",
+	"rx_drop_woe_unbound",
 	"rx_page_alloc_failures",
 	"rx_copy_fallbacks",
 	"rx_skb_alloc_failures",
@@ -1600,6 +1604,10 @@ static void zx279133_get_ethtool_stats(struct net_device *ndev,
 				u64_stats_read(&stats->rx_jumbo_drops);
 			rx_data[ZX279133_STAT_RX_DESCRIPTOR_FLAG_DROPS] =
 				u64_stats_read(&stats->rx_descriptor_flag_drops);
+			rx_data[ZX279133_STAT_RX_DROP_UNMAPPED_PPU] =
+				u64_stats_read(&stats->rx_drop_unmapped_ppu);
+			rx_data[ZX279133_STAT_RX_DROP_WOE_UNBOUND] =
+				u64_stats_read(&stats->rx_drop_woe_unbound);
 			rx_data[ZX279133_STAT_RX_PAGE_ALLOC_FAILURES] =
 				u64_stats_read(&stats->rx_page_alloc_failures);
 			rx_data[ZX279133_STAT_RX_COPY_FALLBACKS] =
@@ -2701,40 +2709,33 @@ static void zx279133_native_phy_resume_snapshot(struct phy_device *phydev,
     phydev_info(phydev, "R862_PHY_RESUME_END phase=%s core_rc=%d\n", phase, core_rc);
 }
 
-/* Experimental prerequisite for this board's suspended external PHY.
- * Resume completion only proves BMCR.PDOWN cleared; it does not prove that
- * copper negotiation or the transmitter's selected SerDes mode is ready.
- * Retain latch-low semantics and propagate the first MDIO errno. The bounded
- * 100 x 100ms negotiation budget follows phy_poll_aneg_done(), not a change
- * to the Uni PLL/CDR timeout. No producer, PHY configuration, cached state,
- * or Uni MMIO is changed here. This is same-interface hot-reopen only.
+/* Do not block rtnl_lock + phydev->lock for 10s when no cable is plugged in.
+ * Preserve latch-low BMSR reads and propagate real MDIO I/O errors immediately;
+ * if copper link is still down after resume, let phylink bring the link up
+ * asynchronously via mac_prepare()/mac_link_up() once autoneg completes.
  */
 static int zx279133_native_phy_copper_ready(struct phy_device *phydev)
 {
-    unsigned int i;
-    int first = 0, status = 0, mode = 0, ret = -ETIMEDOUT;
+	int first, status, mode;
+	bool ready;
 
-    lockdep_assert_held(&phydev->lock);
-    for (i = 0; i < 100; i++) {
-        first = phy_read(phydev, MII_BMSR);
-        if (first < 0) { ret = first; break; }
-        status = phy_read(phydev, MII_BMSR);
-        if (status < 0) { ret = status; break; }
-        mode = phy_read_mmd(phydev, MDIO_MMD_VEND1, 0x7580);
-        if (mode < 0) { ret = mode; break; }
-        if ((status & BMSR_LSTATUS) &&
-            (phydev->autoneg != AUTONEG_ENABLE || (status & BMSR_ANEGCOMPLETE)) &&
-            (((mode & 0x3f) == 0x16 && phydev->interface == PHY_INTERFACE_MODE_2500BASEX) ||
-             ((mode & 0x3f) == 0x02 && phydev->interface == PHY_INTERFACE_MODE_SGMII))) {
-            ret = 0;
-            break;
-        }
-        if (i != 99)
-            msleep(100);
-    }
-    phydev_info(phydev, "R891_COPPER_PREREQUISITE rc=%d samples=%u bmsr1=%d bmsr2=%d serdes=%d interface=%d\n",
-                ret, i < 100 ? i + 1 : i, first, status, mode, phydev->interface);
-    return ret;
+	lockdep_assert_held(&phydev->lock);
+	first = phy_read(phydev, MII_BMSR);
+	if (first < 0)
+		return first;
+	status = phy_read(phydev, MII_BMSR);
+	if (status < 0)
+		return status;
+	mode = phy_read_mmd(phydev, MDIO_MMD_VEND1, 0x7580);
+	if (mode < 0)
+		return mode;
+	ready = (status & BMSR_LSTATUS) &&
+		(phydev->autoneg != AUTONEG_ENABLE || (status & BMSR_ANEGCOMPLETE)) &&
+		(((mode & 0x3f) == 0x16 && phydev->interface == PHY_INTERFACE_MODE_2500BASEX) ||
+		 ((mode & 0x3f) == 0x02 && phydev->interface == PHY_INTERFACE_MODE_SGMII));
+	phydev_info(phydev, "R891_COPPER_PREREQUISITE ready=%d bmsr1=%d bmsr2=%d serdes=%d interface=%d\n",
+		    ready, first, status, mode, phydev->interface);
+	return 0;
 }
 
 static int zx279133_native_open(struct zx279133_eth *eth, struct net_device *ndev)

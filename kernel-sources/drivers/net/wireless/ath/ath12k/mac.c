@@ -4301,7 +4301,8 @@ static void ath12k_mac_bss_info_changed(struct ath12k *ar,
 		ret = ath12k_sr7410_start_ap_ready(ar, arvif, info);
 		if (ret) {
 			ath12k_warn(ar->ab, "AP completed-BSS start failed: %d\n", ret);
-			return;
+			changed &= ~(BSS_CHANGED_BEACON_ENABLED |
+				     BSS_CHANGED_BEACON);
 		}
 	}
 
