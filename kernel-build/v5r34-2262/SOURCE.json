@@ -20,7 +20,7 @@
     "drivers/net/ethernet/zte/zx279133-idm.c": "303678a7b96953bab7b86e63f4ec23f5ac41dd3d807ca0c3805859531b6284db",
     "drivers/net/ethernet/zte/zx279133-netdev.c": "618556ed6eaebf2d41790f44ae8ebfa2b60834bcdeb986c4911e1d76140f12f5",
     "drivers/net/ethernet/zte/zx279133-offload.c": "320c4f2c362df52144168798765487ce10f7d5c2a3ce2ef98211b2afe8ae4a5f",
-    "drivers/net/ethernet/zte/zx279133-woe.c": "3ad6f72824c0ff04ce8e7902984fa89229aa469ad2a84e8938a2dba6eb4c7101",
+    "drivers/net/ethernet/zte/zx279133-woe.c": "645760ee3fca66d7223facb0669b7b49bb55af66b38a17f3890ffe558b5ff4bf",
     "drivers/net/ethernet/zte/zx279133.h": "d352d295cdb3ca2d0fe669ad38daabe417dfdd0227ae1108189492743845b75f",
     "drivers/net/wireless/ath/ath12k/core.c": "34b5ee839d488da1cad2fcbc753e3c084e1d94f6ecb6a13cd3279231f55c53a6",
     "drivers/net/wireless/ath/ath12k/core.h": "13300fff76330d3996edf5cbf1c9b22fb2ba7d7396453f95d28a41d0e3f87ba5",

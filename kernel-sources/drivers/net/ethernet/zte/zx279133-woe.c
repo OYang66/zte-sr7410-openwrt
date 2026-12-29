@@ -1522,7 +1522,7 @@ static bool zx279133_woe_netdev_matches(struct zx279133_woe_band *b,
 
 	return b->attached && dev_net(ndev) == &init_net && wdev &&
 	       wdev->iftype == NL80211_IFTYPE_AP && wdev->wiphy &&
-	       wiphy_dev(wdev->wiphy)->parent == b->wifi.wifi_dev;
+	       wiphy_dev(wdev->wiphy) == b->wifi.wifi_dev;
 }
 
 static void zx279133_woe_bind_netdev_locked(struct zx279133_woe *woe,

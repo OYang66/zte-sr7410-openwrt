@@ -55,7 +55,7 @@ struct wireless_dev { int iftype; struct wiphy *wiphy; };
 static int init_net, other_net;
 struct net_device { char name[IFNAMSIZ]; int reg_state; int *net; struct wireless_dev *ieee80211_ptr; u8 dev_addr[6]; };
 #define dev_net(d) ((d)->net)
-#define wiphy_dev(w) (&(w)->dev)
+#define wiphy_dev(w) ((w)->dev.parent)
 struct notifier_block { int unused; };
 struct zx279133_eth { struct device *dev; };
 struct zx279133_woe_band { bool attached; u8 band_id, active_mode, bank_id, vdev_id; u16 ppu_port; struct net_device *ndev; char netdev_name[IFNAMSIZ]; struct { struct device *wifi_dev; } wifi; };
