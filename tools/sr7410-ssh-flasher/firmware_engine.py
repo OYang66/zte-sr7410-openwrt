@@ -116,7 +116,8 @@ for _p in STOCK_PROFILES.values():
 
 KNOWN_PREFIX_SHA256 = {
     "78a726c652d244f720059a6ce1957c80a0b61c17ea57e743e0bfe9e1a3496ff6": "原厂 V1.0.0.8B4.8000 U-Boot 前缀",
-    "159fcc3e7392df4b85e19d006270fc1020613187a9484db163b023e5efc55583": "8B4 不死 Web U-Boot 前缀",
+    "27a2d02a2881b422a8873899c0afe1ae9e57190ef85cf02567a6e9e762d4d272": "8B4 不死 Web U-Boot 前缀",
+    "159fcc3e7392df4b85e19d006270fc1020613187a9484db163b023e5efc55583": "8B4 早期候选 Web U-Boot 前缀",
     "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133": "原厂 V1.0.0.6B3.8000 U-Boot 前缀",
     "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69": "6B3 增强版 U-Boot 前缀 (支持 DHCP/TFTP 救援)",
     "6bafecb0c7750dc2f2a6f37c9019ce8a91bcbb305fb37addae000b67c1fb0bf4": "6B3 不死 Web U-Boot 前缀",

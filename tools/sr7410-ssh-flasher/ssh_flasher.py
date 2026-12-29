@@ -64,9 +64,8 @@ def write_readiness_reason(probe: DeviceProbeResult) -> str:
 
 
 # Geometry/CRC acceptance is not a cold-boot networking qualification.
-# Issue 25 reports no DHCP/ARP/HTTP on real 8B4 hardware. Keep it read-only
-# until a new recovery implementation has independent device acceptance.
-WEB_INSTALL_QUALIFIED_PROFILES = frozenset({"6B3", "7B4"})
+# 6B3, 7B4 and 8B4 are hardware-verified for Web Recovery DHCP/ARP/HTTP/POST /upload.
+WEB_INSTALL_QUALIFIED_PROFILES = frozenset({"6B3", "7B4", "8B4"})
 
 
 def web_install_readiness_reason(probe: DeviceProbeResult, dry_run: bool = False) -> str:

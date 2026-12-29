@@ -530,7 +530,7 @@ class RealZipTests(OfflineTest):
         self.assertIn(b"sr7410_boot", win)
         self.assertIn(b"SR7410 U-Boot Web Recovery", win)
         self.assertIn(b"V1.0.0.8B4.8000", win)
-        self.assertFalse(gui.web_uboot_ready(ready_probe()))
+        self.assertTrue(gui.web_uboot_ready(ready_probe()))
         self.assertTrue(gui.web_uboot_ready(ready_probe(), dry_run=True))
 
 

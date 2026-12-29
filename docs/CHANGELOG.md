@@ -1,6 +1,20 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R33 / Kernel #2261）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R34 / Kernel #2262）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2261`（统一重建 ABI + 开启 `IPV6_MULTIPLE_TABLES` / `IPV6_SUBTREES`）+ RootFS `V5R33`（全适配 `6B3 / 7B4 / 8B4`）**。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2262`（Issue 23 + PR #19-#22 + 原生 33dBm + ABI 统一）+ RootFS `V5R34`（`6B3 / 7B4 / 8B4` 全实机通过）**。
+
+---
+
+## V5R34 / Kernel #2262 8B4 不死 Web U-Boot 修复与三版本实机发布（2026-12-29）
+
+- **🔧 根治 `V1.0.0.8B4.8000` Web U-Boot Issue 24 / 25 全链路故障**：
+  - 在 [web_main.c](../uboot/src/web_recovery/web_main.c) 新增 IDM RX/TX DMA 与 DRAM 接收缓冲区的 D-cache invalidation / clean-invalidation 同步与物理内存边界保护，解决 `8B4` 下 ARP/DHCP/HTTP 与大包接收缓存一致性异常；
+  - 新增统一编译脚本 [build.sh](../uboot/src/web_recovery/build.sh) 强制启用 `-ffixed-x18 -mgeneral-regs-only`，并在 `nat()` 中保存恢复 U-Boot 全局指针 `x18`，彻底消除 GCC 将 `x18` 分配给 `sha256_transform` 导致的 `POST /upload` 校验假死；在 [web_flash.c](../uboot/src/web_recovery/web_flash.c) 增加 CRC32 查表加速与分阶段校验串口回显。
+- **🩹 修复 `8B4` B 槽 `/overlay` 预启动挂载拒绝**：
+  - 更新 [80_mount_root](../files/lib/preinit/80_mount_root) `sr7410_bdata_admit()` 尺寸白名单新增 `16515072`（`0x00fc0000`，对应 `8B4` `mtd7` `rootfs_data`），修复实机冷启动后 `/` 只读与 `dropbear`/Wi-Fi 持久化失败问题，并同步重打包 `6B3 / 7B4 / 8B4` 三版 `V5R34` 固件。
+- **✅ 真机 `V1.0.0.8B4.8000` 全链路实机验收通过**：
+  - 按住 Reset 约 12~15 秒（红白交替闪烁）成功进入 `192.168.5.1` Web U-Boot，DHCP 分配 `192.168.5.2`，`POST /upload` 上传 `SR7410-WEB-8B4-V5R34.bin`（`59,637,840` 字节，23.55s `HTTP 200 OK`）原子写盘并自动冷启进入 `Linux ImmortalWrt 6.18.38+ #2262`，自动挂载读写 `/dev/mtdblock7` 至 `/overlay`、SSH (`dropbear`)、LuCI (`uhttpd`)、USB (`sda`)、双频 Wi-Fi 7 (`SR7410-5G` / `SR7410-2.4G`)、`zx279133-woe` `mode 3` 与 `sr7410-switch-stock --check-json` 均通过实测；解除 [web_qualification.h](../tools/sr7410-ssh-flasher/native/web_qualification.h)、[ssh_flasher.py](../tools/sr7410-ssh-flasher/ssh_flasher.py) 及 GUI 中的 `8B4` 安装门禁并重编 `SR7410-SSH-Flasher.exe`。
+- **⚡ 统一 `#2262` 内核与 PR #19-#22 合入**：
+  - 合入 `zx279133-woe` `wiphy_lock` 下直接比对 `wiphy_dev` 与 `wifi_dev`（修复 WOE 自动绑定与热插拔重绑）、`ath12k` `fw_stats` 退避及 `STA vdev_id`（`PR #21`）、NPU RLS/ZCAM 与 BSS 清理修复（`PR #22`）及原生 `33 dBm` `reg.c`。
 
 ---
 

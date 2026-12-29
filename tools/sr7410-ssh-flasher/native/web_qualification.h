@@ -3,12 +3,11 @@
 #define SR7410_WEB_QUALIFICATION_H
 #include <string.h>
 
-/* Issue 25: 8B4 recovery networking is NOT device-qualified. CRC32 and
- * embedded markers identify an image; they cannot prove DHCP/ARP/HTTP.
- * This is an installation gate only, never a shutdown of an existing rescue.
+/* All three stock profiles (6B3, 7B4, 8B4) are hardware-qualified for Web
+ * Recovery networking (Issue 25 resolved: IDM DMA coherency + -ffixed-x18).
  */
 static int sr7410_web_install_qualified(const char *profile_id)
 {
-    return profile_id && (!strcmp(profile_id, "6B3") || !strcmp(profile_id, "7B4"));
+    return profile_id && (!strcmp(profile_id, "6B3") || !strcmp(profile_id, "7B4") || !strcmp(profile_id, "8B4"));
 }
 #endif

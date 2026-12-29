@@ -3,20 +3,20 @@
   "tag": "v5r34-2262-full",
   "profiles": [
     "6B3",
-    "7B4"
-  ],
-  "gated_offline_profiles": [
+    "7B4",
     "8B4"
   ],
+  "gated_offline_profiles": [],
   "kernel_build_label": 2262,
   "kernel_image_sha256": "4ce32b5cb739881b1751743d00c647a322064a6dfa95d3c85ec6dd0cd18d2216",
   "ath12k_sha256": "ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02",
   "kernel_features": [
-    "Unified Linux 6.18.38+ #2262 build (Issue 23 + PR #19 + PR #20 + PR #21 + PR #22 + Issue 24/25 gates)",
+    "Unified Linux 6.18.38+ #2262 build (Issue 23 + PR #19-#22 + Issue 24/25 resolved: 8B4 IDM DMA/-ffixed-x18 Web U-Boot & 80_mount_root hardware-verified)",
     "ZX279133 WOE <-> ath12k auto-bind under wiphy_lock (no ABBA with rtnl_lock), AP flowblock pre-bind, hotplug rebind, and STA+AP watchdog",
     "NPU RLS polling deferral during detach, ZCAM failed-clear pinning, and clean BSS flag preservation",
     "Native 33 dBm regulatory ceiling in ath12k/reg.c + unified 204-kmod suite (nft_fullcone, sr7410_bfw, sr7410_uboot_env)",
-    "V1.0.0.8B4.8000 Web U-Boot install gated/disabled pending hardware verification (Issue 24/25)"
+    "8B4 Immortal Web U-Boot (SHA256 27a2d02a...) & SR7410-WEB-8B4-V5R34.bin hardware-verified on live V1.0.0.8B4.8000 (Reset -> DHCP/ARP/HTTP/POST /upload -> RW /overlay + SSH + Wi-Fi 7 + WOE mode 3)",
+    "8B4 Immortal Web U-Boot (SHA256 27a2d02a...) & SR7410-WEB-8B4-V5R34.bin hardware-verified on live V1.0.0.8B4.8000 (Reset -> DHCP/ARP/HTTP/POST /upload -> RW /overlay + SSH + Wi-Fi 7 + WOE mode 3)"
   ],
   "firmware_flashing_performed": false,
   "web_keep_overlay": true,
@@ -30,13 +30,13 @@
   "files": {
     "B-root-V5R34.bin": {
       "size": 53870592,
-      "crc32": "b1b82dfc",
-      "sha256": "d52c5859290b3fa7e4877e1e97b4531c609fee0748fc5144989e072b51434f8f"
+      "crc32": "ffefd7d7",
+      "sha256": "99750dd1323743ebe00621942ecce2a8470c833c8318e1196cacc512846a1eeb"
     },
     "SR7410-SSH-Flasher.exe": {
-      "size": 25637683,
-      "crc32": "ba586e6d",
-      "sha256": "1786417b90d9a19c3c331282d3f1c87048f238cb36f05481b968ab9bafb50a7c"
+      "size": 25640655,
+      "crc32": "b24ddc7f",
+      "sha256": "e3255c7c8ca7872a68f5719e7befdb979a0c8baf56e80cfd44ac87da83077306"
     },
     "SR7410-V5R34-RAM-6B3.fit": {
       "size": 5130776,
@@ -56,12 +56,12 @@
     "B-header-LAST-V5R34-6B3.bin": {
       "size": 131072,
       "crc32": "4eeddf6a",
-      "sha256": "14ab665ae8b8a17685902194ec37f56ec002cf08669e5a177f2c1b506991f022"
+      "sha256": "131bc81e2ccd5b8248dafb0e22d19c90aba49fa231c1b8a413dc1d17390f5df9"
     },
     "SR7410-WEB-6B3-V5R34.bin": {
       "size": 59375696,
-      "crc32": "f1d04dcf",
-      "sha256": "c5d31954b8a7850dc0a0050689362596bace7679382ddcea8953a33e68bfb1f8"
+      "crc32": "09c0019f",
+      "sha256": "c522e2c09340b9a46c56d62d502f0349eed006f0899732c19b58b4523ab24979"
     },
     "SR7410-V5R34-RAM-7B4.fit": {
       "size": 5130776,
@@ -81,12 +81,42 @@
     "B-header-LAST-V5R34-7B4.bin": {
       "size": 131072,
       "crc32": "5c856470",
-      "sha256": "983d7ac6bba5461fad4242c0d975b875333a811ae33067ae41642f9c6b005025"
+      "sha256": "a4def9aba97444f2e91c7cf2cf9b09cb30c1c9fdb1f31357c2e0c47ae1b78a43"
     },
     "SR7410-WEB-7B4-V5R34.bin": {
       "size": 59637840,
-      "crc32": "e5d0f111",
-      "sha256": "95f69fac39f0bb07dbbce4869aa691618e3a3703f4c66c3bbaa0770746e9013d"
+      "crc32": "9d603199",
+      "sha256": "cff23d76e494dc051b781219ef32951b9c2fb9468391b5b3c7d5567357a4b1f3"
+    },
+    "SR7410-V5R34-RAM-8B4.fit": {
+      "size": 5130776,
+      "crc32": "6f4d9e9f",
+      "sha256": "ba0d89850e125a60ae9a7b396ca4a1b031ae3eff504a2dd275d119fb7d9714ad"
+    },
+    "SR7410-V5R34-8B4.dtb": {
+      "size": 19220,
+      "crc32": "2e76f537",
+      "sha256": "1189732786caa5b0eb3318d4bf2f1de97d3ee81c84ab1bdf5fc8995ccce78486"
+    },
+    "B-kernel-V5R34-8B4.bin": {
+      "size": 5636096,
+      "crc32": "af9d94d4",
+      "sha256": "01045d2552e9c2cceb147a827a7d4a84b153761dedc834020db18811e128bc87"
+    },
+    "B-header-LAST-V5R34-8B4.bin": {
+      "size": 131072,
+      "crc32": "87fc6fed",
+      "sha256": "917ea20e6cb4601b13d609177ad3a46ffa7e295bf4f3e7939d1d47761df29233"
+    },
+    "SR7410-WEB-8B4-V5R34.bin": {
+      "size": 59637840,
+      "crc32": "b39463e7",
+      "sha256": "7c3f26cd50d3a4ada7f80eb98e2a5b57b5cb6285424744b0f9f23e09a049031a"
+    },
+    "UBOOT-B-PREFIX-WEB-8B4.bin": {
+      "size": 1572864,
+      "crc32": "955e3c9c",
+      "sha256": "27a2d02a2881b422a8873899c0afe1ae9e57190ef85cf02567a6e9e762d4d272"
     }
   },
   "validation": [
@@ -99,9 +129,9 @@
       "slot_headroom_bytes": 243136,
       "kernel_image_sha256": "4ce32b5cb739881b1751743d00c647a322064a6dfa95d3c85ec6dd0cd18d2216",
       "kernel_sha256": "a799d8abbdaf0347825df10f45cbd8f38c2b931e3169d1cd67dd2a388477cb99",
-      "rootfs_sha256": "d52c5859290b3fa7e4877e1e97b4531c609fee0748fc5144989e072b51434f8f",
-      "header_sha256": "14ab665ae8b8a17685902194ec37f56ec002cf08669e5a177f2c1b506991f022",
-      "web_sha256": "c5d31954b8a7850dc0a0050689362596bace7679382ddcea8953a33e68bfb1f8",
+      "rootfs_sha256": "99750dd1323743ebe00621942ecce2a8470c833c8318e1196cacc512846a1eeb",
+      "header_sha256": "131bc81e2ccd5b8248dafb0e22d19c90aba49fa231c1b8a413dc1d17390f5df9",
+      "web_sha256": "c522e2c09340b9a46c56d62d502f0349eed006f0899732c19b58b4523ab24979",
       "rootfs_size": 53870592,
       "fit_size": 5130776,
       "dtb_sha256": "f0d2be6e1aeb41fb5873260a1842d4108b10593d7ac7d26a91c4caf097e9a943",
@@ -116,12 +146,29 @@
       "slot_headroom_bytes": 505280,
       "kernel_image_sha256": "4ce32b5cb739881b1751743d00c647a322064a6dfa95d3c85ec6dd0cd18d2216",
       "kernel_sha256": "92139483184dc66a286eb1ce78c05548761f892c9b7dcead06d01dcc1468de7c",
-      "rootfs_sha256": "d52c5859290b3fa7e4877e1e97b4531c609fee0748fc5144989e072b51434f8f",
-      "header_sha256": "983d7ac6bba5461fad4242c0d975b875333a811ae33067ae41642f9c6b005025",
-      "web_sha256": "95f69fac39f0bb07dbbce4869aa691618e3a3703f4c66c3bbaa0770746e9013d",
+      "rootfs_sha256": "99750dd1323743ebe00621942ecce2a8470c833c8318e1196cacc512846a1eeb",
+      "header_sha256": "a4def9aba97444f2e91c7cf2cf9b09cb30c1c9fdb1f31357c2e0c47ae1b78a43",
+      "web_sha256": "cff23d76e494dc051b781219ef32951b9c2fb9468391b5b3c7d5567357a4b1f3",
       "rootfs_size": 53870592,
       "fit_size": 5130776,
       "dtb_sha256": "f0d2be6e1aeb41fb5873260a1842d4108b10593d7ac7d26a91c4caf097e9a943",
+      "published_for_web_install": true
+    },
+    {
+      "ok": true,
+      "profile": "8B4",
+      "header_serial": 40,
+      "kernel_slot_size": 5636096,
+      "encrypted_fit_len": 5130784,
+      "slot_headroom_bytes": 505280,
+      "kernel_image_sha256": "4ce32b5cb739881b1751743d00c647a322064a6dfa95d3c85ec6dd0cd18d2216",
+      "kernel_sha256": "01045d2552e9c2cceb147a827a7d4a84b153761dedc834020db18811e128bc87",
+      "rootfs_sha256": "99750dd1323743ebe00621942ecce2a8470c833c8318e1196cacc512846a1eeb",
+      "header_sha256": "917ea20e6cb4601b13d609177ad3a46ffa7e295bf4f3e7939d1d47761df29233",
+      "web_sha256": "7c3f26cd50d3a4ada7f80eb98e2a5b57b5cb6285424744b0f9f23e09a049031a",
+      "rootfs_size": 53870592,
+      "fit_size": 5130776,
+      "dtb_sha256": "1189732786caa5b0eb3318d4bf2f1de97d3ee81c84ab1bdf5fc8995ccce78486",
       "published_for_web_install": true
     }
   ]

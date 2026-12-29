@@ -56,7 +56,7 @@ sr7410_bdata_admit() {
 			IFS= read -r size < "$p/size" || return 1
 			IFS= read -r erasesize < "$p/erasesize" || return 1
 			case "$size" in
-				20971520|17563648) ;;
+				20971520|17563648|16515072) ;;
 				*) return 1 ;;
 			esac
 			[ "$erasesize" = 131072 ] || return 1

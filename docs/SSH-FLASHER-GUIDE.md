@@ -1,8 +1,6 @@
-# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（6B3 / 7B4；8B4 恢复入口暂停安装）
+# 中兴 SR7410（BE7200 Pro+）免拆机 SSH 图文刷机教程（6B3 / 7B4 / 8B4 全版本适配）
 
-> **8B4 新反馈**：恢复模式 DHCP/ARP/HTTP 已被 [Issue 25](https://github.com/OYang66/zte-sr7410-openwrt/issues/25) 报告不可达。暂停安装 8B4 Web 前缀，不要用旧版工具继续写入或把它当作可靠兜底；本轮只修改源码、未重打包发布。保留原厂 A 槽和现有备份，先核对安装记录。[调查与边界](ISSUE24-25-8B4-RECOVERY.md)。
-
-> `SR7410-SSH-Flasher.exe` 提供 Web 前缀安装入口，6B3/7B4 按各自设备资格使用。**8B4 已有恢复网络失败反馈，暂停安装**；新源码保留只读干跑，但旧版 EXE 还没有本轮围栏。Header-Last 保留原厂 A 槽回退条件，不是任意故障下自动恢复的保证。详见 [Web 恢复教程](WEB-UBOOT-GUIDE.md)。
+> **全版本实机状态（2026-12-29 · V5R34）**：原厂 **`V1.0.0.6B3.8000`**、**`V1.0.0.7B4.8000`** 与 **`V1.0.0.8B4.8000`** 的不死 Web U-Boot 安装与 `V5R34` 刷机链均已通过实机冷启动验收（已修复 `8B4` Issue 25 Web 恢复网络问题）。[调查与修复记录](ISSUE24-25-8B4-RECOVERY.md) · [Web 恢复教程](WEB-UBOOT-GUIDE.md)。
 >
 > 本教程同时介绍 `SR7410-SSH-Flasher.exe` 通过原厂 SSH 直接刷写 B 槽固件（支持原厂 `V1.0.0.6B3.8000`、`V1.0.0.7B4.8000` 与 `V1.0.0.8B4.8000`）的完整操作方法。
 
@@ -12,7 +10,7 @@
 
 ## ⚠️ 刷机前必读安全红线
 
-1. **原厂版本与 SPI-NAND 闪存混用适用范围**：本工具已完整适配原厂 **`V1.0.0.6B3.8000`**（前缀 CRC32 `c605f32e`）与 **`V1.0.0.7B4.8000`**（前缀 CRC32 `a8c44231`），软件会在连接时自动识别版本并**硬件级严禁跨版本错刷**；目前已知并实机适配的原厂 SPI-NAND 闪存（`256 MiB / 块 128 KiB / 页 2048 / OOB 128`）包括 **Winbond（华邦）SPI-NAND** 与原厂混用的 **Foresee（江波龙）SPI-NAND（`JEDEC ID：cd 52 52`）**。⚠️ **注意：目前不清楚原厂是否还有其他未适配的 SPI-NAND 闪存混用，未适配闪存刷入后会卡红灯，务必优先刷入「不死 Web U-Boot」，遇卡红灯时按住 Reset 上电进入不死 U-Boot 即可一键恢复原厂系统！** 若为其他未适配原厂版本或闪存批次，请先切换到软件内置的 **「原厂版本采集」** 标签页一键导出只读脱敏适配包提交（详见 **[docs/STOCK-COLLECT-GUIDE.md](STOCK-COLLECT-GUIDE.md)**）。
+1. **原厂版本与 SPI-NAND 闪存混用适用范围**：本工具已完整适配原厂 **`V1.0.0.6B3.8000`**（前缀 CRC32 `c605f32e`）、**`V1.0.0.7B4.8000`**（前缀 CRC32 `a8c44231`）与 **`V1.0.0.8B4.8000`**（前缀 CRC32 `955e3c9c`），软件会在连接时自动识别版本并**硬件级严禁跨版本错刷**；目前已知并实机适配的原厂 SPI-NAND 闪存（`256 MiB / 块 128 KiB / 页 2048 / OOB 128`）包括 **Winbond（华邦）SPI-NAND** 与原厂混用的 **Foresee（江波龙）SPI-NAND（`JEDEC ID：cd 52 52`）**。⚠️ **注意：目前不清楚原厂是否还有其他未适配的 SPI-NAND 闪存混用，未适配闪存刷入后会卡红灯，务必优先刷入「不死 Web U-Boot」，遇卡红灯时按住 Reset 上电进入不死 U-Boot 即可一键恢复原厂系统！** 若为其他未适配原厂版本或闪存批次，请先切换到软件内置的 **「原厂版本采集」** 标签页一键导出只读脱敏适配包提交（详见 **[docs/STOCK-COLLECT-GUIDE.md](STOCK-COLLECT-GUIDE.md)**）。
 2. **A 槽永久只读保护**：内置静态 ARM64 刷写器代码级**严禁写入 `/dev/mtd0` ~ `/dev/mtd6`**（包含 `bootloader`、`tags`、`wifi` 射频校准与原厂 A 槽 `[0x800000, 0x5800000)`），全程只操作 B 槽 `/dev/mtd7`（`kernel2`）。
 3. **绝对禁止在原厂网页后台或普通 OpenWrt `sysupgrade` 中直接上传本固件！**
 4. **刷写完成后先等待 2~3 分钟，随后务必拔电源冷启动 3~5 秒**，确保双 PCIe Wi-Fi 7 芯片（尤其是 5G `QCN9274`）彻底掉电完成冷复位初始化。
@@ -35,7 +33,7 @@
 
 ## 第二步：下载最新固件与免拆机刷机工具（GitHub Releases）
 
-前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R33.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
+前往本仓库 **[GitHub Releases](https://github.com/OYang66/zte-sr7410-openwrt/releases)** 下载 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 实机验收版不死 Web U-Boot）与对应机型 `SR7410-WEB-*-V5R34.bin` Web 固件，放到纯英文路径目录后双击 `SR7410-SSH-Flasher.exe` 即可使用。
 
 ---
 
@@ -170,12 +168,12 @@
 | `B-FINAL-2258-V5R15.raw` | 83,886,080 B | `38fe10e60b5db387ce8e2ee69cb45d7a210d1205d2641e11274c57603e7f13ce` |
 
 
-## 8B4 适配状态（2026-12-26）
+## 8B4 适配状态（2026-12-29 实机验收通过）
 
-原厂 `V1.0.0.8B4.8000` 的 Header 在槽内 `0x04020000`（`7B4` 为 `0x03f20000`），并已生成专属 `UBOOT-B-PREFIX-WEB-8B4.bin` 与 `SR7410-WEB-8B4-V5R33.bin`。
-新版 `SR7410-SSH-Flasher.exe` 默认勾选 **Dry-Run**，完成离线/仿真校验并内置 `6B3 / 7B4 / 8B4` 全部三套 Web U-Boot 资源，同时实机冷启动与 Reset 恢复页待首次实体 `8B4` 机器测试验证。
+原厂 `V1.0.0.8B4.8000` 的 Header 在槽内 `0x04020000`（`7B4` 为 `0x03f20000`），并已生成专属实机验收版 `UBOOT-B-PREFIX-WEB-8B4.bin`（SHA256 `27a2d02a...`）与 `SR7410-WEB-8B4-V5R34.bin`。
+新版 `SR7410-SSH-Flasher.exe` 内置 `6B3 / 7B4 / 8B4` 全部三套 Web U-Boot 资源，且已通过真实 `V1.0.0.8B4.8000` 物理机 Reset 恢复网络（12~15s 红白闪）及 `V5R34` 冷启动读写 `/overlay` 验收。
 
-- SSH 三件套 / `80 MiB` 整槽镜像 / `SR7410-WEB-8B4-V5R33.bin` 已完成离线 CRC32、AES-FIT/SHA256、SquashFS 双向解包与分区边界验证。
+- SSH 三件套 / `80 MiB` 整槽镜像 / `SR7410-WEB-8B4-V5R34.bin` 已完成离线 CRC32、AES-FIT/SHA256、SquashFS 双向解包与分区边界验证及真机 `8B4` 刷写实测。
 - `sr7410_flash_b` 与 `sr7410-webflash` 统一校验 `[0x0e0000..0x100000)` Web 恢复标记，严禁借用 `6B3/7B4` 前缀并继续拒绝原厂 `8B4` 前缀。
 - A 槽保持只读；只有地址字段一致、原厂 A 头有效、B 前缀匹配、坏块为零、上传空间充足时才允许继续。
 - 新构建脚本先验证 ARM64 native，编译失败即停止；EXE 通过 `.spec` 打包已匹配的资源。

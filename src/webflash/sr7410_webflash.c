@@ -395,8 +395,10 @@ static const char *identify_uboot_sha256(const char *sha) {
 		return "6B3 不死 Web U-Boot 前缀";
 	if (strcmp(sha, "eea45ee4542bedc5f65d127bcf0783d9cbdd607b55f2bc8480228df15422abf5") == 0)
 		return "7B4 不死 Web U-Boot 前缀";
-	if (strcmp(sha, "159fcc3e7392df4b85e19d006270fc1020613187a9484db163b023e5efc55583") == 0)
+	if (strcmp(sha, "27a2d02a2881b422a8873899c0afe1ae9e57190ef85cf02567a6e9e762d4d272") == 0)
 		return "8B4 不死 Web U-Boot 前缀";
+	if (strcmp(sha, "159fcc3e7392df4b85e19d006270fc1020613187a9484db163b023e5efc55583") == 0)
+		return "8B4 不死 Web U-Boot 前缀 (早期候选)";
 	if (strcmp(sha, "a6292edd018c8fb21cd70b13c6376caa2870ccb82257ce9e1e7e42c847c5c133") == 0)
 		return "原厂 6B3 U-Boot 前缀";
 	if (strcmp(sha, "103359735caa8fb63e5c3bf74d6de402116c9baf70685fdb836a7467d47d6e69") == 0)

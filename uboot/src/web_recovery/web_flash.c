@@ -1,7 +1,6 @@
 #include "web_recovery.h"
 #include "../module/sha256.h"
 
-static void w_cp(uint8_t *d, const uint8_t *s, uint32_t n) { while (n--) *d++ = *s++; }
 static int w_eq(const uint8_t *a, const uint8_t *b, uint32_t n) { while (n--) if (*a++ != *b++) return 0; return 1; }
 
 static uint32_t le32(const uint8_t *p) {
@@ -22,13 +21,26 @@ static void u32_to_hex(uint32_t v, char *out) {
     out[10] = 0;
 }
 
-/* Standard IEEE 802.3 CRC32 */
-uint32_t web_crc32_update(uint32_t crc, const uint8_t *data, uint32_t len) {
-    uint32_t c = ~crc;
-    while (len--) {
-        c ^= *data++;
+/* Standard IEEE 802.3 CRC32 (256-entry lookup table for fast RAM/flash verification) */
+static uint32_t crc_tab[256];
+static int crc_tab_ready = 0;
+
+static void crc_tab_init(void) {
+    if (crc_tab_ready) return;
+    for (uint32_t i = 0; i < 256u; i++) {
+        uint32_t c = i;
         for (int b = 0; b < 8; b++)
             c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        crc_tab[i] = c;
+    }
+    crc_tab_ready = 1;
+}
+
+uint32_t web_crc32_update(uint32_t crc, const uint8_t *data, uint32_t len) {
+    crc_tab_init();
+    uint32_t c = ~crc;
+    while (len--) {
+        c = (c >> 8) ^ crc_tab[(c ^ *data++) & 0xffu];
     }
     return ~c;
 }
@@ -112,17 +124,20 @@ int web_validate_pkg(const uint8_t *buf, uint32_t len, const struct sr74_slot_ge
     }
 
     /* 1. Full payload SHA256 */
+    web_puts("[WEB-VAL] 1/3 sha256...\n");
     SHA256_CTX ctx;
     uint8_t digest[32];
     sha256_init(&ctx);
     sha256_update(&ctx, buf + 80u, len - 80u);
     sha256_final(&ctx, digest);
     if (!w_eq(digest, h->payload_sha256, 32)) {
+        web_puts("[WEB-VAL] FAIL sha256\n");
         w_strcpy(msg, msg_cap, "ERR: 固件整体 SHA256 校验失败，请重新上传");
         return -7;
     }
 
     /* 2. Verify B-header inner/outer CRC32 & board magic & kernel/rootfs CRC32 */
+    web_puts("[WEB-VAL] 2/3 hdr & kernel crc32...\n");
     const uint8_t *hdr = buf + h->header_off;
     const uint8_t *krn = buf + h->kernel_off;
     const uint8_t *rt  = buf + h->root_off;
@@ -152,6 +167,7 @@ int web_validate_pkg(const uint8_t *buf, uint32_t len, const struct sr74_slot_ge
         return -12;
     }
     /* RootFS padded CRC32 over full nand_root_max */
+    web_puts("[WEB-VAL] 3/3 rootfs crc32...\n");
     uint32_t rcrc = web_crc32(rt, h->root_len);
     uint32_t rem = g->nand_root_max - h->root_len;
     static uint8_t ff_chunk[1024];
@@ -162,10 +178,12 @@ int web_validate_pkg(const uint8_t *buf, uint32_t len, const struct sr74_slot_ge
         rem -= n;
     }
     if (rcrc != le32(hdr + 0x48u)) {
+        web_puts("[WEB-VAL] FAIL rootfs crc32\n");
         w_strcpy(msg, msg_cap, "ERR: RootFS 全区填充 CRC32 与校验头不匹配");
         return -13;
     }
 
+    web_puts("[WEB-VAL] OK all checks passed\n");
     w_strcpy(msg, msg_cap, "OK: 固件 SHA256 与 CRC32 全量交叉校验通过");
     return 0;
 }

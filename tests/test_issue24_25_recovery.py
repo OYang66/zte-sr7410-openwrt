@@ -57,10 +57,13 @@ def probe(pid='8B4'):
 
 
 class PythonQualification(unittest.TestCase):
-    def test_8b4_real_install_denied_without_disabling_geometry(self):
+    def test_8b4_real_install_qualified_without_disabling_geometry(self):
         g=policy()
         self.assertEqual(g['write_readiness_reason'](probe()),'')
-        self.assertIn('issue 25',g['web_install_readiness_reason'](probe()))
+        self.assertEqual(g['web_install_readiness_reason'](probe()),'')
+        self.assertIn('6B3',g['WEB_INSTALL_QUALIFIED_PROFILES'])
+        self.assertIn('7B4',g['WEB_INSTALL_QUALIFIED_PROFILES'])
+        self.assertIn('8B4',g['WEB_INSTALL_QUALIFIED_PROFILES'])
 
     def test_8b4_readonly_dryrun_preserved(self):
         self.assertEqual(policy()['web_install_readiness_reason'](probe(),dry_run=True),'')
@@ -76,23 +79,24 @@ class PythonQualification(unittest.TestCase):
         bad=probe();bad.native_profile_id='7B4'
         self.assertTrue(g['web_install_readiness_reason'](bad,dry_run=True))
 
-    def test_gui_write_disabled_but_dryrun_enabled(self):
+    def test_gui_write_and_dryrun_enabled(self):
         g=policy(); calls=[]
         g['get_embedded_web_uboot_path']=lambda pid:calls.append(pid)
-        self.assertFalse(g['web_uboot_ready'](probe()))
-        self.assertEqual(calls,[])
-        self.assertTrue(g['web_uboot_ready'](probe(),dry_run=True))
+        self.assertTrue(g['web_uboot_ready'](probe()))
         self.assertEqual(calls,['8B4'])
+        self.assertTrue(g['web_uboot_ready'](probe(),dry_run=True))
+        self.assertEqual(calls,['8B4','8B4'])
 
-    def test_client_rejects_before_backup_upload_or_command(self):
+    def test_client_rejects_unqualified_before_backup_upload_or_command(self):
         g=policy()
         class NoDevice:
             is_connected=True
             def __getattr__(self,name):
                 raise AssertionError('Unexpected device operation: '+name)
-        result=g['install_web_uboot'](NoDevice(),probe(),dry_run=False)
+        result=g['install_web_uboot'](NoDevice(),probe('unknown'),dry_run=True)
         self.assertFalse(result.success)
-        self.assertIn('issue 25',result.message)
+        self.assertIn('安全门禁拦截',result.message)
+        self.assertIn('禁止回退',result.message)
 
 
 class NewStockEvidence(unittest.TestCase):
@@ -164,15 +168,15 @@ class NativeAndNetwork(unittest.TestCase):
         env={**os.environ}
         if race:env['FIXTURE_B_CHANGED']='1'
         result=subprocess.run(args,capture_output=True,text=True,env=env)
-        if pid=='8B4':self.assertIn('FIXTURE_COUNTERS:0,0,0',result.stderr,result.stdout+result.stderr)
+        if dry:self.assertIn('FIXTURE_COUNTERS:0,0,0',result.stderr,result.stdout+result.stderr)
         if not race:self.assertEqual(hashlib.sha256((case/'mtd7').read_bytes()).hexdigest(),before)
         self.assertEqual((case/'mtd6').read_bytes(),b'')
         return result
 
-    def test_complete_native_8b4_install_stops_before_writable_open(self):
-        r=self.case(False)
-        self.assertNotEqual(r.returncode,0)
-        self.assertIn('not device-qualified',r.stderr)
+    def test_complete_native_8b4_install_qualified_reaches_erase_failure(self):
+        r=self.case(False,pid='8B4')
+        self.assertIn('failed to erase B-slot header',r.stderr,r.stdout+r.stderr)
+        self.assertIn('FIXTURE_COUNTERS:1,1,0',r.stderr)
 
     def test_complete_native_8b4_dryrun_is_readonly(self):
         r=self.case(True)

@@ -356,7 +356,7 @@ class SR7410FlasherApp(ctk.CTk):
         ).pack(anchor="w")
         ctk.CTkLabel(
             title_wrap,
-            text="BE7200 Pro+ · 原厂 6B3 / 7B4 / 8B4 精确识别 · 8B4 离线候选（Web U-Boot 未就绪） · A 槽只读保护 · B 槽 Header-Last 原子刷写",
+            text="BE7200 Pro+ · 原厂 6B3 / 7B4 / 8B4 全支持 · A 槽只读保护 · B 槽 Header-Last 原子刷写",
             font=(FONT_FAMILY, 11),
             text_color=COLOR_MUTED,
         ).pack(anchor="w")
@@ -947,7 +947,7 @@ class SR7410FlasherApp(ctk.CTk):
 
         ctk.CTkLabel(
             scroll,
-            text="ZTE SR7410 256MiB SPI-NAND：各版本布局对照（8B4 仅识别，非刷写证明）",
+            text="ZTE SR7410 256MiB SPI-NAND：6B3 / 7B4 / 8B4 原厂分区布局对照",
             font=(FONT_FAMILY, 14, "bold"),
         ).pack(anchor="w", padx=6, pady=(4, 8))
 
@@ -963,7 +963,7 @@ class SR7410FlasherApp(ctk.CTk):
             ):
                 partitions.append((f"{prof.id} {label}", f"0x{0x5800000+start:07x} - 0x{0x5800000+start+length:07x}",
                                    f"{length / 1024**2:g} MiB", f"槽内 +0x{start:07x} / CRC={prof.expected_prefix_crc32:08x}",
-                                   "8B4: 等待同版刷写链" if prof.id == "8B4" else "按设备精确匹配", "#334155"))
+                                   "按设备精确匹配", "#334155"))
 
         for name, addr, size, desc, policy, color in partitions:
             row = ctk.CTkFrame(scroll, corner_radius=8, fg_color=color)
@@ -1086,7 +1086,7 @@ class SR7410FlasherApp(ctk.CTk):
     def _show_safety_guide(self) -> None:
         messagebox.showinfo(
             "SR7410 免拆机刷机安全红线",
-            "1. 本工具针对中兴 SR7410 (BE7200 Pro+)；6B3 / 7B4 刷写，8B4 识别不代表刷写就绪；\n"
+            "1. 本工具针对中兴 SR7410 (BE7200 Pro+) 原厂 V1.0.0.6B3 / 7B4 / 8B4.8000；\n"
             "2. 原厂 A 槽 [0x800000, 0x5800000) 及 bootloader/tags/wifi 全程只读保护，绝不修改；\n"
             "3. 刷写全程内置 ARM64 静态 MTD 写入器执行 Header-Last 原子事务：\n"
             "   先擦 B 校验头 → 写内核/RootFS → 全段回读校验 → 自动适配版本号 → 提交 B 校验头；\n"
