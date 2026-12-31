@@ -1,6 +1,18 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R34 / Kernel #2262）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R35 / Kernel #2263）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2262`（Issue 23 + PR #19-#22 + 原生 33dBm + ABI 统一）+ RootFS `V5R34`（`6B3 / 7B4 / 8B4` 全实机通过）**。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2263`（保留 `z6b=1` 修复同频客户端互访 + V5R34 全特性）+ RootFS `V5R35`（`8B4` 实机保配置升级验收通过、`6B3 / 7B4 / 8B4` 全线下校验通过）**。
+
+---
+
+## V5R35 / Kernel #2263 保留 `z6b=1` 上行硬卸载修复 Wi-Fi 客户端同频互访（2026-12-31）
+
+- **🔍 根因定位（[Issue #26](https://github.com/OYang66/zte-sr7410-openwrt/issues/26)）**：
+  - 通过在 `SR7410` 实机临时验证 `ath12k` `WMI_VDEV_PARAM_INTRA_BSS_FWD=1`（`QCN9274` AP 固件仍将 STA→STA 帧经 `REO -> WOE NP1 -> SE` 送上交换引擎），排除 `ath12k` 单侧转发假说；进一步反汇编原厂驱动 `wltbl.ko`（`set_staid_v2_table` / `setIso_staid_table`）与 `dcdp.ko`（`wlan_offload_add_sta_entry`），确认 `SE SDT 0x6b` (`WifiStaidV2Table`) `rsp6b[7]` 实际位定义为 `BIT(7)=hit`、**`BIT(6)=isolation` (`staIsolation`)**、`BIT(5)=mode`、`BIT(4)=a4_conn`、`BIT(3)=mlo`。
+  - 原 `#2262` 内核中 [zx279133-woe.c](../kernel-sources/drivers/net/ethernet/zte/zx279133-woe.c) 默认设置 `woe->sta_rsp6b_flags = 0x40;`，导致 5G 与 2.4G 所有已认证 STA 的硬件流表均带 `BIT(6)` 隔离位，触发 `SE` 引擎丢弃同频/同 PPU 客户端互访包（ARP / ICMP / mDNS / TCP）。
+- **⚡ 进阶无损修复（保留 `z6b=1`、`np1_trap=0`）**：
+  - 将 [zx279133-woe.c](../kernel-sources/drivers/net/ethernet/zte/zx279133-woe.c) 中 `woe->sta_rsp6b_flags` 默认值修改为 **`0x00`**（保留 `woe->rx_z6b_enable = woe_ul_offload` 即 `z6b=1` 满血上行硬卸载，不退回 `np1_trap=1` 软件路径），新增 ASan/UBSan 回归测试 [test_issue26_intrabss.py](../tests/test_issue26_intrabss.py) 与构建清单 [v5r35-2263/SOURCE.json](../kernel-build/v5r35-2263/SOURCE.json)。
+  - 实机验证：`rsp6b=0x00` 且 `ul_offload: en=1 np1_trap=0 z6b=1` 下，**5G↔5G、2.4G↔2.4G、5G↔2.4G、Wi-Fi↔有线** 均实现 ARP (`rc=0`)、ICMP (`rc=0`) 与 mDNS 正常互通，且 `np1_ok` 增量为 `+0`、`rls_rec` 持续增长（确认零硬件加速回退），同时 `hairpin_mode=0`（OpenWrt `isolate='1'`）仍可正常阻断同 AP 互访。
+- **📦 版本、实机验收与校验产物**：内核升级为 **`#2263`**，RootFS 升级为 **`V5R35`**（`v5r35-2263-full`、`header_serial=41`），同步生成并校验通过 `6B3 / 7B4 / 8B4` 全系列 FIT / Kernel / RootFS / Header / Web 镜像及 [MANIFEST-V5R35-2263.json](../MANIFEST-V5R35-2263.json)；并已在 `8B4` 实机完成保配置升级验收（冷启即生效 `rsp6b=0x00`、`z6b=1`、`mode 3`，`5G↔5G`、`2.4G↔2.4G`、`2.4G mDNS`、`5G↔2.4G`、OpenClash/光猫/PPPoE 原有配置完整保留）。
 
 ---
 

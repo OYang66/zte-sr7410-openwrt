@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# Bind-mount the 33 dBm regulatory-ceiling #2262 ath12k.ko before S10boot.
+# Bind-mount the 33 dBm regulatory-ceiling #2263 ath12k.ko before S10boot.
 # This does NOT promise 33 dBm actual RF output; board/CTL/FW limits still apply.
 # Rollback: /etc/init.d/sr7410-wifi-txpower disable && reboot
 
@@ -17,7 +17,7 @@ boot() {
 		/bin/sh /usr/libexec/sr7410-radio-sync || logger -t sr7410-wifi-txpower 'Radio parameter sync failed'
 	fi
 	[ "$(uname -r)" = "6.18.38+" ] || return 0
-	case "$(uname -v)" in "#2262 "*) ;; *) return 0 ;; esac
+	case "$(uname -v)" in "#2263 "*) ;; *) return 0 ;; esac
 	if [ -f "$MOD_SRC" ]; then
 		got=$(sha256sum "$MOD_SRC" 2>/dev/null); got=${got%% *}
 		if [ "$got" != "$MOD_SHA" ] && [ -f "/rom$MOD_SRC" ]; then

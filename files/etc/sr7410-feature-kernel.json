@@ -1,6 +1,6 @@
 {
-  "kernel_image_sha256": "4ce32b5cb739881b1751743d00c647a322064a6dfa95d3c85ec6dd0cd18d2216",
-  "kernel_build": 2262,
+  "kernel_image_sha256": "d3d752030f7d60541fe6dab7536a6595fb34e95098a74d7783f7439d35ca1977",
+  "kernel_build": 2263,
   "ath12k_sha256": "ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02",
   "mem_profile": "OEM_512M_LOW_RAM",
   "npu_mode": "OEM_DYNAMIC_PPU5_ETH0_PPU6_LAN1_SINGLE_DUAL_WAN_PPPOE_WOE_BIDIR"

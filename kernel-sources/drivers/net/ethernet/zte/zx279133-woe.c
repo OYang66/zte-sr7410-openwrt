@@ -1705,10 +1705,11 @@ static int zx279133_woe_sta_sync_z6b_locked(struct zx279133_woe *woe,
 
 	/*
 	 * SE SDT 0x6b (WifiStaidV2Table, ZCAM 128-bit, t=6, footer=0xa6).
-	 * Stock dcdp.ko:wlan_offload_add_sta_entry + wifi_3_0.ko:
+	 * Stock dcdp.ko:wlan_offload_add_sta_entry + wltbl.ko:set_staid_v2_table:
 	 *   rsp6b[4..5] = tid_addr
 	 *   rsp6b[6]    = ppu_port & 0x3f
-	 *   rsp6b[7]    = BIT(6) (!raw_encap = 1) | optional flags (default 0x40)
+	 *   rsp6b[7]    = BIT(7) hit | BIT(6) isolation | BIT(5) mode(1=NP1) |
+	 *                 BIT(4) a4_conn | BIT(3) mlo (0x00 allows intra-BSS)
 	 */
 	k6b = (((u32)s->band_id & 0x3U) << 18) |
 	      (((u32)s->vdev_id & 0xfU) << 14) |
@@ -2668,7 +2669,7 @@ int zx279133_woe_init(struct zx279133_eth *eth)
 	woe->tx_ring_field = 5;
 	woe->tx_que_base = 0x1b1;
 	woe->global_flags = 0x82;
-	woe->sta_rsp6b_flags = 0x40;
+	woe->sta_rsp6b_flags = 0x00;
 	woe->rx_pkt_offset = 0x80;
 	woe->sta_ba_flag = false;
 	woe->rx_z6b_enable = woe_ul_offload;

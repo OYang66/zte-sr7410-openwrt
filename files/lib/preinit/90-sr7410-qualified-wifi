@@ -2,7 +2,7 @@
 # Preserve B data but prevent its old ath12k file from shadowing this image.
 sr7410_bind_qualified_wifi() {
  [ "$(uname -r)" = "6.18.38+" ] || { echo "SR7410 kernel/module version mismatch" >&2; exit 1; }
- case "$(uname -v)" in '#2262 '*) ;; *) echo "SR7410 feature kernel build mismatch" >&2; exit 1 ;; esac
+ case "$(uname -v)" in '#2263 '*) ;; *) echo "SR7410 feature kernel build mismatch" >&2; exit 1 ;; esac
  [ -f /rom/lib/modules/6.18.38+/ath12k.ko ] || { echo "SR7410 ROM module missing" >&2; exit 1; }
  got=$(sha256sum /rom/lib/modules/6.18.38+/ath12k.ko); got=${got%% *}
  [ "$got" = "ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02" ] || { echo "SR7410 ROM module digest mismatch" >&2; exit 1; }

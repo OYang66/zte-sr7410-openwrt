@@ -264,8 +264,8 @@ class RadioAssets(unittest.TestCase):
 
 class SourcePreparation(unittest.TestCase):
     def load(self):
-        path = REPO / 'scripts/prepare_v5r34_kernel.py'
-        spec = importlib.util.spec_from_file_location('prepare_v5r34_kernel', path)
+        path = REPO / 'scripts/prepare_v5r35_kernel.py'
+        spec = importlib.util.spec_from_file_location('prepare_v5r35_kernel', path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module

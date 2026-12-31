@@ -30,13 +30,13 @@ class TestWifiTxpowerUnlock(unittest.TestCase):
             'MOD_SHA="ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02"',
             init_sh,
         )
-        self.assertIn('"#2262 "', init_sh)
+        self.assertIn('"#2263 "', init_sh)
         self.assertIn('mount --bind "$MOD_SRC" "$MOD_DST"', init_sh)
 
-        # Preinit 90-sr7410-qualified-wifi must verify #2262 ROM ath12k.ko digest
+        # Preinit 90-sr7410-qualified-wifi must verify #2263 ROM ath12k.ko digest
         preinit = (REPO / "files/lib/preinit/90-sr7410-qualified-wifi").read_text(encoding="utf-8")
         self.assertIn("ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02", preinit)
-        self.assertIn("'#2262 '", preinit)
+        self.assertIn("'#2263 '", preinit)
 
         apply_sh = (REPO / "scripts/apply_overlay.sh").read_text(encoding="utf-8")
         self.assertIn("etc/init.d/sr7410-wifi-txpower", apply_sh)
