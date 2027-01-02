@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import socket
+import struct
 import sys
 import tempfile
 import unittest
@@ -352,6 +353,133 @@ class GateTests(OfflineTest):
              mock.patch.object(client,"upload_file_stream",side_effect=AssertionError("upload reached")):
             self.assertFalse(client.install_web_uboot(ready_probe(),dry_run=True).success)
 
+
+
+class Issue27Factory6B3Tests(OfflineTest):
+    """Offline regression tests for stock V1.0.0.6B3.8000 (Issue #27) factory layout."""
+
+    @staticmethod
+    def _make_factory_6b3_fixture():
+        eb = engine.EB_SIZE
+        prefix = b"\xaa" * engine.LEN_PREFIX
+        # Deterministic payload whose CRC32 does not matter here except consistency
+        hdr = bytearray(b"\xff" * eb)
+        hdr[0x10:0x20] = b"V1.0.0.6B3.8000\x00"
+        hdr[0x6c:0x78] = engine.BOARD_MAGIC
+        hdr[0xa8:0xbc] = b"20250527230034".ljust(20, b"\x00")
+        for off, val in (
+            (0x30, 0x03be0000), (0x34, 0x0055b710), (0x38, 0x00180334),
+            (0x3c, 0x775c94f3), (0x40, 0x03500000), (0x44, 0x006e0314),
+            (0x48, 0xa5e9239a), (0x98, 0xc605f32e), (0x1f4, 4),
+        ):
+            struct.pack_into("<I", hdr, off, val)
+        struct.pack_into("<I", hdr, 0xa4, zlib.crc32(hdr[:0xa4]) & 0xffffffff)
+        struct.pack_into("<I", hdr, 0x1fc, zlib.crc32(hdr[:0x1fc]) & 0xffffffff)
+
+        khead = engine.KERNEL_MAGIC + b"\x00" * (eb - 16)
+        vs = (
+            "curverBootStartPhyAddr: 0x00800000\n"
+            "currentverphyaddr: 0x00980000\n"
+            "curverheaderaddr: 0x043e0000\n"
+            "curverSerialNumber: 0x00000004\n"
+            "backverphyaddr: 0x05980000\n"
+            "backverheaderaddr: 0x093e0000\n"
+            "backverSerialNumber: 0x00000004\n"
+        )
+        mem_df = (
+            "---df---\n---mount---\n"
+            "tmpfs on /var type tmpfs (rw,relatime,size=87040k)\n"
+            "tmpfs on /tmp type tmpfs (rw,relatime,size=20480k)\n"
+            "tmpfs on /DPITMP type tmpfs (rw,relatime,size=61440k)\n"
+            "tmpfs on /tmp type tmpfs (rw,relatime,size=225280k)\n"
+        )
+        mtd_parts = [
+            {"dev": "/dev/mtd0", "size": 0x10000000, "erasesize": eb, "name": "whole flash"},
+            {"dev": "/dev/mtd1", "size": 0x00100000, "erasesize": eb, "name": "bootloader"},
+            {"dev": "/dev/mtd6", "size": 0x05000000, "erasesize": eb, "name": "kernel1"},
+            {"dev": "/dev/mtd7", "size": 0x05000000, "erasesize": eb, "name": "kernel2"},
+            {"dev": "/dev/mtd8", "size": 0x03500000, "erasesize": eb, "name": "rootfs1"},
+            {"dev": "/dev/mtd9", "size": 0x05000000, "erasesize": eb, "name": "rootfs2"},
+        ]
+        # Craft prefix bytes so crc32 == 0xc605f32e
+        # Using real 6B3 web/stock prefix if available, otherwise solve crc suffix
+        p6 = flasher.get_embedded_web_uboot_path("6B3").read_bytes()
+        profile = {
+            "system": {
+                "soft_version": "V1.0.0.6B3.8000",
+                "hard_version": "V1.0.0",
+                "uname": "Linux SR7410 5.4.196 #2 SMP Tue May 27 22:29:06 CST 2025 aarch64 GNU/Linux",
+            },
+            "mtd_partitions": mtd_parts,
+            "raw_texts": {"versionstates": vs, "mem_and_df": mem_df, "cmdline": "mem=1024M"},
+        }
+        entries = {
+            "prefix": p6,
+            "hdr_a": bytes(hdr),
+            "hdr_b": bytes(hdr),
+            "khead": khead,
+            "dtb": b"\xd0\x0d\xfe\xed" + b"\x00" * 36,
+            "bootloader": b"\x00" * 0x100000,
+        }
+        native = dict(
+            profile_id="6B3", off_header="0x03be0000", active_slot="A",
+            mtd7_geometry_ok=True, b_prefix_ok=True, b_prefix_crc32="c605f32e",
+            a_header_valid=True, mtd7_bad_blocks=0,
+            tmp_free_mib=219, var_free_mib=84, best_work_dir="/tmp", best_work_free_mib=219,
+        )
+        return profile, entries, native
+
+    def _fake_ssh(self, profile, entries, native):
+        ssh = FakeSSH(profile, entries, native)
+        def _dl(dev_path, local_out, bs=0x20000, count=None, skip=0):
+            if dev_path == "/sys/firmware/fdt":
+                data = ssh.entries["dtb"]
+            elif dev_path == "/dev/mtd1":
+                data = ssh.entries["bootloader"]
+            elif count == 12 and skip == 0:
+                data = ssh.entries["prefix"]
+            elif count == 1 and skip == 479:
+                data = ssh.entries["hdr_a" if dev_path == "/dev/mtd6" else "hdr_b"]
+            elif count == 1 and skip == 12:
+                data = ssh.entries["khead"]
+            else:
+                raise AssertionError(f"Unexpected read {(dev_path, bs, count, skip)}")
+            p = Path(local_out)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            return len(data), hashlib.sha256(data).hexdigest(), zlib.crc32(data) & 0xffffffff
+        ssh.download_dd_stream = _dl
+        return ssh
+
+    def test_factory_6b3_collect_probe_and_select_upload_pass(self):
+        profile, entries, native = self._make_factory_6b3_fixture()
+        ssh = self._fake_ssh(profile, entries, native)
+        with tempfile.TemporaryDirectory() as td:
+            res = collector.collect_stock_profile(ssh, Path(td))
+            self.assertTrue(res.success, res.error)
+            self.assertEqual(res.profile["recognized_profile_id"], "6B3")
+            self.assertTrue(res.profile["stock_layout_verified"])
+            self.assertEqual(res.profile["system"]["tmp_total_mib"], 220)
+            self.assertIsNone(res.profile["system"]["tmp_free_mib"])
+        probe = ssh.probe_device()
+        self.assertEqual(probe.profile_id, "6B3")
+        self.assertTrue(probe.a_header_valid)
+        self.assertTrue(probe.can_flash_b, probe.block_reason)
+        self.assertEqual(ssh.select_upload_root(probe, 60 * 1024**2), "/tmp")
+
+    def test_mixed_6b3_header_geometry_still_rejected(self):
+        profile, entries, native = self._make_factory_6b3_fixture()
+        bad = bytearray(entries["hdr_a"])
+        # Kernel > 0x520000 paired with OpenWrt rootfs_offset 0x6a0314 must fail closed
+        struct.pack_into("<I", bad, 0x44, 0x6a0314)
+        struct.pack_into("<I", bad, 0x40, 0x3540000)
+        struct.pack_into("<I", bad, 0xa4, zlib.crc32(bad[:0xa4]) & 0xffffffff)
+        struct.pack_into("<I", bad, 0x1fc, zlib.crc32(bad[:0x1fc]) & 0xffffffff)
+        entries["hdr_a"] = bytes(bad)
+        ssh = self._fake_ssh(profile, entries, native)
+        probe = ssh.probe_device()
+        self.assertFalse(probe.a_header_valid)
+        self.assertFalse(probe.can_flash_b)
 
 
 class RealZipTests(OfflineTest):

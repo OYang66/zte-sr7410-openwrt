@@ -318,9 +318,43 @@ static int erase_region(int fd, uint32_t start, uint32_t len, const char *stage)
     return 0;
 }
 
-static int validate_header_buf(const uint8_t *h, const SlotProfile **out_prof,
-                               uint32_t *out_serial, uint32_t *out_klen, uint32_t *out_kcrc,
-                               uint32_t *out_rlen, uint32_t *out_rcrc) {
+static int header_slot_geometry_ok(const uint8_t *h, const SlotProfile *prof,
+                                   int allow_stock_6b3_factory,
+                                   uint32_t *out_klen, uint32_t *out_rlen) {
+    uint32_t klen = rd_le32(h + 0x34);
+    uint32_t koff = rd_le32(h + 0x38);
+    uint32_t rlen = rd_le32(h + 0x40);
+    uint32_t roff = rd_le32(h + 0x44);
+
+    if (memcmp(h + 0x10, prof->label, strlen(prof->label) + 1) != 0 ||
+        koff != prof->off_kernel + 0x334u || klen == 0 || (klen & 15u)) {
+        fprintf(stderr, "ERROR: Header version/kernel geometry mismatches profile %s\n", prof->id);
+        return -1;
+    }
+
+    int std_ok = (klen <= prof->len_kernel - 0x20u &&
+                  (uint64_t)koff + klen <= prof->off_rootfs &&
+                  rlen == prof->len_rootfs_max &&
+                  roff == prof->hdr_rootfs_off);
+    int factory_6b3_ok = (allow_stock_6b3_factory && strcmp(prof->id, "6B3") == 0 &&
+                          klen <= 0x00560000u - 0x20u &&
+                          (uint64_t)koff + klen <= 0x006e0000u &&
+                          rlen == 0x03500000u &&
+                          roff == 0x006e0314u);
+    if (!std_ok && !factory_6b3_ok) {
+        fprintf(stderr, "ERROR: Header geometry (klen=0x%x roff=0x%x rlen=0x%x) mismatches profile %s (want off=0x%x len=0x%x)\n",
+                klen, roff, rlen, prof->id, prof->hdr_rootfs_off, prof->len_rootfs_max);
+        return -1;
+    }
+    if (out_klen) *out_klen = klen;
+    if (out_rlen) *out_rlen = rlen;
+    return 0;
+}
+
+static int validate_header_buf_ex(const uint8_t *h, const SlotProfile **out_prof,
+                                  int allow_stock_6b3_factory,
+                                  uint32_t *out_serial, uint32_t *out_klen, uint32_t *out_kcrc,
+                                  uint32_t *out_rlen, uint32_t *out_rcrc) {
     if (memcmp(h + 0x6c, "ZXSLC SR7410", 12) != 0) {
         fprintf(stderr, "ERROR: Header board magic mismatch (expected ZXSLC SR7410)\n");
         return -1;
@@ -343,27 +377,23 @@ static int validate_header_buf(const uint8_t *h, const SlotProfile **out_prof,
         fprintf(stderr, "ERROR: Unsupported header prefix CRC32 @0x98=%08x\n", uboot_crc);
         return -1;
     }
-    uint32_t klen = rd_le32(h + 0x34);
-    if (memcmp(h + 0x10, prof->label, strlen(prof->label) + 1) != 0 ||
-        rd_le32(h + 0x38) != prof->off_kernel + 0x334u ||
-        klen == 0 || klen > prof->len_kernel - 0x20u || (klen & 15u)) {
-        fprintf(stderr, "ERROR: Header version/kernel geometry mismatches profile %s\n", prof->id);
-        return -1;
-    }
-    uint32_t rlen = rd_le32(h + 0x40);
-    uint32_t roff = rd_le32(h + 0x44);
-    if (rlen != prof->len_rootfs_max || roff != prof->hdr_rootfs_off) {
-        fprintf(stderr, "ERROR: Header rootfs layout (off=0x%x len=0x%x) mismatches profile %s (want off=0x%x len=0x%x)\n",
-                roff, rlen, prof->id, prof->hdr_rootfs_off, prof->len_rootfs_max);
+    uint32_t klen = 0, rlen = 0;
+    if (header_slot_geometry_ok(h, prof, allow_stock_6b3_factory, &klen, &rlen) < 0) {
         return -1;
     }
     if (out_prof) *out_prof = prof;
     if (out_serial) *out_serial = rd_le32(h + 0x1f4);
-    if (out_klen) *out_klen = rd_le32(h + 0x34);
+    if (out_klen) *out_klen = klen;
     if (out_kcrc) *out_kcrc = rd_le32(h + 0x3c);
     if (out_rlen) *out_rlen = rlen;
     if (out_rcrc) *out_rcrc = rd_le32(h + 0x48);
     return 0;
+}
+
+static int validate_header_buf(const uint8_t *h, const SlotProfile **out_prof,
+                               uint32_t *out_serial, uint32_t *out_klen, uint32_t *out_kcrc,
+                               uint32_t *out_rlen, uint32_t *out_rcrc) {
+    return validate_header_buf_ex(h, out_prof, 0, out_serial, out_klen, out_kcrc, out_rlen, out_rcrc);
 }
 
 static int verify_local_kernel_file(const char *path, const SlotProfile *prof,
@@ -746,7 +776,7 @@ static int open_and_gate_stock_b(const SlotProfile *want_prof, int *fd6_out, int
     uint8_t ah[LEN_HEADER];
     const SlotProfile *a_prof = NULL;
     if (pread_full(fd6, ah, sizeof(ah), want_prof->off_header) < 0 ||
-        validate_header_buf(ah, &a_prof, NULL, NULL, NULL, NULL, NULL) < 0 ||
+        validate_header_buf_ex(ah, &a_prof, 1, NULL, NULL, NULL, NULL, NULL) < 0 ||
         a_prof != want_prof || rd_le32(ah + 0x1f4) == UINT32_MAX) {
         fprintf(stderr, "ABORT: A fallback header invalid or serial exhausted\n");
         close(fd6); close(fd7); return -1;

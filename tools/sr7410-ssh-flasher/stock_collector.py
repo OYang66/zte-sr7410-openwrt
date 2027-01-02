@@ -66,21 +66,37 @@ def identify_stock_layout(prefix_crc: int, header_offset: int, soft_version: str
                  and p.label == soft_version.strip()), None)
 
 
+def _valid_header_geometries(layout: SlotProfile) -> tuple[tuple[int, int, int, int], ...]:
+    """Return allowed (len_kernel, off_rootfs, hdr_rootfs_off, len_rootfs_max) geometries for on-flash headers."""
+    geoms = [(layout.len_kernel, layout.off_rootfs, layout.hdr_rootfs_off, layout.len_rootfs_max)]
+    # Factory V1.0.0.6B3.8000 ships a 0x560000 kernel slot (+0x6e0000 rootfs, max 0x3500000)
+    # while OpenWrt 6B3 packages compact kernel to 0x520000 (+0x6a0000 rootfs, max 0x3540000);
+    # both share prefix=c605f32e and off_header=0x03be0000.
+    if layout.id == "6B3":
+        geoms.append((0x00560000, 0x006E0000, 0x006E0314, 0x03500000))
+    return tuple(geoms)
+
+
 def header_matches_layout(header: HeaderAnalysis, layout: SlotProfile) -> bool:
     # Stock kernel payload starts inside its encrypted envelope; do not confuse
     # its raw length with the padded partition length used by image builders.
-    return (
+    if not (
         header.inner_crc_ok and header.outer_crc_ok
         and header.board_magic == "ZXSLC SR7410"
         and header.soft_version == layout.label
         and header.mtd_offset == layout.off_header
         and header.uboot_prefix_crc32 == f"{layout.expected_prefix_crc32:08x}"
         and header.kernel_offset == layout.off_kernel + 0x334
-        and 0 < header.kernel_len <= layout.len_kernel - 0x20
+        and header.kernel_len > 0
         and header.kernel_len % 16 == 0
-        and header.kernel_offset + header.kernel_len <= layout.off_rootfs
-        and header.rootfs_offset == layout.hdr_rootfs_off
-        and header.rootfs_len == layout.len_rootfs_max
+    ):
+        return False
+    return any(
+        header.kernel_len <= k_cap - 0x20
+        and header.kernel_offset + header.kernel_len <= r_off
+        and header.rootfs_offset == hdr_r_off
+        and header.rootfs_len == r_len_max
+        for k_cap, r_off, hdr_r_off, r_len_max in _valid_header_geometries(layout)
     )
 
 

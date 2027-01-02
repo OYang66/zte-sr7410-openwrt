@@ -327,6 +327,22 @@ static int header_geometry_ok(const uint8_t hdr[512], const SlotProfile *p) {
 	       rd_le32(hdr + 0x44) == p->hdr_rootfs_off;
 }
 
+/* Stock A-slot fallback headers on factory 6B3 ship with a 0x560000 kernel window
+ * (+0x6e0314 rootfs, 0x3500000 max), whereas OpenWrt B-slot builds use 0x520000/+0x6a0314/0x3540000.
+ */
+static int stock_a_header_geometry_ok(const uint8_t hdr[512], const SlotProfile *p) {
+	if (header_geometry_ok(hdr, p)) return 1;
+	if (!p || strcmp(p->id, "6B3") != 0) return 0;
+	uint32_t klen = rd_le32(hdr + 0x34);
+	uint32_t koff = rd_le32(hdr + 0x38);
+	return rd_le32(hdr + 0x30) == p->off_header_in_slot &&
+	       koff == LEN_PREFIX + 0x334u &&
+	       klen > 0 && (klen % 16u) == 0 && klen <= 0x00560000u - 0x20u &&
+	       (uint64_t)koff + klen <= 0x006e0000u &&
+	       rd_le32(hdr + 0x40) == 0x03500000u &&
+	       rd_le32(hdr + 0x44) == 0x006e0314u;
+}
+
 /* Decide before opening any writable MTD: wrapping a serial can select stock A. */
 static int select_header_serial(uint32_t pkg, uint32_t a, uint32_t b, uint32_t *out) {
 	if (a == UINT32_MAX || b == UINT32_MAX) return -1;
@@ -655,7 +671,7 @@ static int probe_device(DeviceInfo *di) {
 		uint8_t ahdr[512];
 		if (pread_full(fd_k1, ahdr, sizeof(ahdr), (off_t)di->profile->a_hdr_off_in_k1) == 0 &&
 		    memcmp(ahdr + 0x6c, "ZXSLC SR7410", 12) == 0 &&
-		    header_geometry_ok(ahdr, di->profile) &&
+		    stock_a_header_geometry_ok(ahdr, di->profile) &&
 		    crc32_update(0, ahdr, 0xa4) == rd_le32(ahdr + 0xa4) &&
 		    crc32_update(0, ahdr, 0x1fc) == rd_le32(ahdr + 0x1fc)) {
 			a_header_valid = 1;

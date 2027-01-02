@@ -697,6 +697,58 @@ class Webflash8B4(unittest.TestCase):
         self.assertEqual(envfile.read_bytes(), data)
         self.assertEqual(counters, (0,0,0,0))
 
+    def test_factory_6b3_a_slot_accepted_and_mixed_rejected(self):
+        self.device("6B3", a_serial=4, b_serial=10)
+        mtd4 = self.case / "mtd4"
+        hoff = PROFILES["6B3"][4]
+        with mtd4.open("rb") as f:
+            f.seek(hoff)
+            a_hdr = bytearray(f.read(EB))
+        struct.pack_into("<I", a_hdr, 0x34, 0x55b710)
+        struct.pack_into("<I", a_hdr, 0x40, 0x3500000)
+        struct.pack_into("<I", a_hdr, 0x44, 0x6e0314)
+        fix_header(a_hdr)
+        with mtd4.open("r+b") as f:
+            f.seek(hoff)
+            f.write(a_hdr)
+
+        rc, out, err, counters = self.run_c("probe")
+        self.assertEqual(rc, 0, (out, err))
+        st = json.loads(out)
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["profile_id"], "6B3")
+        self.assertEqual(st["a_serial"], 4)
+        self.assertEqual(counters, (0, 0, 0, 0))
+
+        self.pkg.write_bytes(self.packages["6B3"])
+        rc, out, err, counters = self.run_c("flash", self.pkg, "--dry-run")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(counters, (0, 0, 0, 0))
+
+        # Mixed / cross-variant A-slot geometries must fail closed
+        for klen, rlen, roff in (
+            (0x55b710, 0x3540000, 0x6a0314),
+            (0x510000, 0x3500000, 0x6a0314),
+            (0x560000, 0x3500000, 0x6e0314),
+        ):
+            with self.subTest(klen=hex(klen), rlen=hex(rlen), roff=hex(roff)):
+                bad = bytearray(a_hdr)
+                struct.pack_into("<I", bad, 0x34, klen)
+                struct.pack_into("<I", bad, 0x40, rlen)
+                struct.pack_into("<I", bad, 0x44, roff)
+                fix_header(bad)
+                with mtd4.open("r+b") as f:
+                    f.seek(hoff)
+                    f.write(bad)
+                rc, out, err, _ = self.run_c("probe")
+                self.assertEqual(rc, 1, (out, err))
+                self.assertFalse(json.loads(out)["ok"])
+
+        # B-slot target package itself must still match OpenWrt 6B3 profile strictly
+        self.device("6B3")
+        bad_pkg = self.mutated(profile="6B3", header={0x34: 0x55b710, 0x40: 0x3500000, 0x44: 0x6e0314})
+        self.verify(bad_pkg, accepted=False, profile="6B3")
+
     def test_unqualified_8b4_stock_switch_zero_writes(self):
         self.device("8B4", markers=False)
         rc, out, _, counters = self.run_c("boot-target", "set", "stock")
