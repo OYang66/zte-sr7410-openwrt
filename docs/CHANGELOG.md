@@ -1,6 +1,19 @@
-# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R35 / Kernel #2263）
+# SR7410 ImmortalWrt 25.12.1 优化修复演进记录（V5 → V5R36 / Kernel #2263）
 
-本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2263`（保留 `z6b=1` 修复同频客户端互访 + V5R34 全特性）+ RootFS `V5R35`（`8B4` 实机保配置升级验收通过、`6B3 / 7B4 / 8B4` 全线下校验通过）**。
+本文档记录中兴 SR7410（BE7200 Pro+ / ZX279133）在 ImmortalWrt 25.12.1 / Linux 6.18.38+ 上的最终优化与修复脉络，当前最新构建版为 **Kernel `#2263`（保留 `z6b=1` 修复同频客户端互访 + V5R34 全特性）+ RootFS `V5R36`**。
+
+---
+
+## V5R36 / Kernel #2263 兼容原厂 6B3 布局、IRQ/DNS 稳定性与 Clash 内存优化（2027-01-02）
+
+- **🧩 修复 [Issue #27](https://github.com/OYang66/zte-sr7410-openwrt/issues/27) 原厂 `V1.0.0.6B3.8000` 出厂 A/B 槽布局误拦**：
+  - 核查采集包 `SR7410_StockCollect_V1.0.0.6B3.8000_20261231_161304.zip` 确认原厂 `6B3`（`build 20250527230034`）U-Boot 前缀（`c605f32e` / `a6292edd...`）及 `1 GiB DDR` 与基线一致，仅出厂槽位布局为 `kernel=0x560000` / `rootfs=+0x6e0314` / `len=0x3500000`；与 OpenWrt B 槽紧凑布局（`0x520000 / +0x6a0314 / 0x3540000`）存在差异，此前被 [stock_collector.py](../tools/sr7410-ssh-flasher/stock_collector.py)、[sr7410_flash_b.c](../tools/sr7410-ssh-flasher/native/sr7410_flash_b.c) 与 [sr7410_webflash.c](../src/webflash/sr7410_webflash.c) 拦截。
+  - 更新三处逻辑将「设备已有原厂槽位 Header 校验」与「待写入 B 槽固件包校验」解耦，补充 Issue #27 离线与实包回归测试，重编 `sr7410_flash_b`、`sr7410-webflash` 及 `SR7410-SSH-Flasher.exe`。
+- **⚡ 无线中断与网络/内存体验优化**：
+  - 合入 [PR #30](https://github.com/OYang66/zte-sr7410-openwrt/pull/30) 在 `sr7410-woe` 异步加载 `ath12k` 后重申 `sr7410-irq-balance` 将 5G Wi-Fi IRQ 固定到 CPU1，并新增 `98-sr7410-irq-balance` net hotplug 兜底；
+  - 修复 `adblock-fast` 生成的 `dnsmasq` 服务器列表在 IPv6 启用下的地址族参数，避免刷屏与超时；
+  - 完善 OpenClash `SR7410_Optimize` 与 `openclash_custom_overwrite.sh`（Apple App Store CDN 直连规则、`fake-ip-filter`、`nameserver-policy` 与动态 WAN IPv4 DNS 跟随），并配置 Clash Go 运行时 `GOGC=35`、`GOMEMLIMIT=72MiB`（`geodata_loader='memconservative'`）释放约 40 MB 常驻内存；
+  - 复用已实机验收的 `#2263` 统一内核重打包输出 `6B3 / 7B4 / 8B4` 全系列 `V5R36` 固件与 [MANIFEST-V5R36-2263.json](../MANIFEST-V5R36-2263.json)（`header_serial=42`）。
 
 ---
 

@@ -1,0 +1,124 @@
+{
+  "version": "V5R36",
+  "tag": "v5r36-2263-full",
+  "profiles": [
+    "6B3",
+    "7B4",
+    "8B4"
+  ],
+  "gated_offline_profiles": [],
+  "kernel_build_label": 2263,
+  "kernel_image_sha256": "d3d752030f7d60541fe6dab7536a6595fb34e95098a74d7783f7439d35ca1977",
+  "ath12k_sha256": "ba99320ed4dfefd592b3822dfdc6e681f9250e72f6fc4f594874ac9b96afcd02",
+  "kernel_features": [
+    "Unified Linux 6.18.38+ #2263 build (V5R34 #2262 + Issue 26 intra-BSS STA isolation fix)",
+    "ZX279133 WOE z6b=1 uplink hardware offload preserved with sta_rsp6b_flags=0x00 (clears SE SDT 0x6b BIT(6) staIsolation so 5G<->5G and 2.4G<->2.4G intra-BSS forwarding works cleanly while keeping ap_isolate/hairpin_mode=0 support)",
+    "8B4 Immortal Web U-Boot (SHA256 27a2d02a...) + 6B3 / 7B4 / 8B4 full 204-kmod ABI & native 33 dBm ceiling preserved"
+  ],
+  "userspace_updates": [
+    "Issue #27: allow factory V1.0.0.6B3.8000 A-slot header geometry (0x560000 / 0x6e0314 / 0x3500000) in sr7410-webflash & SR7410-SSH-Flasher",
+    "PR #30 & 5GHz Wi-Fi IRQ CPU1 affinity hotplug + WOE async ath12k reload re-apply",
+    "adblock-fast dnsmasq family IPv6 alignment & OpenClash Apple Store CDN DIRECT + dynamic WAN IPv4 DNS + Go GC/GOMEMLIMIT 72MiB RAM optimization"
+  ],
+  "firmware_flashing_performed": false,
+  "web_keep_overlay": true,
+  "guardrails_preserved": {
+    "packet_steering": "2",
+    "steering_flows": "2048",
+    "irq_isolation": "5G->CPU1, 2.4G+eth0+idm->CPU0",
+    "sysctl_rps_sock_flow_entries": 32768,
+    "eth0_qdisc": "default mq + fq_codel target 5ms interval 100ms ecn"
+  },
+  "files": {
+    "B-root-V5R36.bin": {
+      "size": 53870592,
+      "crc32": "b43c9287",
+      "sha256": "be6399db287aacf870dbce5c9b4a66a0777b65027eaeb3292b7c8c01371b5c40"
+    },
+    "SR7410-SSH-Flasher.exe": {
+      "size": 25641291,
+      "crc32": "1304cf0d",
+      "sha256": "b563798747cbc49019be81134b185c41ee0794bc9724c7b4f75fa0d01435d20a"
+    },
+    "SR7410-V5R36-RAM-6B3.fit": {
+      "size": 5132208,
+      "crc32": "29fe4b3e",
+      "sha256": "fad3b180ee6348c8aec0fa4d4d955db3811286fae72479d03e4c79a685b19535"
+    },
+    "SR7410-V5R36-6B3.dtb": {
+      "size": 19220,
+      "crc32": "660b8931",
+      "sha256": "f0d2be6e1aeb41fb5873260a1842d4108b10593d7ac7d26a91c4caf097e9a943"
+    },
+    "B-kernel-V5R36-6B3.bin": {
+      "size": 5373952,
+      "crc32": "e88284a0",
+      "sha256": "d8b4cbe5172de2066af7542eead18752353bca99ca9b77b250e7d892abe05bf7"
+    },
+    "B-header-LAST-V5R36-6B3.bin": {
+      "size": 131072,
+      "crc32": "4eeddf6a",
+      "sha256": "b4b182c02f6a1c5bdc6ed34aef2131cba9f4f224d3e774e6e924382afa4fd7d2"
+    },
+    "SR7410-WEB-6B3-V5R36.bin": {
+      "size": 59375696,
+      "crc32": "a9d2267b",
+      "sha256": "1a6866db8cde1bb7b01d6dead796bcdecfd64438378b90e29116dc4e799543c1"
+    },
+    "SR7410-V5R36-RAM-7B4.fit": {
+      "size": 5132208,
+      "crc32": "29fe4b3e",
+      "sha256": "fad3b180ee6348c8aec0fa4d4d955db3811286fae72479d03e4c79a685b19535"
+    },
+    "SR7410-V5R36-7B4.dtb": {
+      "size": 19220,
+      "crc32": "660b8931",
+      "sha256": "f0d2be6e1aeb41fb5873260a1842d4108b10593d7ac7d26a91c4caf097e9a943"
+    },
+    "B-kernel-V5R36-7B4.bin": {
+      "size": 5636096,
+      "crc32": "bfa5bbf7",
+      "sha256": "a3ee6d87dcd27fe0c3af08fdf00bbc54f40117015a52df7ba79ccfc664a6a100"
+    },
+    "B-header-LAST-V5R36-7B4.bin": {
+      "size": 131072,
+      "crc32": "5c856470",
+      "sha256": "2c12d4483d8a756389e5ceffbbdf39e89b857a8068b98eb2eb46261fbd104946"
+    },
+    "SR7410-WEB-7B4-V5R36.bin": {
+      "size": 59637840,
+      "crc32": "95f25031",
+      "sha256": "29fb9d69b7cea076e8a4e44f7fa4f82ac31743f862197ab091282a01ff875734"
+    },
+    "SR7410-V5R36-RAM-8B4.fit": {
+      "size": 5132208,
+      "crc32": "b632bde8",
+      "sha256": "81d050a6a2e6bb66b8857aa8257dd05f3f160b5111b0bb5de114e6ebd80da704"
+    },
+    "SR7410-V5R36-8B4.dtb": {
+      "size": 19220,
+      "crc32": "2e76f537",
+      "sha256": "1189732786caa5b0eb3318d4bf2f1de97d3ee81c84ab1bdf5fc8995ccce78486"
+    },
+    "B-kernel-V5R36-8B4.bin": {
+      "size": 5636096,
+      "crc32": "d9c60884",
+      "sha256": "6c4345b311b0f698f87a9612b605e1c246f532572932f8f174044abfbe75334c"
+    },
+    "B-header-LAST-V5R36-8B4.bin": {
+      "size": 131072,
+      "crc32": "87fc6fed",
+      "sha256": "936ba5e31ae9a4f01b3b4456d6e923e5d786b1a27aeaf854c4c2dfea0a2f79a4"
+    },
+    "SR7410-WEB-8B4-V5R36.bin": {
+      "size": 59637840,
+      "crc32": "4cc82f9c",
+      "sha256": "7a3ff277348eb1c61f2b74c03ac54fc09279487a9f0bf91b7b4c3a91eeb0f3f5"
+    },
+    "UBOOT-B-PREFIX-WEB-8B4.bin": {
+      "size": 1572864,
+      "crc32": "955e3c9c",
+      "sha256": "27a2d02a2881b422a8873899c0afe1ae9e57190ef85cf02567a6e9e762d4d272"
+    }
+  }
+}

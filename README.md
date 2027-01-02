@@ -1,17 +1,18 @@
-# 中兴 SR7410（问天 BE7200 Pro+）ImmortalWrt 25.12.1 满血开源固件（V5R35 · Kernel #2263）
+# 中兴 SR7410（问天 BE7200 Pro+）ImmortalWrt 25.12.1 满血开源固件（V5R36 · Kernel #2263）
 
 [![Device](https://img.shields.io/badge/Device-ZTE%20SR7410%20(BE7200%20Pro%2B)-blue)](#核心亮点与实测表现)
 [![OS](https://img.shields.io/badge/ImmortalWrt-25.12.1%20%7C%20Linux%206.18.38%2B%20(%232263)-brightgreen)](#核心亮点与实测表现)
-[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R35-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
+[![Release](https://img.shields.io/badge/Release-Web%20U--Boot%20%2B%20V5R36-success)](https://github.com/OYang66/zte-sr7410-openwrt/releases)
 [![License](https://img.shields.io/badge/License-GPL--2.0--only-orange)](LICENSE)
 
 面向 **中兴问天 BE7200 Pro+（`ZTE SR7410` / SoC `ZX279133` + 双 `QCN9274` Wi-Fi 7）** 的开源高能效固件：**B 槽不死 Web U-Boot（A 槽只读永久兜底）+ Wi-Fi 上下行硬件加速 + 2.5G/千兆全有线 NPU 硬件加速 + Wi-Fi 功率上限解锁 + 1.4 GHz 安全超频 + 极简图文刷机**。
 
 > **适配版本**：已完整实机适配原厂 **`V1.0.0.6B3.8000`**、**`V1.0.0.7B4.8000`** 与 **`V1.0.0.8B4.8000`**（内置 **华邦 Winbond** 与混用 **江波龙 Foresee `F35SQB002G`** SPI-NAND 驱动），**严格防跨版本错刷**；所有个人密码、MAC、射频校准及宽带信息已完全脱敏。
 >
-> **V5R35（`#2263`）核心更新**：
-> - **修复 [Issue #26](https://github.com/OYang66/zte-sr7410-openwrt/issues/26) Wi-Fi 客户端同频无法互访（保留 `z6b=1` 满血上行硬卸载）**：通过反汇编原厂 `wltbl.ko` / `dcdp.ko` 验证 `SE SDT 0x6b` `rsp6b[7]` 实为 **`BIT(6)` = STA 隔离位（`staIsolation`）**，将 [zx279133-woe.c](kernel-sources/drivers/net/ethernet/zte/zx279133-woe.c) 默认值由 `0x40` 修正为 **`0x00`**；实机验证 **5G↔5G、2.4G↔2.4G、5G↔2.4G、Wi-Fi↔有线** 均在 `z6b=1`（`np1_trap=0`、`np1_ok +0`）下正常 ARP / ICMP / mDNS 互访，且不破坏 OpenWrt `isolate='1'`（`hairpin_mode=0`）客户端隔离策略。
-> - **V5R34（`#2262`）基础能力继承**：`6B3 / 7B4 / 8B4` 全系列适配、8B4 不死 Web U-Boot（Issue 24 / 25 根治）、Unified `204` 模块 ABI、`ath12k` 原生 `33 dBm` 监管上限、PR #19-#22 修复与 `rpcd` 有界采样一并完整保留（详见 [8B4 调查与修复报告](docs/ISSUE24-25-8B4-RECOVERY.md)）。
+> **V5R36（`#2263`）核心更新**：
+> - **修复 [Issue #27](https://github.com/OYang66/zte-sr7410-openwrt/issues/27) 原厂 `V1.0.0.6B3.8000` 出厂 A/B 槽布局误拦**：解耦设备现有原厂槽位 Header 校验与待写入 B 槽固件包校验，使未刷过社区固件的原厂 `6B3`（`0x560000 / 0x6e0314 / 0x3500000`）可通过最新版 `SR7410-SSH-Flasher.exe` 与系统内 `sr7410-webflash` 体检、刷写与切槽，并保持对混配/跨版本包的严格拦截。
+> - **系统与网络稳定性合并优化**：合入 [PR #30](https://github.com/OYang66/zte-sr7410-openwrt/pull/30) `sr7410-woe` 异步启动后重绑 5G Wi-Fi IRQ 至 CPU1 + 热插拔兜底；修复 `adblock-fast` `dnsmasq` IPv6 DNS 配置；优化 OpenClash 苹果应用商店 CDN 直连、动态 WAN IPv4 DNS 跟随与 Go 运行时内存配额（`GOGC=35` / `GOMEMLIMIT=72MiB`）。
+> - **V5R35（`#2263`）与 V5R34（`#2262`）基础能力继承**：保留 `z6b=1` 满血上行硬卸载并修复同频客户端互访（`rsp6b=0x00`，Issue #26）、`6B3 / 7B4 / 8B4` 全系列适配与 8B4 不死 Web U-Boot、Unified `204` 模块 ABI、`ath12k` 原生 `33 dBm` 监管上限、PR #19-#22 修复与 `rpcd` 有界采样一并完整保留（详见 [完整版本更新日志](docs/CHANGELOG.md)）。
 
 ---
 
@@ -96,9 +97,9 @@
 
 | 你的路由器原厂版本 | 下载 Web 固件文件 | 配套刷机工具 | 升级说明 |
 | :--- | :--- | :--- | :--- |
-| **`V1.0.0.7B4.8000`** | `SR7410-WEB-7B4-V5R35.bin` | `SR7410-SSH-Flasher.exe` | 7B4 专用，严禁跨刷 6B3 / 8B4 |
-| **`V1.0.0.6B3.8000`** | `SR7410-WEB-6B3-V5R35.bin` | `SR7410-SSH-Flasher.exe` | 6B3 专用，严禁跨刷 7B4 / 8B4 |
-| **`V1.0.0.8B4.8000`** | `SR7410-WEB-8B4-V5R35.bin` | `SR7410-SSH-Flasher.exe` | 8B4 专用；Reset 需按住 12~15 秒至红白交替闪烁 |
+| **`V1.0.0.7B4.8000`** | `SR7410-WEB-7B4-V5R36.bin` | `SR7410-SSH-Flasher.exe` | 7B4 专用，严禁跨刷 6B3 / 8B4 |
+| **`V1.0.0.6B3.8000`** | `SR7410-WEB-6B3-V5R36.bin` | `SR7410-SSH-Flasher.exe` | 6B3 专用（含 Issue #27 修复），严禁跨刷 7B4 / 8B4 |
+| **`V1.0.0.8B4.8000`** | `SR7410-WEB-8B4-V5R36.bin` | `SR7410-SSH-Flasher.exe` | 8B4 专用；Reset 需按住 12~15 秒至红白交替闪烁 |
 
 > 已刷旧版（V5R17+）的用户可直接在路由器后台 **「系统 → 备份与升级」** 检测并一键在线升级（或本地上传对应 `.bin`）。
 
@@ -108,8 +109,8 @@
 
 1. **原厂 SSH 刷入不死 Web U-Boot（5~10 秒）**
    先开启原厂 SSH（方法参考 [OwnDing/zte-sr7410](https://github.com/OwnDing/zte-sr7410)），电脑网线接路由器 **`LAN2` 口**，运行 **`SR7410-SSH-Flasher.exe`**（已内置 `6B3 / 7B4 / 8B4` 实机验收版不死 Web U-Boot）点击 **「一键刷入不死 Web U-Boot」**。
-2. **进不死 Web 后台刷入 `V5R35` 固件**
-   网线插 **`LAN2`** → 路由器断电 → **按住 Reset 键上电至红白灯交替闪烁松开（`6B3/7B4` 约 3~5 秒，`8B4` 需保持按住约 12~15 秒）** → 浏览器无痕模式访问 **`http://192.168.5.1/`**（若打不开可拔插一下 LAN2 网线重新触发 DHCP）→ 上传对应的 `SR7410-WEB-*-V5R35.bin` → **等待 2~3 分钟首次初始化完成**。
+2. **进不死 Web 后台刷入 `V5R36` 固件**
+   网线插 **`LAN2`** → 路由器断电 → **按住 Reset 键上电至红白灯交替闪烁松开（`6B3/7B4` 约 3~5 秒，`8B4` 需保持按住约 12~15 秒）** → 浏览器无痕模式访问 **`http://192.168.5.1/`**（若打不开可拔插一下 LAN2 网线重新触发 DHCP）→ 上传对应的 `SR7410-WEB-*-V5R36.bin` → **等待 2~3 分钟首次初始化完成**。
 
 > ⚡ **首次刷机必看提醒**：Web 刷机后为热重启，首次等待 2~3 分钟进入系统后，**建议拔掉电源静置 5 秒再冷启动通电一次**，确保 5G PCIe Wi-Fi 7 芯片 100% 满血激活！  
 > 🔄 **随时无损回原厂**：可在 LuCI **「系统 → 切回原厂系统」** 一键切回 A 槽原厂系统且保留不死 Web U-Boot，按住 Reset 仍可随时回到 ImmortalWrt。
@@ -137,7 +138,7 @@
   - **[不死 Web U-Boot 完整图文教程](docs/WEB-UBOOT-GUIDE.md)** ｜ **[免拆机 SSH 刷机工具教程](docs/SSH-FLASHER-GUIDE.md)**
   - **[拆机 TTL 串口 / 救砖手册](docs/FLASHING-GUIDE.md)** ｜ **[U-Boot TFTP RAM 救援指南](docs/UBOOT-TFTP-GUIDE.md)** ｜ **[其他原厂版本采集教程](docs/STOCK-COLLECT-GUIDE.md)**
   - **[Wi-Fi 高吞吐防负优化基线](docs/WIFI-THROUGHPUT-GUARDRAILS.md)** ｜ **[IPv6 Issue #17 修复与源码](docs/IPV6-ISSUE17-FIX.md)** ｜ **[rpcd 实时连接页修复](docs/RPCD-CONNTRACK-FIX.md)**
-  - **[8B4 适配记录](docs/STOCK-8B4-ADAPTATION.md)** ｜ **[完整版本更新日志（V5 → V5R35）](docs/CHANGELOG.md)** ｜ **[V5R35 校验清单](MANIFEST-V5R35-2263.json)**
+  - **[8B4 适配记录](docs/STOCK-8B4-ADAPTATION.md)** ｜ **[完整版本更新日志（V5 → V5R36）](docs/CHANGELOG.md)** ｜ **[V5R36 校验清单](MANIFEST-V5R36-2263.json)**
 - **仓库核心目录**：
   - `configs/` & `kernel-build/`：`#2263` 精确内核配置与完整可复现内核/源码记录（`kernel-build/v5r35-2263/`）
   - `kernel-sources/`：ZX279133 NPU/WOE 驱动、`ath12k` 双向卸载与 33dBm 解锁、`pcie-zx279133`、`foresee` SPI-NAND 及微码源码
