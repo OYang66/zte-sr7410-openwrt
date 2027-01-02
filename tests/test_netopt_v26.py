@@ -112,6 +112,19 @@ class TestNetoptV26(unittest.TestCase):
         self.assertIn("fallback-filter:", text)
         self.assertIn("'+.gvt2.com':", text)
         self.assertIn("'+.cnspeedtest.com':", text)
+        for apple_dom in (
+            "iosapps.itunes.apple.com",
+            "osxapps.itunes.apple.com",
+            "updates.cdn-apple.com",
+            "swcdn.apple.com",
+            "+.apps.apple.com",
+            "+.mzstatic.com",
+            "+.aaplimg.com",
+            "+.cdn-apple.com",
+            "+.phobos.apple.com",
+        ):
+            self.assertIn(f"'{apple_dom}'", text)
+            self.assertIn(f"'{apple_dom}':", text)
         self.assertIn("#RULES", text)
         self.assertNotIn("节点选择", text, "Public overwrite must not hardcode private group names")
 
@@ -140,6 +153,7 @@ class TestNetoptV26(unittest.TestCase):
         scripts = [
             FILES / "etc/uci-defaults/99-z-sr7410-netopt-v26",
             FILES / "etc/openclash/custom/openclash_custom_overwrite.sh",
+            FILES / "etc/init.d/openclash",
             FILES / "etc/init.d/adblock-fast",
             REPO / "scripts/apply_overlay.sh",
         ]
@@ -164,7 +178,8 @@ class TestNetoptV26(unittest.TestCase):
 
             calls_log = root / "tmp/calls.json"
             (root / "usr/share/openclash/ruby.sh").write_text(
-                'ruby_arr_head_add_file() { printf "%s|%s|%s|%s\\n" "$1" "$2" "$3" "$4" >> "tmp/ruby_calls.txt"; cp "$3" "tmp/captured_rules.yaml"; }\n',
+                'ruby_arr_head_add_file() { printf "%s|%s|%s|%s\\n" "$1" "$2" "$3" "$4" >> "tmp/ruby_calls.txt"; cp "$3" "tmp/captured_rules.yaml"; }\n'
+                'ruby_merge_hash() { printf "merge|%s|%s|%s\\n" "$1" "$2" "$3" > "tmp/captured_policy.txt"; }\n',
                 encoding="utf-8",
                 newline="\n",
             )
@@ -197,6 +212,10 @@ class TestNetoptV26(unittest.TestCase):
             self.assertIn("DOMAIN-SUFFIX,right.com.cn,DIRECT", captured)
             self.assertIn("DOMAIN-SUFFIX,pool.ntp.org,DIRECT", captured)
             self.assertIn("DOMAIN,ntp.ubuntu.com,DIRECT", captured)
+            self.assertIn("DOMAIN-SUFFIX,apps.apple.com,DIRECT", captured)
+            self.assertIn("DOMAIN-SUFFIX,itunes.apple.com,DIRECT", captured)
+            self.assertIn("DOMAIN-SUFFIX,mzstatic.com,DIRECT", captured)
+            self.assertIn("DOMAIN,swcdn.apple.com,DIRECT", captured)
             self.assertIn("DOMAIN-SUFFIX,gvt2.com,🚀 节点选择", captured)
             self.assertIn("DOMAIN-SUFFIX,chatgpt.com,🚀 节点选择", captured)
 
@@ -210,6 +229,46 @@ class TestNetoptV26(unittest.TestCase):
             captured_direct = (root / "tmp/captured_rules.yaml").read_text(encoding="utf-8")
             self.assertIn("DOMAIN-SUFFIX,cnspeedtest.com,DIRECT", captured_direct)
             self.assertNotIn("DOMAIN-SUFFIX,gvt2.com", captured_direct)
+
+            # Verify WAN ISP IPv4 DNS localization for Apple CDN skips public overseas & IPv6 DNS
+            (root / "tmp/resolv.conf.d").mkdir(parents=True, exist_ok=True)
+            (root / "tmp/resolv.conf.d/resolv.conf.auto").write_text(
+                "# Interface wan\nnameserver 8.8.8.8\nnameserver 119.6.6.6\nnameserver 2408:8001:7000::\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            res3 = subprocess.run([shell, "hook.sh", "proxy.yaml"], cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            policy = (root / "tmp/captured_policy.txt").read_text(encoding="utf-8")
+            self.assertIn("['dns']['nameserver-policy']", policy)
+            self.assertIn("'iosapps.itunes.apple.com'=>['119.6.6.6']", policy)
+            self.assertIn("'+.mzstatic.com'=>['119.6.6.6']", policy)
+            self.assertNotIn("8.8.8.8", policy)
+            self.assertNotIn("2408:", policy)
+
+    def test_adblock_fast_force_dns_respects_ipv6_enabled(self):
+        uc = (FILES / "lib/adblock-fast/adblock-fast.uc")
+        self.assertTrue(uc.is_file())
+        raw = uc.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        text = raw.decode("utf-8")
+        m = re.search(r"result\.firewall\s*=\s*\[\];\s*if\s*\(cfg\.force_dns\)\s*\{(.*?)\n\t\}", text, flags=re.S)
+        self.assertIsNotNone(m)
+        block = m.group(1)
+        self.assertNotIn("family: 'any'", block)
+        self.assertEqual(block.count("family: (cfg.ipv6_enabled ? 'any' : 'ipv4')"), 2)
+        rom_sync = (FILES / "etc/init.d/sr7410-rom-sync").read_text(encoding="utf-8")
+        self.assertIn("lib/adblock-fast/adblock-fast.uc", rom_sync)
+        self.assertIn("etc/openclash/overwrite/SR7410_Optimize", rom_sync)
+        self.assertIn("etc/openclash/custom/openclash_custom_overwrite.sh", rom_sync)
+        self.assertIn("etc/init.d/openclash", rom_sync)
+
+    def test_openclash_memory_limits_and_geodata_loader(self):
+        oc_init = (FILES / "etc/init.d/openclash").read_text(encoding="utf-8")
+        self.assertIn('GOGC="${SR7410_CLASH_GOGC:-35}"', oc_init)
+        self.assertIn('GOMEMLIMIT="${SR7410_CLASH_GOMEMLIMIT:-72MiB}"', oc_init)
+        uci_opt = (FILES / "etc/uci-defaults/99-z-sr7410-netopt-v26").read_text(encoding="utf-8")
+        self.assertIn("openclash.config.geodata_loader='memconservative'", uci_opt)
 
 
 if __name__ == "__main__":

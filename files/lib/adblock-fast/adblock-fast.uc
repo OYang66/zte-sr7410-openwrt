@@ -2277,7 +2277,7 @@ function _build_procd_data() {
 					push(result.firewall, {
 						type: 'redirect', target: 'DNAT', src: iface,
 						proto: 'tcp udp', src_dport: '53', dest_port: '' + p,
-						family: 'any', reflection: false,
+						family: (cfg.ipv6_enabled ? 'any' : 'ipv4'), reflection: false,
 					});
 				}
 			} else {
@@ -2286,6 +2286,7 @@ function _build_procd_data() {
 					push(result.firewall, {
 						type: 'rule', src: iface, dest: '*',
 						proto: 'tcp udp', dest_port: '' + p, target: 'REJECT',
+						family: (cfg.ipv6_enabled ? 'any' : 'ipv4'),
 					});
 				}
 			}

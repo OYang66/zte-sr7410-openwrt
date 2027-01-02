@@ -1,0 +1,14 @@
+#!/bin/sh
+# Re-apply SR7410 PCIe Wi-Fi / NPU IRQ CPU affinity once phy* netdevs register MSI IRQs.
+
+case "${ACTION:-}" in
+	add|move)
+		IFACE="${INTERFACE:-${DEVICENAME:-}}"
+		case "$IFACE" in
+			phy*)
+				IRQ_INIT="${SR7410_IRQ_INIT:-/etc/init.d/sr7410-irq-balance}"
+				[ -x "$IRQ_INIT" ] && "$IRQ_INIT" start >/dev/null 2>&1 || true
+				;;
+		esac
+		;;
+esac

@@ -43,6 +43,11 @@ rom_sync_fingerprint() {
 		"$SYSROOT/rom/usr/sbin/sr7410-woe-lab" \
 		"$SYSROOT/rom/usr/sbin/sr7410-wifi-watchdog" \
 		"$SYSROOT/rom/etc/hotplug.d/net/95-sr7410-woe" \
+		"$SYSROOT/rom/etc/hotplug.d/net/98-sr7410-irq-balance" \
+		"$SYSROOT/rom/etc/openclash/custom/openclash_custom_overwrite.sh" \
+		"$SYSROOT/rom/etc/openclash/overwrite/SR7410_Optimize" \
+		"$SYSROOT/rom/etc/init.d/openclash" \
+		"$SYSROOT/rom/lib/adblock-fast/adblock-fast.uc" \
 		2>/dev/null | sha256sum | awk '{print $1}'
 }
 
@@ -94,7 +99,10 @@ start() {
 		etc/init.d/sr7410-feature-guard \
 		etc/init.d/sr7410-openclash-guard \
 		etc/hotplug.d/net/95-sr7410-woe \
-		etc/hotplug.d/iface/95-sr7410-pppoe-rps
+		etc/hotplug.d/net/98-sr7410-irq-balance \
+		etc/hotplug.d/iface/95-sr7410-pppoe-rps \
+		etc/openclash/custom/openclash_custom_overwrite.sh \
+		etc/init.d/openclash
 	do
 		sync_one "$rel" 0755 || return 1
 	done
@@ -136,7 +144,9 @@ start() {
 		www/luci-static/resources/view/network/wifi-advanced.js \
 		www/luci-static/resources/view/network/zte-mesh.js \
 		www/luci-static/resources/view/services/sr7410-usb-share.js \
-		www/luci-static/resources/view/status/include/15_sr7410_hw.js
+		www/luci-static/resources/view/status/include/15_sr7410_hw.js \
+		lib/adblock-fast/adblock-fast.uc \
+		etc/openclash/overwrite/SR7410_Optimize
 	do
 		sync_one "$rel" 0644 || return 1
 	done

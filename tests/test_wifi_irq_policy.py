@@ -87,5 +87,55 @@ class WifiIrqTests(unittest.TestCase):
         self.assertEqual(text.count('etc/uci-defaults/99-z-sr7410-wifi-irq-v1'), 2)
 
 
+class TestWifiIrqHotplug(unittest.TestCase):
+    def test_hotplug_wiring_and_lf(self):
+        repo = Path(__file__).resolve().parent.parent
+        hp = repo / 'files/etc/hotplug.d/net/98-sr7410-irq-balance'
+        self.assertTrue(hp.is_file())
+        self.assertNotIn(b'\r', hp.read_bytes())
+        overlay_sh = (repo / 'scripts/apply_overlay.sh').read_text(encoding='utf-8')
+        self.assertIn('etc/hotplug.d/net/98-sr7410-irq-balance', overlay_sh)
+        rom_sync = (repo / 'files/etc/init.d/sr7410-rom-sync').read_text(encoding='utf-8')
+        self.assertIn('etc/hotplug.d/net/98-sr7410-irq-balance', rom_sync)
+
+    def test_hotplug_triggers_irq_balance_for_phy_only(self):
+        import shutil
+        repo = Path(__file__).resolve().parent.parent
+        hp = repo / 'files/etc/hotplug.d/net/98-sr7410-irq-balance'
+        git_bash = Path(r'C:\Program Files\Git\bin\bash.exe')
+        shell = str(git_bash) if git_bash.is_file() else (shutil.which('bash') or shutil.which('sh'))
+        if not shell:
+            self.skipTest('No sh/bash available on host')
+        res_n = subprocess.run([shell, '-n', str(hp)], capture_output=True, text=True)
+        self.assertEqual(res_n.returncode, 0, res_n.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            calls = root / 'calls.log'
+            mock_init = root / 'sr7410-irq-balance'
+            mock_init.write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{calls.as_posix()}"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            mock_init.chmod(0o755)
+
+            for action, iface, devname, expected in [
+                ('add', 'phy2-ap0', '', 1),
+                ('move', '', 'phy3-ap0', 2),
+                ('remove', 'phy2-ap0', '', 2),
+                ('add', 'eth0', 'eth0', 2),
+            ]:
+                env = os.environ.copy()
+                env['SR7410_IRQ_INIT'] = mock_init.as_posix()
+                env['ACTION'] = action
+                env['INTERFACE'] = iface
+                env['DEVICENAME'] = devname
+                res = subprocess.run([shell, str(hp)], env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                lines = calls.read_text(encoding='utf-8').splitlines() if calls.exists() else []
+                self.assertEqual(lines, ['start'] * expected)
+
+
 if __name__ == '__main__':
     unittest.main()

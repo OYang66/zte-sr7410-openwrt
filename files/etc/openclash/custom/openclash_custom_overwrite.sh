@@ -39,11 +39,17 @@ if [ -n "$CONFIG_FILE" ] && [ -f "$CONFIG_FILE" ] && [ "$(uci -q get openclash.s
 			cnspeedtest.com cnspeedtest.cn duoweisoft.com \
 			chinataier.cn chinataier.com caict.ac.cn taier.cn taierapp.com speedtest.cn \
 			pool.ntp.org right.com.cn dismall.com geetest.com aliapp.org mmstat.com \
-			chiphell.com ngabbs.com
+			chiphell.com ngabbs.com \
+			apps.apple.com itunes.apple.com mzstatic.com aaplimg.com \
+			cdn-apple.com phobos.apple.com blobstore.apple.com
 		do
 			printf "  - 'DOMAIN-SUFFIX,%s,DIRECT'\n" "$d"
 		done
-		printf "  - 'DOMAIN,ntp.ubuntu.com,DIRECT'\n"
+		for d in \
+			ntp.ubuntu.com swcdn.apple.com swscan.apple.com mesu.apple.com
+		do
+			printf "  - 'DOMAIN,%s,DIRECT'\n" "$d"
+		done
 		case "$match_target" in
 			""|DIRECT|REJECT|REJECT-DROP|PASS) ;;
 			*)
@@ -58,6 +64,38 @@ if [ -n "$CONFIG_FILE" ] && [ -f "$CONFIG_FILE" ] && [ "$(uci -q get openclash.s
 		esac
 	} > "$PREP_RULES"
 	ruby_arr_head_add_file "$CONFIG_FILE" "['rules']" "$PREP_RULES" "['rules']"
+
+	# Prefer current WAN ISP IPv4 DNS for Apple Store/CDN domains so downloads hit nearby metro ISP caches
+	WAN_RESOLV="${SR7410_WAN_RESOLV:-/tmp/resolv.conf.d/resolv.conf.auto}"
+	if [ -r "$WAN_RESOLV" ] && command -v ruby_merge_hash >/dev/null 2>&1; then
+		isp_dns_arr=""
+		isp_count=0
+		for ns in $(awk '$1=="nameserver" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2}' "$WAN_RESOLV"); do
+			case "$ns" in
+				127.*|0.0.0.0|1.1.1.1|1.0.0.1|8.8.8.8|8.8.4.4|9.9.9.9|149.112.112.112|208.67.222.222|208.67.220.220)
+					continue
+					;;
+			esac
+			case "$isp_dns_arr" in
+				*"'$ns'"*) continue ;;
+			esac
+			isp_dns_arr="${isp_dns_arr:+$isp_dns_arr,}'$ns'"
+			isp_count=$((isp_count + 1))
+			[ "$isp_count" -ge 2 ] && break
+		done
+		if [ -n "$isp_dns_arr" ]; then
+			apple_policy=""
+			for d in \
+				iosapps.itunes.apple.com osxapps.itunes.apple.com \
+				updates.cdn-apple.com swcdn.apple.com \
+				'+.apps.apple.com' '+.mzstatic.com' \
+				'+.aaplimg.com' '+.cdn-apple.com' '+.phobos.apple.com'
+			do
+				apple_policy="${apple_policy:+$apple_policy,}'$d'=>[$isp_dns_arr]"
+			done
+			ruby_merge_hash "$CONFIG_FILE" "['dns']['nameserver-policy']" "$apple_policy"
+		fi
+	fi
 fi
 
 exit 0

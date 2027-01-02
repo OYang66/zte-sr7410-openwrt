@@ -128,6 +128,11 @@ if uci -q get openclash.config >/dev/null 2>&1; then
 		uci set openclash.config.store_fakeip='1'
 		oc_changed=1
 	fi
+	cur_geoloader="$(uci -q get openclash.config.geodata_loader)"
+	if [ -z "$cur_geoloader" ] || [ "$cur_geoloader" = "0" ]; then
+		uci set openclash.config.geodata_loader='memconservative'
+		oc_changed=1
+	fi
 	[ "$oc_changed" = 1 ] && uci commit openclash
 fi
 

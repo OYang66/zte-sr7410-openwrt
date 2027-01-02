@@ -90,6 +90,7 @@ for rel in \
     etc/hotplug.d/iface/95-sr7410-pppoe-rps \
     etc/hotplug.d/iface/99-sr7410-openclash-wan \
     etc/hotplug.d/net/95-sr7410-woe \
+    etc/hotplug.d/net/98-sr7410-irq-balance \
     etc/init.d/done \
     etc/init.d/homebox \
     etc/init.d/openclash \
@@ -336,6 +337,7 @@ for rel in \
     etc/hotplug.d/iface/95-sr7410-pppoe-rps \
     etc/hotplug.d/iface/99-sr7410-openclash-wan \
     etc/hotplug.d/net/95-sr7410-woe \
+    etc/hotplug.d/net/98-sr7410-irq-balance \
     bin/genwancfg \
     sbin/tempinfo \
     lib/netifd/proto/ppp.sh \
