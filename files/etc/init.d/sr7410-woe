@@ -169,6 +169,10 @@ boot() {
 			fi
 		fi
 
+		# Re-apply IRQ affinity after async ath12k reload (S98 may have run earlier)
+		if [ -x /etc/init.d/sr7410-irq-balance ]; then
+			/etc/init.d/sr7410-irq-balance start >/dev/null 2>&1 || true
+		fi
 		if [ -x /usr/sbin/sr7410-woe-lab ]; then
 			/usr/sbin/sr7410-woe-lab rebind >/dev/null 2>&1 || true
 		fi
